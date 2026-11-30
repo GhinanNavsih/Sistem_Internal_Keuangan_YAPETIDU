@@ -757,6 +757,16 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Interaksi Sosmed: the Loyalis' registered social handles and HuMas's
+    // posts with the Loyalis found in each imported interaction list. Read and
+    // written only by /api/social-interactions and the handle import script.
+    match /LoyalisSocialHandles/{employeeId} {
+      allow read, write: if false;
+    }
+    match /SocialPosts/{postId} {
+      allow read, write: if false;
+    }
+
     // Everything not explicitly listed is denied.
     match /{document=**} {
       allow read, write: if false;

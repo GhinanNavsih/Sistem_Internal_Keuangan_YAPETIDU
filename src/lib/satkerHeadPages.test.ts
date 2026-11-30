@@ -24,7 +24,7 @@ test('every page key has exactly one catalog entry', () => {
 });
 
 test('an account without allowedPages keeps every page of its role', () => {
-  assert.equal(allowedSatkerHeadPages(loyalisHead)?.length, 7);
+  assert.equal(allowedSatkerHeadPages(loyalisHead)?.length, 8);
   assert.equal(allowedSatkerHeadPages(pekaryaHead)?.length, 5);
   for (const path of [
     '/dashboard/payroll/uraian/vakasi-karyawan',
@@ -35,6 +35,7 @@ test('an account without allowedPages keeps every page of its role', () => {
     '/dashboard/satker-finance',
     '/dashboard/surat-menyurat',
     '/dashboard/reservasi-ruang',
+    '/dashboard/interaksi-sosmed',
     '/dashboard/payroll/uraian',
   ]) assert.equal(isSatkerHeadPathAllowed(loyalisHead, path), true, path);
   for (const path of [
@@ -80,7 +81,7 @@ test('the landing page is the first allowed page, as before for legacy accounts'
   assert.equal(satkerHeadHomePath(loyalisHead), '/dashboard/payroll/uraian/vakasi-karyawan');
   assert.equal(satkerHeadHomePath(pekaryaHead), '/dashboard/payroll/activity-review');
   assert.equal(
-    satkerHeadHomePath({ role: 'satker_head_loyalis', allowedPages: ['surat_menyurat', 'kegiatan_satker'] }),
+    satkerHeadHomePath({ role: 'satker_head_loyalis', allowedPages: ['interaksi_sosmed', 'kegiatan_satker'] }),
     '/dashboard/payroll/uraian/kegiatan-satker',
   );
 });

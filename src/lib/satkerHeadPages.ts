@@ -12,6 +12,7 @@
  * Firebase-free: shared by the client, the server and the tests.
  */
 import { isDriverJourneySimulationPath, DRIVER_JOURNEY_SIMULATION_PATH } from './driverJourneySimulation';
+import { isSocialInteractionPath, SOCIAL_INTERACTION_PATH } from './socialInteractions';
 import { isSuratMenyuratPath, SURAT_MENYURAT_PATH } from './surat-menyurat/constants';
 import { isVenueReservationPath, VENUE_RESERVATION_PATH } from './venueReservation';
 
@@ -32,6 +33,7 @@ export const SATKER_HEAD_PAGE_KEYS = [
   'surat_menyurat',
   'reservasi_ruang',
   'simulasi_perjalanan',
+  'interaksi_sosmed',
   // Kepala SatKer Pekarya
   'review_kegiatan',
   'rekap_uraian',
@@ -125,6 +127,14 @@ export const SATKER_HEAD_PAGES: readonly SatkerHeadPage[] = [
     homePath: DRIVER_JOURNEY_SIMULATION_PATH,
     uraianTabs: ['simulasi_perjalanan'],
     matches: isDriverJourneySimulationPath,
+  },
+  {
+    key: 'interaksi_sosmed',
+    role: 'satker_head_loyalis',
+    label: 'Interaksi Sosmed',
+    homePath: SOCIAL_INTERACTION_PATH,
+    uraianTabs: [],
+    matches: isSocialInteractionPath,
   },
   {
     key: 'review_kegiatan',

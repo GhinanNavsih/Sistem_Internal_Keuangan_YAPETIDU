@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/AuthContext';
 import { useConfirmLogout } from '@/components/LogoutConfirmProvider';
 import {
   ACTIVITY_REVIEW_PATH,
+  canManageSocialInteractions,
   canManageSuratMenyurat,
   canReserveVenues,
   canSimulateDriverJourneys,
@@ -19,6 +20,7 @@ import {
 import { VENUE_RESERVATION_PATH } from '@/lib/venueReservation';
 import { DRIVER_JOURNEY_SIMULATION_PATH } from '@/lib/driverJourneySimulation';
 import { SURAT_MENYURAT_PATH } from '@/lib/surat-menyurat/constants';
+import { SOCIAL_INTERACTION_PATH } from '@/lib/socialInteractions';
 import { ALL_BLUE_COLLAR_CATEGORY } from '@/lib/payroll/pekaryaSpj';
 import { SENAM_PAGI_PATH } from '@/lib/payroll/bonusTriwulan';
 import { visibleSatkerHeadPages, type SatkerHeadPageKey } from '@/lib/satkerHeadPages';
@@ -41,6 +43,7 @@ import {
   PersonStanding,
   Route,
   ScanLine,
+  Share2,
   Wrench,
   LogOut,
   Mail,
@@ -214,6 +217,12 @@ export default function Sidebar() {
       activePattern: SURAT_MENYURAT_PATH,
     },
     {
+      name: 'Interaksi Sosmed',
+      path: SOCIAL_INTERACTION_PATH,
+      icon: Share2,
+      activePattern: SOCIAL_INTERACTION_PATH,
+    },
+    {
       // Starts the "monitoring" group — rendered below a separator so the
       // two dashboards read apart from the operational menus above.
       name: 'Dashboard',
@@ -277,6 +286,15 @@ export default function Sidebar() {
           path: DRIVER_JOURNEY_SIMULATION_PATH,
           icon: Route,
           activePattern: DRIVER_JOURNEY_SIMULATION_PATH,
+        }]
+      : []),
+    ...(canManageSocialInteractions(currentProfile.role)
+      ? [{
+          name: 'Interaksi Sosmed',
+          pageKey: 'interaksi_sosmed' as const,
+          path: SOCIAL_INTERACTION_PATH,
+          icon: Share2,
+          activePattern: SOCIAL_INTERACTION_PATH,
         }]
       : []),
   ];

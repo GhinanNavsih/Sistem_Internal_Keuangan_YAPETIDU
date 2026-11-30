@@ -14,7 +14,7 @@ A SatKer can have several Kepala SatKer accounts. Each account opens only the pa
 
 | Role | Pages (key) |
 |---|---|
-| Kepala SatKer Loyalis | Vakasi Tambahan (`vakasi_karyawan`), Kegiatan SatKer (`kegiatan_satker`), Presensi Loyalis (`presensi_loyalis`), Keuangan SatKer (`keuangan_satker`), Surat-Menyurat (`surat_menyurat`), Reservasi Ruang (`reservasi_ruang`), Simulasi Perjalanan (`simulasi_perjalanan`) |
+| Kepala SatKer Loyalis | Vakasi Tambahan (`vakasi_karyawan`), Kegiatan SatKer (`kegiatan_satker`), Presensi Loyalis (`presensi_loyalis`), Keuangan SatKer (`keuangan_satker`), Surat-Menyurat (`surat_menyurat`), Reservasi Ruang (`reservasi_ruang`), Simulasi Perjalanan (`simulasi_perjalanan`), Interaksi Sosmed (`interaksi_sosmed`) |
 | Kepala SatKer Pekarya | Review Kegiatan (`review_kegiatan`, including the Pekarya dashboard), Rekap Uraian (`rekap_uraian`, including Kegiatan SPJ), Presensi Pekarya (`presensi_pekarya`), Kondisi Fasilitas (`kondisi_fasilitas`), Pre-Otorisasi (`pre_otorisasi`) |
 
 - **Which pages an account has.** The ticked pages are stored in `users/{uid}.allowedPages`. An account with no `allowedPages` has every page of its role, which is how every account worked before. Saving with all pages ticked deletes the field, so the account also gets pages added to the role later. At least one page must stay ticked. A role change deletes the field.

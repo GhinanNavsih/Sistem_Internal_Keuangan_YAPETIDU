@@ -215,6 +215,22 @@ export function canAssignLoyalisTasks(role: UserRole | null | undefined): boolea
   return !!role && LOYALIS_TASK_ASSIGNER_ROLES.includes(role);
 }
 
+/**
+ * Who may record which Loyalis liked, commented on or shared HuMas's social
+ * media posts, and read the monthly report built from it (Interaksi Sosmed).
+ * Kepala SatKer Loyalis owns the HuMas accounts; Super Admin can test the
+ * whole flow. The route guard, both navigation menus and
+ * `/api/social-interactions` all read this list.
+ */
+export const SOCIAL_INTERACTION_ROLES: readonly UserRole[] = [
+  'super_admin',
+  'satker_head_loyalis',
+];
+
+export function canManageSocialInteractions(role: UserRole | null | undefined): boolean {
+  return !!role && SOCIAL_INTERACTION_ROLES.includes(role);
+}
+
 export function isUserRole(value: unknown): value is UserRole {
   return typeof value === 'string' && (USER_ROLES as readonly string[]).includes(value);
 }

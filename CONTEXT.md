@@ -28,6 +28,10 @@ _Avoid_: driver (in user-facing text)
 A to-do that Super Admin gives to one Loyalis, with a title, an optional description and an optional due date. The Loyalis marks it completed (and may reopen it). A Loyalis sees the **Daftar Tugas** page only while at least one Tugas exists for them, completed or not.
 _Avoid_: to-do, reminder, assignment
 
+**Interaksi Sosmed**:
+A Loyalis's like, comment or share on a post of the HuMas social media accounts, known only from a list of account names HuMas exports and imports per post and kind, matched against the handles the Loyalis registered. A Loyalis is consistent in a month when they took part in enough of the month's posts that have every required list imported.
+_Avoid_: engagement, follower activity
+
 ### Journeys and their cost
 
 **Perjalanan**:
