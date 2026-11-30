@@ -412,6 +412,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
       // a net slip pays Presensi and Bonus Presensi already reduced.
       { label: 'POTONGAN PRESENSI', field: findDeduction('POTONGAN PRESENSI'), onlyWhenPresent: true },
       { label: 'POTONGAN BONUS PRESENSI', field: findDeduction('POTONGAN BONUS PRESENSI'), onlyWhenPresent: true },
+      { label: 'IURAN POKOK KOP. UNIPDU', field: findDeduction('IURAN POKOK KOP. UNIPDU'), onlyWhenPresent: true },
       { label: 'IURAN WAJIB KOP. UNIPDU', field: findDeduction('IURAN WAJIB KOP. UNIPDU', 'IURAN WAJIB KOP. REJOSO GEMILANG', 'SIMPANAN WAJIB KOPERASI') },
     ];
     deductionItems
@@ -955,6 +956,10 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
         'Karena iuran ditanggung 100% oleh lembaga, nominal Potongan ini persis seimbang dengan Tunjangan BPJS pada sisi Penerimaan (Net Zero Effect).'
       ];
       note = 'Subsidi 100% Lembaga (Net Zero Effect)';
+    } else if (labelUpper === 'IURAN POKOK KOP. UNIPDU') {
+      title = `${indexNum}. IURAN POKOK KOPERASI UNIPDU`;
+      bullets = ['Iuran satu kali saat menjadi anggota Koperasi UNIPDU.'];
+      note = 'Simpanan Pokok Koperasi UNIPDU';
     } else if (labelUpper.includes('PINJAMAN KOP') || labelUpper.includes('KOPERASI UNIPDU')) {
       title = `${indexNum}. PINJAMAN KOPERASI UNIPDU`;
       bullets = [
