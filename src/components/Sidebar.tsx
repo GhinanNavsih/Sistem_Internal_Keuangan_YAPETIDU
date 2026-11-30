@@ -7,6 +7,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/lib/AuthContext';
 import { useConfirmLogout } from '@/components/LogoutConfirmProvider';
 import {
+  ACTIVITY_REVIEW_PATH,
   canManageSuratMenyurat,
   canReserveVenues,
   canSimulateDriverJourneys,
@@ -44,11 +45,19 @@ import {
   Mail,
   Menu,
   X,
+  ChevronDown,
   ChevronsLeft,
   ChevronsRight,
 } from 'lucide-react';
 
 const SIDEBAR_COLLAPSED_KEY = 'yapetidu_sidebar_collapsed';
+
+type CollapsibleNavGroupKey = 'loyalis' | 'pekarya';
+
+const COLLAPSIBLE_NAV_GROUP_LABELS: Record<CollapsibleNavGroupKey, string> = {
+  loyalis: 'Loyalis',
+  pekarya: 'Pekarya',
+};
 
 type SidebarMenuItem = {
   name: string;
@@ -57,21 +66,42 @@ type SidebarMenuItem = {
   exact?: boolean;
   activePattern?: string;
   startsGroup?: boolean;
-  groupLabel?: string;
+  /** Expanded sidebar folds these items under one dropdown header. */
+  collapsibleGroup?: CollapsibleNavGroupKey;
   badge?: number;
 };
 
 const financeUraianMenu: SidebarMenuItem[] = [
-  { name: 'Kelebihan Jam Mengajar', path: `${PAYROLL_RECAP_PATH}/kjm`, icon: Banknote, startsGroup: true, groupLabel: 'Loyalis' },
-  { name: 'Kegiatan SatKer', path: `${PAYROLL_RECAP_PATH}/kegiatan-satker`, icon: FileSpreadsheet },
-  { name: 'Vakasi Tambahan', path: `${PAYROLL_RECAP_PATH}/vakasi-karyawan`, icon: Banknote },
-  { name: 'Presensi Loyalis', path: `${PAYROLL_RECAP_PATH}/presensi-loyalis-raw`, icon: Clock },
-  { name: 'Senam Pagi', path: SENAM_PAGI_PATH, icon: PersonStanding },
-  { name: 'Verifikasi Santunan', path: SANTUNAN_REVIEW_PATH, icon: HandHeart },
-  { name: 'Presensi Pekarya', path: `${PAYROLL_RECAP_PATH}/presensi-pekarya`, icon: Users, startsGroup: true, groupLabel: 'Pekarya' },
-  { name: 'Rekap Uraian (Pekarya)', path: `${PAYROLL_RECAP_PATH}/rekap-pekarya`, icon: ScanLine },
-  { name: 'Kegiatan SPJ', path: `${PAYROLL_RECAP_PATH}/spj-pekarya`, icon: FileSpreadsheet },
+  { name: 'Kelebihan Jam Mengajar', path: `${PAYROLL_RECAP_PATH}/kjm`, icon: Banknote, startsGroup: true, collapsibleGroup: 'loyalis' },
+  { name: 'Kegiatan SatKer', path: `${PAYROLL_RECAP_PATH}/kegiatan-satker`, icon: FileSpreadsheet, collapsibleGroup: 'loyalis' },
+  { name: 'Vakasi Tambahan', path: `${PAYROLL_RECAP_PATH}/vakasi-karyawan`, icon: Banknote, collapsibleGroup: 'loyalis' },
+  { name: 'Presensi Loyalis', path: `${PAYROLL_RECAP_PATH}/presensi-loyalis-raw`, icon: Clock, collapsibleGroup: 'loyalis' },
+  { name: 'Senam Pagi', path: SENAM_PAGI_PATH, icon: PersonStanding, collapsibleGroup: 'loyalis' },
+  { name: 'Verifikasi Santunan', path: SANTUNAN_REVIEW_PATH, icon: HandHeart, collapsibleGroup: 'loyalis' },
+  { name: 'Review Laporan Kegiatan', path: ACTIVITY_REVIEW_PATH, icon: ClipboardCheck, startsGroup: true, collapsibleGroup: 'pekarya' },
+  { name: 'Presensi Pekarya', path: `${PAYROLL_RECAP_PATH}/presensi-pekarya`, icon: Users, collapsibleGroup: 'pekarya' },
+  { name: 'Rekap Uraian (Pekarya)', path: `${PAYROLL_RECAP_PATH}/rekap-pekarya`, icon: ScanLine, collapsibleGroup: 'pekarya' },
+  { name: 'Kegiatan SPJ', path: `${PAYROLL_RECAP_PATH}/spj-pekarya`, icon: FileSpreadsheet, collapsibleGroup: 'pekarya' },
 ];
+
+type NavSection =
+  | { kind: 'item'; item: SidebarMenuItem }
+  | { kind: 'group'; key: CollapsibleNavGroupKey; items: SidebarMenuItem[] };
+
+// Consecutive items with the same collapsibleGroup form one dropdown section.
+function buildNavSections(items: SidebarMenuItem[]): NavSection[] {
+  return items.reduce<NavSection[]>((sections, item) => {
+    const last = sections[sections.length - 1];
+    if (!item.collapsibleGroup) {
+      sections.push({ kind: 'item', item });
+    } else if (last?.kind === 'group' && last.key === item.collapsibleGroup) {
+      last.items.push(item);
+    } else {
+      sections.push({ kind: 'group', key: item.collapsibleGroup, items: [item] });
+    }
+    return sections;
+  }, []);
+}
 
 export default function Sidebar() {
   const pathname = usePathname();
@@ -80,6 +110,8 @@ export default function Sidebar() {
   const requestLogout = useConfirmLogout();
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
+  // At most one collapsible group is open; none by default.
+  const [openNavGroup, setOpenNavGroup] = useState<CollapsibleNavGroupKey | null>(null);
   const now = new Date();
   const monthParam = searchParams.get('month');
   const yearParam = searchParams.get('year');
@@ -369,38 +401,67 @@ export default function Sidebar() {
     return "relative group flex items-center justify-center w-11 h-11 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-slate-50/80 transition-all duration-200 cursor-pointer";
   };
 
+  const renderNavLink = (item: SidebarMenuItem, onLinkClick?: () => void) => {
+    const isActive = getIsActive(item);
+    const Icon = item.icon;
+    return (
+      <Link
+        key={item.name}
+        href={item.path}
+        onClick={onLinkClick}
+        className={getLinkStyle(isActive)}
+      >
+        <Icon className={`w-[18px] h-[18px] shrink-0 transition-transform duration-200 group-hover:scale-110 ${isActive ? 'text-indigo-500' : 'text-slate-400 group-hover:text-indigo-500'}`} />
+        <span className="flex-1 text-left">{item.name}</span>
+        {typeof item.badge === 'number' && item.badge > 0 && (
+          <span
+            className="ml-auto inline-flex items-center justify-center min-w-4.5 h-4.5 px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shadow-sm leading-none tabular-nums shrink-0"
+            title={`${item.badge} laporan menunggu`}
+          >
+            {item.badge > 99 ? '99+' : item.badge}
+          </span>
+        )}
+      </Link>
+    );
+  };
+
   // Reusable Navigation Link List (expanded)
   const NavigationLinks = ({ onLinkClick }: { onLinkClick?: () => void }) => (
     <nav className="flex flex-col gap-1 py-3">
-      {menuItems.map((item, index) => {
-        const isActive = getIsActive(item);
-        const Icon = item.icon;
+      {buildNavSections(menuItems).map((section, index) => {
+        if (section.kind === 'group') {
+          const groupKey = section.key;
+          const groupId = `sidebar-nav-group-${groupKey}`;
+          const isOpen = openNavGroup === groupKey;
+          const hasActiveItem = section.items.some((item) => getIsActive(item));
+          return (
+            <React.Fragment key={groupId}>
+              {index > 0 && <div className="my-2 border-t border-slate-200/80" />}
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                aria-controls={groupId}
+                onClick={() => setOpenNavGroup((prev) => (prev === groupKey ? null : groupKey))}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-[10px] font-bold uppercase tracking-wide transition-colors hover:bg-slate-50 cursor-pointer ${hasActiveItem ? 'text-indigo-600' : 'text-slate-500'}`}
+              >
+                {COLLAPSIBLE_NAV_GROUP_LABELS[groupKey]}
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {isOpen && (
+                <div id={groupId} className="flex flex-col gap-1">
+                  {section.items.map((item) => renderNavLink(item, onLinkClick))}
+                </div>
+              )}
+            </React.Fragment>
+          );
+        }
+        const { item } = section;
         return (
           <React.Fragment key={item.name}>
             {item.startsGroup && index > 0 && (
               <div className="my-2 border-t border-slate-200/80" />
             )}
-            {item.groupLabel && (
-              <span className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                {item.groupLabel}
-              </span>
-            )}
-            <Link
-              href={item.path}
-              onClick={onLinkClick}
-              className={getLinkStyle(isActive)}
-            >
-              <Icon className={`w-[18px] h-[18px] shrink-0 transition-transform duration-200 group-hover:scale-110 ${isActive ? 'text-indigo-500' : 'text-slate-400 group-hover:text-indigo-500'}`} />
-              <span className="flex-1 text-left">{item.name}</span>
-              {typeof item.badge === 'number' && item.badge > 0 && (
-                <span
-                  className="ml-auto inline-flex items-center justify-center min-w-4.5 h-4.5 px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shadow-sm leading-none tabular-nums shrink-0"
-                  title={`${item.badge} laporan menunggu`}
-                >
-                  {item.badge > 99 ? '99+' : item.badge}
-                </span>
-              )}
-            </Link>
+            {renderNavLink(item, onLinkClick)}
           </React.Fragment>
         );
       })}

@@ -4,6 +4,7 @@ import { markAutoLeaveDirty, prepareAutomaticLeaveRefund, writeAutomaticLeaveRef
 import { ensurePekaryaAutoLeave } from '@/lib/server/pekaryaAutoLeave';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
+import { ACTIVITY_REVIEW_ROLES } from '@/lib/payroll/roles';
 import {
   activityReportId,
   analyzeSatpamShiftSubmission,
@@ -361,7 +362,7 @@ function parseAuditorEditCommand(raw: unknown): AuditorEditCommand {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, ['super_admin', 'satker_head']);
+    requireRole(actor, ACTIVITY_REVIEW_ROLES);
     if (actor.role === 'satker_head' && !actor.permittedCategories.includes('SATPAM')) {
       throw new HttpError(403, 'Anda tidak memiliki akses kategori SATPAM.');
     }
@@ -1058,7 +1059,7 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, ['super_admin', 'satker_head']);
+    requireRole(actor, ACTIVITY_REVIEW_ROLES);
     if (actor.role === 'satker_head' && !actor.permittedCategories.includes('SATPAM')) {
       throw new HttpError(403, 'Anda tidak memiliki akses kategori SATPAM.');
     }
@@ -1186,7 +1187,7 @@ export async function GET(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, ['super_admin', 'satker_head']);
+    requireRole(actor, ACTIVITY_REVIEW_ROLES);
     if (actor.role === 'satker_head' && !actor.permittedCategories.includes('SATPAM')) {
       throw new HttpError(403, 'Anda tidak memiliki akses kategori SATPAM.');
     }

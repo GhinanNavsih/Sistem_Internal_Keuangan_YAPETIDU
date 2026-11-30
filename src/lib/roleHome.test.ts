@@ -23,11 +23,13 @@ test('each role lands on its own home page', () => {
 test('Badan Keuangan can open payroll pages and Keuangan SatKer', () => {
   assert.equal(isFinanceDashboardPath(getRoleHomePath({ role: 'finance_verifier' })), true);
   for (const path of [
+    '/dashboard',
     '/dashboard/payroll/master',
     '/dashboard/employees',
     '/dashboard/satker-finance',
     '/dashboard/payroll/koperasi',
     '/dashboard/payroll/simpan-pinjam',
+    '/dashboard/payroll/activity-review',
     '/dashboard/payroll/uraian/rekap-pekarya',
     '/dashboard/payroll/uraian/presensi-loyalis-raw',
     '/dashboard/payroll/uraian/kjm',

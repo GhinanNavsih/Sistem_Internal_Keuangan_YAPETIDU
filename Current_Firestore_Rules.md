@@ -546,7 +546,7 @@ service cloud.firestore {
 
     match /ActivityReports/{reportId} {
       allow read: if isSuperAdmin() ||
-        (isFinanceVerifier() && resource.data.status == 'approved') ||
+        isFinanceVerifier() ||
         (roleIs('satker_head') && hasCategory(resource.data.jobCategory)) ||
         ownsEmployee(resource.data.employeeId) ||
         (

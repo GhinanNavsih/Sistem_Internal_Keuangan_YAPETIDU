@@ -63,6 +63,7 @@ import {
   vakasiWorkerCollection,
 } from '@/lib/payroll/vakasiTambahan';
 import { authenticatedJson } from '@/lib/payroll/client';
+import { canVerifyPayroll } from '@/lib/payroll/roles';
 import { PekaryaSlipPreview } from '@/lib/payroll/pekaryaSlipPreview';
 import { resolveDashboardPeriodRoster, type DashboardPayrollPeriod } from '@/lib/payroll/dashboardRoster';
 import { isImmutablePayrollStatus } from '@/lib/payroll/domain';
@@ -746,7 +747,7 @@ export default function TreasuryDashboard() {
 
   // Fetch slips data on mount (employees list is provided by layout context)
   useEffect(() => {
-    if (!profile || profile.role !== 'super_admin') return;
+    if (!profile || !canVerifyPayroll(profile.role)) return;
 
     const fetchSlips = async () => {
       try {
@@ -773,7 +774,7 @@ export default function TreasuryDashboard() {
   // slips from these inputs, so the dashboard must retain them for historical
   // periods as well as the currently selected period.
   useEffect(() => {
-    if (!profile || profile.role !== 'super_admin') return;
+    if (!profile || !canVerifyPayroll(profile.role)) return;
 
     let cancelled = false;
 
@@ -946,7 +947,7 @@ export default function TreasuryDashboard() {
   ).sort(([left], [right]) => left.localeCompare(right));
 
   useEffect(() => {
-    if (!profile || profile.role !== 'super_admin') return;
+    if (!profile || !canVerifyPayroll(profile.role)) return;
 
     const periodsToFetch = pendingPeriods.filter(
       (period) => !inFlightFetches.current.has(period),
@@ -1667,7 +1668,7 @@ export default function TreasuryDashboard() {
   }
 
   // Double-check authorization
-  if (!user || !profile || profile.role !== 'super_admin') {
+  if (!user || !profile || !canVerifyPayroll(profile.role)) {
     return null; // Route layout will handle redirect
   }
 

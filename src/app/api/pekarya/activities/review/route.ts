@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
+import { ACTIVITY_REVIEW_ROLES } from '@/lib/payroll/roles';
 import {
   assertRequestId,
   hasActivityEnded,
@@ -298,7 +299,7 @@ function vehicleRate(vehicle: string): number {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, ['super_admin', 'satker_head']);
+    requireRole(actor, ACTIVITY_REVIEW_ROLES);
     const command = parseCommand(await request.json());
     const requestHash = createHash('sha256').update(JSON.stringify(command)).digest('hex');
 

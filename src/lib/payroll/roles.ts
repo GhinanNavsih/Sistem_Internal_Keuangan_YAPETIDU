@@ -26,6 +26,7 @@ export const LEGACY_ROLE_ALIASES: Readonly<Record<string, UserRole>> = {
 };
 
 export const SANTUNAN_REVIEW_PATH = '/dashboard/payroll/uraian/santunan';
+export const ACTIVITY_REVIEW_PATH = '/dashboard/payroll/activity-review';
 
 /**
  * Admin Karyawan (stored as `loyalis_admin`) keeps master data of Loyalis and
@@ -56,6 +57,7 @@ export const PAYROLL_MASTER_PATH = `${PAYROLL_HOME_PATH}/master`;
 export const PAYROLL_RECAP_PATH = `${PAYROLL_HOME_PATH}/uraian`;
 
 const FINANCE_DASHBOARD_PATHS = new Set([
+  '/dashboard',
   '/dashboard/satker-finance',
   PAYROLL_HOME_PATH,
   PAYROLL_MASTER_PATH,
@@ -64,6 +66,7 @@ const FINANCE_DASHBOARD_PATHS = new Set([
   `${PAYROLL_HOME_PATH}/simpan-pinjam`, // Legacy redirect
   PAYROLL_RECAP_PATH,
   SANTUNAN_REVIEW_PATH,
+  ACTIVITY_REVIEW_PATH,
   `${PAYROLL_RECAP_PATH}/kjm`,
   `${PAYROLL_RECAP_PATH}/kegiatan-satker`,
   `${PAYROLL_RECAP_PATH}/vakasi-karyawan`,
@@ -98,6 +101,23 @@ export const FINANCE_ROLES: readonly UserRole[] = [
   'super_admin',
   'finance_verifier',
 ];
+
+/**
+ * Who may open Review Laporan Kegiatan (Pekarya activity reports and Satpam
+ * duty shifts) and approve, decline or re-price them. Kepala SatKer Pekarya
+ * acts only on its permitted categories. Deleting a report stays Super Admin
+ * only. The page, the route guard, both menus and the review APIs read this.
+ */
+export const ACTIVITY_REVIEW_ROLES: readonly UserRole[] = [
+  'super_admin',
+  'finance_verifier',
+  'satker_head',
+];
+
+/** Roles that see and review every blue-collar category and period on that page. */
+export function canReviewAllActivityCategories(role: unknown): boolean {
+  return role === 'super_admin' || role === 'finance_verifier';
+}
 
 /**
  * Who may edit an employee profile, and therefore trigger propagation of that

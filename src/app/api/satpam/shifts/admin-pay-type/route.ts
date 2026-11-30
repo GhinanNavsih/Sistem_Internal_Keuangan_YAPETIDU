@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
+import { ACTIVITY_REVIEW_ROLES } from '@/lib/payroll/roles';
 import {
   assertRequestId,
   guardDutyIndexId,
@@ -96,7 +97,7 @@ function parseCommand(raw: unknown): PayTypeCommand {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, ['super_admin', 'satker_head']);
+    requireRole(actor, ACTIVITY_REVIEW_ROLES);
     if (actor.role === 'satker_head' && !actor.permittedCategories.includes('SATPAM')) {
       throw new HttpError(403, 'Anda tidak memiliki akses kategori SATPAM.');
     }

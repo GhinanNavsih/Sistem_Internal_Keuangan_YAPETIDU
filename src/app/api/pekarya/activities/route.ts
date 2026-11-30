@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
+import { canReviewAllActivityCategories } from '@/lib/payroll/roles';
 import {
   assertPekaryaActivityProofUrl,
   assertRequestId,
@@ -535,6 +536,7 @@ export async function GET(request: NextRequest) {
     const actor = await requireAuthenticatedProfile(request);
     requireRole(actor, [
       'super_admin',
+      'finance_verifier',
       'satker_head',
       'honorer',
       'ketua_shift_satpam',
@@ -552,7 +554,7 @@ export async function GET(request: NextRequest) {
     const report = reportSnapshot.data()!;
     const ownsReport = actor.linkedEmployeeId === report.employeeId;
     const mayAudit =
-      actor.role === 'super_admin' ||
+      canReviewAllActivityCategories(actor.role) ||
       (actor.role === 'satker_head' &&
         actor.permittedCategories.includes(String(report.jobCategory || '')));
     if (!ownsReport && !mayAudit) {

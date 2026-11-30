@@ -103,6 +103,7 @@ import {
   createFinancialRequestId,
   propagateUraianToSlips,
 } from '@/lib/payroll/client';
+import { canReviewAllActivityCategories } from '@/lib/payroll/roles';
 import {
   pekaryaPayrollPeriodForDate,
   pekaryaPayrollWindow,
@@ -853,7 +854,7 @@ function ActivityReviewPageContent() {
   // ── Access Control ──
   const hasAccess = useMemo(() => {
     if (!profile) return false;
-    if (profile.role === 'super_admin') return true;
+    if (canReviewAllActivityCategories(profile.role)) return true;
     if (profile.role === 'satker_head') {
       return profile.permittedCategories?.some(c => CLEANING_CATEGORIES.includes(c)) ?? false;
     }
@@ -944,7 +945,7 @@ function ActivityReviewPageContent() {
   // live listener below even though nothing about the categories changed.
   const permittedCategoriesKey = !profile
     ? ''
-    : profile.role === 'super_admin'
+    : canReviewAllActivityCategories(profile.role)
       ? '*'
       : (profile.permittedCategories ?? []).filter((c) => CLEANING_CATEGORIES.includes(c)).join('|');
   const permittedCategoriesForQuery = useMemo(() => {
@@ -955,7 +956,7 @@ function ActivityReviewPageContent() {
   // ── Allowed Categories for UI Display ──
   const allowedCategories = useMemo(() => {
     if (!profile) return [];
-    if (profile.role === 'super_admin') return existingCategories;
+    if (canReviewAllActivityCategories(profile.role)) return existingCategories;
     // satker_head: show exactly the categories they have been granted access to that actually exist
     const permitted = new Set(
       (profile.permittedCategories ?? []).map((c) => c.trim().toUpperCase()),
@@ -966,7 +967,7 @@ function ActivityReviewPageContent() {
   // Auto-reset categoryFilter if it refers to a non-existent category
   useEffect(() => {
     if (categoryFilter !== 'all' && categoriesLoaded) {
-      const validCategories = profile?.role === 'super_admin' ? existingCategories : allowedCategories;
+      const validCategories = canReviewAllActivityCategories(profile?.role) ? existingCategories : allowedCategories;
       if (!validCategories.includes(categoryFilter)) {
         setCategoryFilter('all');
       }
@@ -974,7 +975,7 @@ function ActivityReviewPageContent() {
   }, [categoriesLoaded, categoryFilter, existingCategories, allowedCategories, profile?.role]);
 
   const canManageAcceptedSatpam =
-    profile?.role === 'super_admin' ||
+    canReviewAllActivityCategories(profile?.role) ||
     (profile?.role === 'satker_head' && permittedCategoriesForQuery.includes('SATPAM'));
 
 
@@ -1006,7 +1007,7 @@ function ActivityReviewPageContent() {
     }
     setSelectedIds(new Set());
 
-    if (profile?.role !== 'super_admin' && permittedCategoriesForQuery.length === 0) {
+    if (!canReviewAllActivityCategories(profile?.role) && permittedCategoriesForQuery.length === 0) {
       setActivities([]);
       setLoading(false);
       setRefreshing(false);
@@ -1110,7 +1111,7 @@ function ActivityReviewPageContent() {
     const unsubscribes = payrollWindow.sourceMonths.map((sourcePeriod) => {
       const constraints: QueryConstraint[] = [
         where('period', '==', sourcePeriod),
-        ...(profile?.role === 'super_admin'
+        ...(canReviewAllActivityCategories(profile?.role)
           ? []
           : [where('jobCategory', 'in', permittedCategoriesForQuery)]),
       ];
@@ -2556,7 +2557,7 @@ function ActivityReviewPageContent() {
                   const currentMonth = now.getMonth() + 1;
                   const monthVal = i + 1;
                   if (year === currentYear && monthVal > currentMonth) return null;
-                  if (profile?.role !== 'super_admin' && year === 2026 && monthVal < 7) return null;
+                  if (!canReviewAllActivityCategories(profile?.role) && year === 2026 && monthVal < 7) return null;
                   return (
                     <SelectItem key={i + 1} value={String(i + 1)}>
                       {formatPayrollWindowLabel(`${year}-${String(monthVal).padStart(2, '0')}`)}
@@ -2574,7 +2575,7 @@ function ActivityReviewPageContent() {
                   const now = new Date();
                   const currentYear = now.getFullYear();
                   if (y > currentYear) return null;
-                  if (profile?.role !== 'super_admin' && y < 2026) return null;
+                  if (!canReviewAllActivityCategories(profile?.role) && y < 2026) return null;
                   return (
                     <SelectItem key={y} value={String(y)}>
                       {y}
@@ -2666,7 +2667,7 @@ function ActivityReviewPageContent() {
                   </Select>
                 </div>
               )}
-              {profile?.role === 'super_admin' && (
+              {canReviewAllActivityCategories(profile?.role) && (
                 <div className="flex min-w-0 items-center gap-2">
                   <Select
                     value={categoryFilter}
@@ -2795,7 +2796,7 @@ function ActivityReviewPageContent() {
         )}
 
         {/* ── Satpam duty plan ───────────────────────────────────────── */}
-        {(profile?.role === 'super_admin' ||
+        {(canReviewAllActivityCategories(profile?.role) ||
           (profile?.role === 'satker_head' &&
             profile.permittedCategories?.includes('SATPAM'))) &&
           (categoryFilter === 'all' || categoryFilter === 'SATPAM') &&
@@ -3116,7 +3117,7 @@ function ActivityReviewPageContent() {
                                                   >
                                                     {item.status === 'approved' ? 'Disetujui' : 'Ditolak'}
                                                   </Badge>
-                                                  {(profile?.role === 'super_admin' || profile?.role === 'satker_head') && item.status === 'approved' && (
+                                                  {(canReviewAllActivityCategories(profile?.role) || profile?.role === 'satker_head') && item.status === 'approved' && (
                                                     <button
                                                       type="button"
                                                       title="Ubah petugas / kategori upah"
@@ -3141,7 +3142,7 @@ function ActivityReviewPageContent() {
                                                 </div>
                                               )}
                                               {rowPending &&
-                                                (profile?.role === 'super_admin' || profile?.role === 'satker_head') && (
+                                                (canReviewAllActivityCategories(profile?.role) || profile?.role === 'satker_head') && (
                                                 <div className="flex shrink-0 items-center gap-1">
                                                   <button
                                                     type="button"
@@ -3243,7 +3244,7 @@ function ActivityReviewPageContent() {
                                       >
                                         <div className="flex items-start justify-between gap-2">
                                           <span className="text-[10px] font-black uppercase tracking-wider text-amber-700">{postId}</span>
-                                          {(profile?.role === 'super_admin' || profile?.role === 'satker_head') &&
+                                          {(canReviewAllActivityCategories(profile?.role) || profile?.role === 'satker_head') &&
                                             (satpamAssignmentsByOccurrence.get(group.occurrenceId) || []).some(
                                               (item) => item.status === 'pending' || item.status === 'approved',
                                             ) && (
