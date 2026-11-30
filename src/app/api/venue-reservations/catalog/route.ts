@@ -5,6 +5,7 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadPage,
 } from '@/lib/server/auth';
 import { loadBookingsOnDates, loadSimpelCatalog } from '@/lib/server/venueReservations';
 import { isSimpelAdminConfigured, simpelAdminDb } from '@/lib/simpel-admin';
@@ -28,6 +29,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'reservasi_ruang');
     requireRole(actor, VENUE_RESERVATION_ROLES);
     if (!isSimpelAdminConfigured()) {
       throw new HttpError(

@@ -10,6 +10,10 @@ UNIPDU's internal finance and payroll system: employee pay, attendance, activity
 A university work unit (satuan kerja) with its own head and its own event budgets.
 _Avoid_: department, unit kerja
 
+**Master SatKer**:
+The SatKer a Kepala SatKer Loyalis account belongs to, kept by Super Admin. Several head accounts can belong to one SatKer and then share its records (its book, letters, Kegiatan SatKer, Vakasi, Simulasi and Reservasi), while each account opens only the pages Super Admin switched on for it.
+_Avoid_: unit master, SatKer group
+
 **Kegiatan SatKer**:
 A SatKer's event finance workflow: propose its budget, obtain approval, and
 report actual spending through an LPJ in the same workspace. Employee payments

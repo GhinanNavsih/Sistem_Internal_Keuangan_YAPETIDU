@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
-import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
+import { satkerPeerUids } from '@/lib/server/satkerMaster';
 import { createFinancialRequestId } from '@/lib/payroll/client';
 
 export const dynamic = 'force-dynamic';
@@ -9,6 +10,8 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'kegiatan_satker');
+    const satkerPeers = new Set(await satkerPeerUids(actor));
     if (!['super_admin', 'finance_verifier', 'satker_head_loyalis'].includes(actor.role)) {
       throw new HttpError(403, 'Akun ini tidak memiliki akses proposal kegiatan.');
     }
@@ -47,8 +50,8 @@ export async function POST(request: NextRequest) {
       }
 
       const before = sourceSnap.data()!;
-      if (!isFinance && before.submittedBy !== actor.uid) {
-        throw new HttpError(403, 'Proposal ini bukan milik akun Anda.');
+      if (!isFinance && !satkerPeers.has(before.submittedBy)) {
+        throw new HttpError(403, 'Proposal ini bukan milik SatKer Anda.');
       }
 
       if (!['proposal_draft', 'proposal_submitted'].includes(before.status)) {

@@ -11,6 +11,7 @@ import {
 } from '@/lib/driverJourneySimulation';
 import { HttpError, type AuthenticatedProfile } from '@/lib/server/auth';
 import { loadRouteQuote } from '@/lib/server/driverRouteQuotes';
+import { satkerPeerUids } from '@/lib/server/satkerMaster';
 
 /**
  * Saved Simulasi Biaya Perjalanan, one document each. Every figure is worked
@@ -52,8 +53,10 @@ function toView(
   };
 }
 
-function canSee(actor: AuthenticatedProfile, data: firestore.DocumentData): boolean {
-  return actor.role === 'super_admin' || data.ownerUid === actor.uid;
+/** Super Admin sees every Simulasi; a Kepala SatKer sees those of its SatKer (Master SatKer). */
+async function canSee(db: Firestore, actor: AuthenticatedProfile, data: firestore.DocumentData): Promise<boolean> {
+  if (actor.role === 'super_admin' || data.ownerUid === actor.uid) return true;
+  return (await satkerPeerUids(actor, db)).includes(String(data.ownerUid));
 }
 
 /** Figures for a Simulasi, measuring each route through the shared route store. */
@@ -90,7 +93,7 @@ export async function listDriverJourneySimulations(
   // Owners filter on one field and sort here, so no composite index is needed.
   const snapshot = actor.role === 'super_admin'
     ? await collection.orderBy('updatedAt', 'desc').limit(SUPER_ADMIN_LIST_LIMIT).get()
-    : await collection.where('ownerUid', '==', actor.uid).get();
+    : await collection.where('ownerUid', 'in', await satkerPeerUids(actor, db)).get();
   return snapshot.docs
     .map((document) => toView(document.id, document.data(), actor))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -103,7 +106,7 @@ export async function getDriverJourneySimulation(
 ): Promise<SimulationView> {
   const snapshot = await db.collection(DRIVER_JOURNEY_SIMULATIONS_COLLECTION).doc(id).get();
   const data = snapshot.data();
-  if (!snapshot.exists || !data || !canSee(actor, data)) {
+  if (!snapshot.exists || !data || !(await canSee(db, actor, data))) {
     throw new HttpError(404, 'Simulasi tidak ditemukan.');
   }
   return toView(snapshot.id, data, actor);
@@ -138,7 +141,7 @@ export async function updateDriverJourneySimulation(
   const ref = db.collection(DRIVER_JOURNEY_SIMULATIONS_COLLECTION).doc(id);
   const before = await ref.get();
   const beforeData = before.data();
-  if (!before.exists || !beforeData || !canSee(actor, beforeData)) {
+  if (!before.exists || !beforeData || !(await canSee(db, actor, beforeData))) {
     throw new HttpError(404, 'Simulasi tidak ditemukan.');
   }
   const result = await calculate(db, input, now);
@@ -155,7 +158,7 @@ export async function deleteDriverJourneySimulation(
   const ref = db.collection(DRIVER_JOURNEY_SIMULATIONS_COLLECTION).doc(id);
   const snapshot = await ref.get();
   const data = snapshot.data();
-  if (!snapshot.exists || !data || !canSee(actor, data)) {
+  if (!snapshot.exists || !data || !(await canSee(db, actor, data))) {
     throw new HttpError(404, 'Simulasi tidak ditemukan.');
   }
   await ref.delete();

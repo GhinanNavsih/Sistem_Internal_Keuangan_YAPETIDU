@@ -7,9 +7,7 @@ import { isFinanceDashboardPath, isLoyalisAdminPath, isUserRole, LOYALIS_ADMIN_H
 import {
   getEmployeeRouteRedirect,
 } from '@/lib/employeeActivities';
-import { isVenueReservationPath } from '@/lib/venueReservation';
-import { isDriverJourneySimulationPath } from '@/lib/driverJourneySimulation';
-import { isSuratMenyuratPath } from '@/lib/surat-menyurat/constants';
+import { isSatkerHeadPathAllowed, isSatkerHeadRole, satkerHeadHomePath } from '@/lib/satkerHeadPages';
 import { LOYALIS_TASK_PATH } from '@/lib/loyalisTasks';
 import { Loader2 } from 'lucide-react';
 
@@ -76,28 +74,11 @@ export default function ProtectedRoute({
           if (pathname.startsWith('/employee/')) {
             router.replace('/dashboard/users');
           }
-        } else if (currentProfile.role === 'satker_head') {
-          // SatKer Heads are allowed to access /dashboard/payroll/uraian, /dashboard/payroll/activity-review, /dashboard/payroll/driver-journeys, and the facility damage review
-          if (
-            pathname !== '/dashboard/payroll/activity-review' &&
-            !pathname.startsWith('/dashboard/payroll/uraian') &&
-            !pathname.startsWith('/dashboard/payroll/driver-journeys') &&
-            !pathname.startsWith('/dashboard/payroll/pekarya-dashboard') &&
-            !pathname.startsWith('/dashboard/payroll/facility-reports')
-          ) {
-            router.replace('/dashboard/payroll/activity-review');
-          }
-        } else if (currentProfile.role === 'satker_head_loyalis') {
-          // SatKer Loyalis is ONLY allowed to access /dashboard/payroll/uraian (including sub-routes),
-          // the venue reservation page, the Simulasi Biaya Perjalanan, and Surat-Menyurat
-          if (
-            !pathname.startsWith('/dashboard/payroll/uraian') &&
-            !isVenueReservationPath(pathname) &&
-            !isDriverJourneySimulationPath(pathname) &&
-            !isSuratMenyuratPath(pathname) &&
-            pathname !== '/dashboard/satker-finance'
-          ) {
-            router.replace('/dashboard/payroll/uraian');
+        } else if (isSatkerHeadRole(currentProfile.role)) {
+          // Kepala SatKer (Pekarya and Loyalis) may open only the pages Super
+          // Admin switched on for the account (src/lib/satkerHeadPages.ts).
+          if (!isSatkerHeadPathAllowed(currentProfile, pathname)) {
+            router.replace(satkerHeadHomePath(currentProfile));
           }
         } else if (currentProfile.role === 'loyalis_admin') {
           // Admin Karyawan may open employee master data and Loyalis/Pekarya presence only
@@ -151,24 +132,7 @@ export default function ProtectedRoute({
   if (!user || !profile || !isUserRole(profile.role)) return null;
 
   // Additional block in case they somehow render before the useEffect redirect completes
-  if (
-    profile.role === 'satker_head' &&
-    pathname !== '/dashboard/payroll/activity-review' &&
-    !pathname.startsWith('/dashboard/payroll/uraian') &&
-    !pathname.startsWith('/dashboard/payroll/driver-journeys') &&
-    !pathname.startsWith('/dashboard/payroll/pekarya-dashboard') &&
-    !pathname.startsWith('/dashboard/payroll/facility-reports')
-  ) {
-    return null;
-  }
-  if (
-    profile.role === 'satker_head_loyalis' &&
-    !pathname.startsWith('/dashboard/payroll/uraian') &&
-    !isVenueReservationPath(pathname) &&
-    !isDriverJourneySimulationPath(pathname) &&
-    !isSuratMenyuratPath(pathname) &&
-    pathname !== '/dashboard/satker-finance'
-  ) {
+  if (isSatkerHeadRole(profile.role) && !isSatkerHeadPathAllowed(profile, pathname)) {
     return null;
   }
   if (profile.role === 'loyalis_admin' && !isLoyalisAdminPath(pathname)) {

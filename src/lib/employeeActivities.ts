@@ -34,6 +34,8 @@ export type EmployeeActivityWorkflow = keyof typeof EMPLOYEE_ACTIVITY_PATHS;
 export interface EmployeeActivityRouteProfile {
   role?: string | null;
   permittedCategories?: readonly string[] | null;
+  /** Kepala SatKer only: the pages Super Admin switched on (`src/lib/satkerHeadPages.ts`). */
+  allowedPages?: readonly string[] | null;
 }
 
 function normalizeCategory(category: string): string {

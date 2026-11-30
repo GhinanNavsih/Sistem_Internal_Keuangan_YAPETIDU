@@ -3,6 +3,7 @@ import {
   errorResponse,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadPage,
 } from '@/lib/server/auth';
 import {
   auditJourneyWithGemini,
@@ -14,6 +15,7 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(req);
+    requireSatkerHeadPage(actor, ['review_kegiatan', 'pre_otorisasi']);
     requireRole(actor, ['super_admin', 'satker_head']);
 
     const body = (await req.json()) as JourneyAuditPayload;

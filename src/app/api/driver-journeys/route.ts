@@ -51,6 +51,7 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadPage,
 } from '@/lib/server/auth';
 import { parseProofPhoto } from '@/lib/server/photoEvidence';
 
@@ -244,6 +245,7 @@ async function assertJourneyPeriodOpen(
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'pre_otorisasi');
     const searchParams = new URL(request.url).searchParams;
     const requestedDriverId = searchParams.get('driverId');
     const requestedPeriod = searchParams.get('period');
@@ -313,6 +315,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'pre_otorisasi');
     const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     const action = typeof body?.action === 'string' ? body.action : '';
 
@@ -1249,6 +1252,7 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'pre_otorisasi');
     requireJourneyManager(actor);
 
     const { searchParams } = new URL(request.url);

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { adminStorage } from '@/lib/firebase-admin';
-import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import { getUnit, yearRef } from '@/lib/server/satkerFinance';
 import { entryReceiptPaths } from '@/lib/satker-finance/core';
 import { uploadFileTypeFor } from '@/lib/uploadFileTypes';
@@ -10,6 +10,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'keuangan_satker');
     const unitId = request.nextUrl.searchParams.get('unitId') || '';
     const academicYear = request.nextUrl.searchParams.get('academicYear') || '';
     const entryId = request.nextUrl.searchParams.get('entryId') || '';

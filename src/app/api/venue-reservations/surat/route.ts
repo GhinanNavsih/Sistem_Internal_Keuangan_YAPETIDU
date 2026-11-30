@@ -5,15 +5,21 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadPage,
+  type AuthenticatedProfile,
 } from '@/lib/server/auth';
 import { loadBookingSurat } from '@/lib/server/venueReservations';
+import { satkerPeerUids } from '@/lib/server/satkerMaster';
 import { isSimpelAdminConfigured, simpelAdminDb } from '@/lib/simpel-admin';
 import type { ReservationActor } from '@/lib/venueReservation';
 
 export const dynamic = 'force-dynamic';
 
-function reservationActor(actor: { uid: string; role: string; email: string | null; displayName: string }): ReservationActor {
-  return { uid: actor.uid, role: actor.role, email: actor.email, displayName: actor.displayName };
+async function reservationActor(actor: AuthenticatedProfile): Promise<ReservationActor> {
+  return {
+    uid: actor.uid, role: actor.role, email: actor.email, displayName: actor.displayName,
+    peerUids: await satkerPeerUids(actor),
+  };
 }
 
 /**
@@ -22,6 +28,7 @@ function reservationActor(actor: { uid: string; role: string; email: string | nu
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'reservasi_ruang');
     requireRole(actor, VENUE_RESERVATION_ROLES);
     if (!isSimpelAdminConfigured()) {
       throw new HttpError(
@@ -33,7 +40,7 @@ export async function GET(request: NextRequest) {
     if (!bookingId) {
       throw new HttpError(400, 'Parameter id reservasi wajib disertakan.');
     }
-    const surat = await loadBookingSurat(simpelAdminDb(), reservationActor(actor), bookingId);
+    const surat = await loadBookingSurat(simpelAdminDb(), await reservationActor(actor), bookingId);
     return NextResponse.json(surat);
   } catch (error) {
     return errorResponse(error);

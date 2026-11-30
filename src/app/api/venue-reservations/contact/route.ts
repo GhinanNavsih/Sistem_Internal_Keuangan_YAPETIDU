@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
 import { VENUE_RESERVATION_ROLES } from '@/lib/payroll/roles';
-import { errorResponse, requireAuthenticatedProfile, requireRole } from '@/lib/server/auth';
+import { errorResponse, requireAuthenticatedProfile, requireRole, requireSatkerHeadPage } from '@/lib/server/auth';
 import { loadReservationContact } from '@/lib/server/venueContact';
 
 export const dynamic = 'force-dynamic';
@@ -14,6 +14,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'reservasi_ruang');
     requireRole(actor, VENUE_RESERVATION_ROLES);
     return NextResponse.json(await loadReservationContact(adminDb, actor));
   } catch (error) {

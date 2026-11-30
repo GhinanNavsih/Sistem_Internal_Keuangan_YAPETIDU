@@ -3,6 +3,7 @@ import {
   type EmployeeActivityRouteProfile,
 } from '@/lib/employeeActivities';
 import { LOYALIS_ADMIN_HOME_PATH, normalizeUserRole, PAYROLL_HOME_PATH } from '@/lib/payroll/roles';
+import { satkerHeadHomePath } from '@/lib/satkerHeadPages';
 
 /**
  * The page a role lands on after signing in, switching to another of the
@@ -18,9 +19,9 @@ export function getRoleHomePath(profile: EmployeeActivityRouteProfile): string {
     case 'loyalis':
       return '/employee/payslip';
     case 'satker_head':
-      return '/dashboard/payroll/activity-review';
     case 'satker_head_loyalis':
-      return '/dashboard/payroll/uraian';
+      // The first page Super Admin switched on for this account.
+      return satkerHeadHomePath({ ...profile, role: normalizeUserRole(profile.role) });
     case 'satker_finance_admin':
     case 'rector_finance':
       return '/dashboard/satker-finance';

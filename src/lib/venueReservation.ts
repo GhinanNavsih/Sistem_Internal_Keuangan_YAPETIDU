@@ -949,6 +949,20 @@ export interface ReservationActor {
   role: string;
   email: string | null;
   displayName: string;
+  /**
+   * The accounts of the caller's SatKer (Master SatKer), the caller included.
+   * Their reservations count as the caller's own. Absent means just the caller.
+   */
+  peerUids?: readonly string[];
+}
+
+/** Whether a booking made by `sakuUid` belongs to the caller or to the caller's SatKer. */
+export function isOwnReservation(
+  sakuUid: unknown,
+  caller: Pick<ReservationActor, 'uid' | 'peerUids'>,
+): boolean {
+  if (typeof sakuUid !== 'string' || !sakuUid) return false;
+  return sakuUid === caller.uid || Boolean(caller.peerUids?.includes(sakuUid));
 }
 
 /**
@@ -1195,8 +1209,10 @@ export function toReservationView(
   viewerRole?: string,
   viewerUid?: string,
   today: string = jakartaNow().date,
+  /** The viewer's SatKer accounts: their bookings count as the viewer's own. */
+  viewerPeerUids?: readonly string[],
 ): ReservationView {
-  const isOwner = Boolean(viewerUid && booking.sakuUid && booking.sakuUid === viewerUid);
+  const isOwner = Boolean(viewerUid && isOwnReservation(booking.sakuUid, { uid: viewerUid, peerUids: viewerPeerUids }));
   const canAct = viewerRole === 'super_admin' || isOwner || (!viewerRole && !viewerUid);
 
   return {

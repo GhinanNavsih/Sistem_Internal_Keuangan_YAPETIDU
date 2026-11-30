@@ -12,10 +12,13 @@ import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/au
 import { linkedAccountUidsByUid } from '@/lib/server/linkedAccounts';
 import { ownUnitId, UNIT_COLLECTION } from '@/lib/server/satkerFinance';
 import {
-  findSatkerInitialsConflict,
-  normalizeSatkerInitials,
-  satkerInitialsProblem,
-} from '@/lib/surat-menyurat/satkerInitials';
+  effectiveHeadSatkerName,
+  loadSatkers,
+  moveHeadAccount,
+  saveSatker,
+  satkerRef,
+} from '@/lib/server/satkerMaster';
+import { findSatkerConflict, satkerConflictMessage, validateSatkerFields } from '@/lib/satkerMaster';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,9 +26,14 @@ interface UserInput {
   email?: string;
   password?: string;
   displayName?: string;
-  satkerName?: string;
-  /** Kepala SatKer Loyalis only: the SatKer code in Surat Keluar numbers. Unique among active heads. */
-  satkerInitials?: string;
+  /**
+   * Kepala SatKer Loyalis only: the Master SatKer to put the account in. Its
+   * name and initials are copied onto the account; they are no longer set per
+   * account (see docs/features/satker-head-master.md).
+   */
+  satkerId?: string;
+  /** Kepala SatKer Loyalis only: a Master SatKer to make, then put the account in. */
+  newSatker?: { name: string; initials: string };
   role: UserRole;
   permittedCategories: string[];
   linkedEmployeeId?: string;
@@ -41,58 +49,6 @@ interface UserInput {
 function errorCode(error: unknown): string | undefined {
   if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
   return typeof error.code === 'string' ? error.code : undefined;
-}
-
-function normalizedSatkerName(value: unknown): string {
-  return typeof value === 'string' ? value.trim().toLowerCase() : '';
-}
-
-function effectiveSatkerName(
-  uid: string,
-  profile: Record<string, unknown>,
-  unit: Record<string, unknown> | undefined,
-): string {
-  const savedName = typeof profile.satkerName === 'string' ? profile.satkerName.trim() : '';
-  if (savedName) return savedName;
-  const editors = Array.isArray(unit?.editorUids) ? unit.editorUids : [];
-  const belongsToHead = unit?.autoProvisioned === true || editors.includes(uid);
-  const unitName = belongsToHead && typeof unit?.name === 'string' ? unit.name.trim() : '';
-  if (unitName) return unitName;
-  return typeof profile.displayName === 'string' ? profile.displayName.trim() : '';
-}
-
-async function assertSatkerNameAvailable(uid: string, name: string): Promise<void> {
-  const heads = await adminDb.collection('users').where('role', '==', 'satker_head_loyalis').get();
-  const peers = heads.docs.filter((head) => head.id !== uid && head.data().disabled !== true);
-  const peerNames = await Promise.all(peers.map(async (head) => {
-    const unit = await adminDb.collection(UNIT_COLLECTION).doc(ownUnitId(head.id)).get();
-    return effectiveSatkerName(head.id, head.data(), unit.data());
-  }));
-  if (peerNames.some((peerName) => normalizedSatkerName(peerName) === normalizedSatkerName(name))) {
-    throw new HttpError(409, 'Nama SatKer Loyalis sudah digunakan akun lain. Pilih nama yang unik.');
-  }
-}
-
-type HeadDoc = { uid: string } & Record<string, unknown>;
-
-function initialsConflictError(initials: string, owner: HeadDoc): HttpError {
-  const ownerName = [owner.satkerName, owner.displayName, owner.email].find(
-    (item): item is string => typeof item === 'string' && item.trim() !== '',
-  );
-  return new HttpError(
-    409,
-    `Inisial SatKer ${initials} sudah digunakan${ownerName ? ` oleh ${ownerName.trim()}` : ' SatKer lain'}. Pilih inisial yang unik.`,
-  );
-}
-
-async function assertSatkerInitialsAvailable(uid: string, initials: string): Promise<void> {
-  const heads = await adminDb.collection('users').where('role', '==', 'satker_head_loyalis').get();
-  const conflict = findSatkerInitialsConflict(
-    initials,
-    heads.docs.map((head): HeadDoc => ({ uid: head.id, ...head.data() })),
-    uid,
-  );
-  if (conflict) throw initialsConflictError(initials, conflict);
 }
 
 function parseUserInput(raw: unknown, requirePassword: boolean): UserInput {
@@ -115,24 +71,20 @@ function parseUserInput(raw: unknown, requirePassword: boolean): UserInput {
   if (value.email !== undefined && typeof value.email !== 'string') {
     throw new HttpError(400, 'Alamat email tidak valid.');
   }
-  if (value.satkerName !== undefined && typeof value.satkerName !== 'string') {
-    throw new HttpError(400, 'Nama SatKer Loyalis tidak valid.');
-  }
-  const satkerName = typeof value.satkerName === 'string' ? value.satkerName.trim() : undefined;
-  if (satkerName && satkerName.length > 150) {
-    throw new HttpError(400, 'Nama SatKer Loyalis maksimal 150 karakter.');
-  }
-  if (!requirePassword && value.role === 'satker_head_loyalis' && !satkerName) {
-    throw new HttpError(400, 'Nama SatKer Loyalis wajib diisi.');
-  }
-  if (value.satkerInitials !== undefined && typeof value.satkerInitials !== 'string') {
-    throw new HttpError(400, 'Inisial SatKer tidak valid.');
-  }
-  let satkerInitials: string | undefined;
+  let satkerId: string | undefined;
+  let newSatker: { name: string; initials: string } | undefined;
   if (value.role === 'satker_head_loyalis') {
-    const problem = satkerInitialsProblem(value.satkerInitials);
-    if (problem) throw new HttpError(400, problem);
-    satkerInitials = normalizeSatkerInitials(value.satkerInitials);
+    if (typeof value.satkerId === 'string' && value.satkerId.trim()) {
+      satkerId = value.satkerId.trim();
+    } else if (value.newSatker && typeof value.newSatker === 'object') {
+      const raw = value.newSatker as Record<string, unknown>;
+      const fields = validateSatkerFields(raw.name, raw.initials);
+      if (!fields.ok) throw new HttpError(400, fields.error);
+      newSatker = { name: fields.name, initials: fields.initials };
+    }
+    if (requirePassword && !satkerId && !newSatker) {
+      throw new HttpError(400, 'Pilih SatKer untuk akun Kepala SatKer Loyalis.');
+    }
   }
   let personEmployeeId: string | null | undefined;
   if (value.personEmployeeId === undefined) {
@@ -159,8 +111,8 @@ function parseUserInput(raw: unknown, requirePassword: boolean): UserInput {
     email: typeof value.email === 'string' ? value.email.trim().toLowerCase() : undefined,
     password: typeof value.password === 'string' ? value.password : undefined,
     displayName: typeof value.displayName === 'string' ? value.displayName.trim() : '',
-    satkerName,
-    satkerInitials,
+    satkerId,
+    newSatker,
     role: value.role,
     permittedCategories: Array.from(
       new Set(value.permittedCategories.map((item) => item.trim()).filter(Boolean)),
@@ -234,6 +186,32 @@ async function assertEmployeeLink(
   }
 }
 
+/** The SatKer chosen on the form exists, or the new one's name and initials are free. */
+async function assertSatkerTarget(input: UserInput): Promise<void> {
+  if (input.role !== 'satker_head_loyalis') return;
+  if (input.satkerId) {
+    if (!(await satkerRef(input.satkerId).get()).exists) throw new HttpError(404, 'SatKer yang dipilih tidak ditemukan.');
+  } else if (input.newSatker) {
+    const conflict = findSatkerConflict(input.newSatker, await loadSatkers());
+    if (conflict) throw new HttpError(409, satkerConflictMessage(conflict));
+  }
+}
+
+/** Puts a Kepala SatKer Loyalis account into the SatKer chosen on the form, making it first when new. */
+async function placeInSatker(
+  actor: Awaited<ReturnType<typeof requireAuthenticatedProfile>>,
+  uid: string,
+  input: UserInput,
+): Promise<void> {
+  if (input.role !== 'satker_head_loyalis') return;
+  if (input.newSatker) {
+    const { id } = await saveSatker(actor, input.newSatker);
+    await moveHeadAccount(actor, uid, id, 'Pembuatan atau perubahan akun oleh Super Administrator');
+  } else if (input.satkerId) {
+    await moveHeadAccount(actor, uid, input.satkerId, 'Pembuatan atau perubahan akun oleh Super Administrator');
+  }
+}
+
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
@@ -246,10 +224,13 @@ export async function GET(request: NextRequest) {
     // Which accounts each one can switch to, decided as a switch would, so the
     // page never re-implements the rules.
     const linkedUids = await linkedAccountUidsByUid(users);
+    // Master SatKers for the SatKer picker on the account forms, read here so the
+    // page needs no Firestore rule for them.
+    const satkers = (await loadSatkers()).map(({ id, name, initials }) => ({ id, name, initials }));
     const satkerNames = new Map<string, string>();
     await Promise.all(users.filter((user) => user.role === 'satker_head_loyalis').map(async (user) => {
       const unit = await adminDb.collection(UNIT_COLLECTION).doc(ownUnitId(user.uid)).get();
-      satkerNames.set(user.uid, effectiveSatkerName(user.uid, user, unit.data()));
+      satkerNames.set(user.uid, effectiveHeadSatkerName(user.uid, user, unit.data()));
     }));
     return Response.json(
       {
@@ -262,6 +243,7 @@ export async function GET(request: NextRequest) {
               : {}),
           linkedAccountUids: linkedUids.get(user.uid) || [],
         })),
+        satkers,
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0, must-revalidate' } },
     );
@@ -279,12 +261,7 @@ export async function POST(request: NextRequest) {
     if (!input.email) {
       throw new HttpError(400, 'Alamat email wajib diisi.');
     }
-    if (input.role === 'satker_head_loyalis' && input.satkerName) {
-      await assertSatkerNameAvailable('', input.satkerName);
-    }
-    if (input.role === 'satker_head_loyalis' && input.satkerInitials) {
-      await assertSatkerInitialsAvailable('', input.satkerInitials);
-    }
+    await assertSatkerTarget(input);
     await assertEmployeeLink(input);
     const personEmployeeId = personEmployeeIdToSave(input, null);
     await assertPersonEmployee(input, personEmployeeId, null);
@@ -300,12 +277,6 @@ export async function POST(request: NextRequest) {
     const profile = {
       email: input.email,
       displayName: input.displayName || '',
-      ...(input.role === 'satker_head_loyalis' && input.satkerName
-        ? { satkerName: input.satkerName }
-        : {}),
-      ...(input.role === 'satker_head_loyalis' && input.satkerInitials
-        ? { satkerInitials: input.satkerInitials }
-        : {}),
       role: input.role,
       permittedCategories: input.permittedCategories,
       linkedEmployeeId: input.linkedEmployeeId || null,
@@ -329,19 +300,25 @@ export async function POST(request: NextRequest) {
           role: input.role,
           linkedEmployeeId: input.linkedEmployeeId || null,
           personEmployeeId,
-          ...(input.role === 'satker_head_loyalis' && input.satkerName
-            ? { satkerName: input.satkerName }
-            : {}),
-          ...(input.role === 'satker_head_loyalis' && input.satkerInitials
-            ? { satkerInitials: input.satkerInitials }
+          ...(input.role === 'satker_head_loyalis'
+            ? { satkerId: input.satkerId ?? null, newSatker: input.newSatker ?? null }
             : {}),
         },
       }),
     );
     await batch.commit();
+    // The account exists from here on; a failure below must not delete it.
+    createdUid = undefined;
+
+    let warning: string | undefined;
+    try {
+      await placeInSatker(actor, userRecord.uid, input);
+    } catch (error) {
+      warning = `Akun dibuat, tetapi belum masuk SatKer: ${error instanceof Error ? error.message : 'kesalahan tidak dikenal'}. Atur dari Master Kepala SatKer.`;
+    }
 
     return Response.json(
-      { message: 'User created successfully', user: { uid: userRecord.uid, ...profile } },
+      { message: 'User created successfully', user: { uid: userRecord.uid, ...profile }, ...(warning ? { warning } : {}) },
       { status: 201 },
     );
   } catch (error: unknown) {
@@ -387,10 +364,16 @@ export async function PUT(request: NextRequest) {
     }
     const personEmployeeId = personEmployeeIdToSave(input, before.personEmployeeId);
     await assertPersonEmployee(input, personEmployeeId, before.personEmployeeId);
-    if (input.role === 'satker_head_loyalis') {
-      await assertSatkerNameAvailable(uid, input.satkerName!);
-      await assertSatkerInitialsAvailable(uid, input.satkerInitials!);
+    const roleChanged = before.role !== input.role;
+    if (
+      input.role === 'satker_head_loyalis' &&
+      before.role !== 'satker_head_loyalis' &&
+      !input.satkerId &&
+      !input.newSatker
+    ) {
+      throw new HttpError(400, 'Pilih SatKer untuk akun Kepala SatKer Loyalis.');
     }
+    await assertSatkerTarget(input);
 
     try {
       await adminAuth.updateUser(uid, {
@@ -410,9 +393,6 @@ export async function PUT(request: NextRequest) {
     const after = {
       email: input.email || before.email || '',
       displayName: input.displayName || '',
-      ...(input.role === 'satker_head_loyalis'
-        ? { satkerName: input.satkerName!, satkerInitials: input.satkerInitials! }
-        : {}),
       role: input.role,
       permittedCategories: input.permittedCategories,
       linkedEmployeeId: input.linkedEmployeeId || null,
@@ -422,65 +402,17 @@ export async function PUT(request: NextRequest) {
       updatedByUid: actor.uid,
       schemaVersion: 2,
     };
-    const unitRef = adminDb.collection(UNIT_COLLECTION).doc(ownUnitId(uid));
-    const unitAuditRef = adminDb.collection('SatkerFinancialConfigAudit').doc();
     await adminDb.runTransaction(async (transaction) => {
-      const [currentSnapshot, unitSnapshot] = await Promise.all([
-        transaction.get(userRef),
-        transaction.get(unitRef),
-      ]);
+      const currentSnapshot = await transaction.get(userRef);
       if (!currentSnapshot.exists) {
         throw new HttpError(404, 'Profil pengguna tidak ditemukan.');
       }
-      const unitData = unitSnapshot.data();
-      if (input.role === 'satker_head_loyalis') {
-        const headsSnapshot = await transaction.get(
-          adminDb.collection('users').where('role', '==', 'satker_head_loyalis'),
-        );
-        const peers = headsSnapshot.docs.filter((head) => head.id !== uid && head.data().disabled !== true);
-        const peerUnits = await Promise.all(peers.map((head) =>
-          transaction.get(adminDb.collection(UNIT_COLLECTION).doc(ownUnitId(head.id))),
-        ));
-        const peerNames = peers.map((head, index) =>
-          effectiveSatkerName(head.id, head.data(), peerUnits[index].data()),
-        );
-        if (peerNames.some((peerName) => normalizedSatkerName(peerName) === normalizedSatkerName(input.satkerName))) {
-          throw new HttpError(409, 'Nama SatKer Loyalis sudah digunakan akun lain. Pilih nama yang unik.');
-        }
-        // Checked again inside the transaction so two simultaneous saves cannot both take the same initials.
-        const initialsConflict = findSatkerInitialsConflict(
-          input.satkerInitials,
-          peers.map((head): HeadDoc => ({ uid: head.id, ...head.data() })),
-          uid,
-        );
-        if (initialsConflict) throw initialsConflictError(input.satkerInitials!, initialsConflict);
-      }
-      transaction.set(userRef, after, { merge: true });
-      const unitEditors = Array.isArray(unitData?.editorUids) ? unitData.editorUids : [];
-      const isHeadUnit = unitData?.autoProvisioned === true || unitEditors.includes(uid);
-      if (
-        input.role === 'satker_head_loyalis' &&
-        isHeadUnit &&
-        unitData?.name !== input.satkerName
-      ) {
-        const updatedUnit = {
-          name: input.satkerName,
-          revision: Number(unitData?.revision || 0) + 1,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          updatedBy: actor.uid,
-        };
-        transaction.set(unitRef, updatedUnit, { merge: true });
-        transaction.create(unitAuditRef, {
-          action: 'UNIT_UPDATED',
-          target: unitRef.id,
-          before: unitData,
-          after: { ...unitData, ...updatedUnit },
-          reason: 'Perubahan nama SatKer Loyalis oleh Super Administrator',
-          actorUid: actor.uid,
-          actorRole: actor.role,
-          at: admin.firestore.FieldValue.serverTimestamp(),
-        });
-      }
+      // Page lists belong to a role; a new role starts with all of its pages.
+      transaction.set(
+        userRef,
+        roleChanged ? { ...after, allowedPages: admin.firestore.FieldValue.delete() } : after,
+        { merge: true },
+      );
       transaction.create(
         newFinancialAuditRef(),
         buildFinancialAuditRecord(actor, {
@@ -501,13 +433,20 @@ export async function PUT(request: NextRequest) {
             role: after.role,
             linkedEmployeeId: after.linkedEmployeeId,
             personEmployeeId: after.personEmployeeId,
-            ...(input.role === 'satker_head_loyalis'
-              ? { satkerName: after.satkerName, satkerInitials: after.satkerInitials }
-              : {}),
           },
         }),
       );
     });
+
+    // Master SatKer membership: the SatKer picked on the form, or out of every
+    // SatKer once the account is no longer a Kepala SatKer Loyalis.
+    if (input.role === 'satker_head_loyalis') {
+      if (input.newSatker || (input.satkerId && input.satkerId !== before.satkerId)) {
+        await placeInSatker(actor, uid, input);
+      }
+    } else if (typeof before.satkerId === 'string' && before.satkerId) {
+      await moveHeadAccount(actor, uid, null, 'Peran akun bukan lagi Kepala SatKer Loyalis');
+    }
 
     return Response.json({
       message: 'User updated successfully',

@@ -2,7 +2,8 @@ import { NextRequest } from 'next/server';
 import { createHash } from 'node:crypto';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
-import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
+import { satkerPeerUids } from '@/lib/server/satkerMaster';
 import {
   canEditProposalStage,
   LPJ_FIELDS,
@@ -28,6 +29,9 @@ const REVIEW_STATUSES = ['proposal_approved', 'proposal_revision', 'lpj_revision
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'kegiatan_satker');
+    // Heads of one SatKer share its proposals (Master SatKer).
+    const satkerPeers = new Set(await satkerPeerUids(actor));
     if (!['super_admin', 'finance_verifier', 'satker_head_loyalis'].includes(actor.role)) {
       throw new HttpError(403, 'Akun ini tidak memiliki akses proposal kegiatan.');
     }
@@ -90,8 +94,8 @@ export async function POST(request: NextRequest) {
       }
       if (before && before.period !== period)
         throw new HttpError(409, 'Periode proposal tidak boleh berubah.');
-      if (before && !isFinance && before.submittedBy !== actor.uid) {
-        throw new HttpError(403, 'Proposal ini bukan milik akun Anda.');
+      if (before && !isFinance && !satkerPeers.has(before.submittedBy)) {
+        throw new HttpError(403, 'Proposal ini bukan milik SatKer Anda.');
       }
       if (before?.lastWriteId === requestId) {
         return {
@@ -122,7 +126,7 @@ export async function POST(request: NextRequest) {
       const payroll = financialAction && before && (action === 'delete' || status === 'lpj_approved')
         ? await prepareProposalPayroll(tx, { proposalId, proposal: before, approved: false, revision: revision + 1, actor, requestId, payoutPeriod: before.payoutPeriod || before.period }) : null;
       if (action === 'delete') {
-        if (!isFinance && !(actor.role === 'satker_head_loyalis' && before?.submittedBy === actor.uid))
+        if (!isFinance && !(actor.role === 'satker_head_loyalis' && satkerPeers.has(before?.submittedBy)))
           throw new HttpError(403, 'Akun ini tidak dapat menghapus proposal.');
         const deleted = { proposalId, revision: revision + 1, status: 'deleted' };
         payroll?.write();

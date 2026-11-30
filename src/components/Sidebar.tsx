@@ -21,6 +21,7 @@ import { DRIVER_JOURNEY_SIMULATION_PATH } from '@/lib/driverJourneySimulation';
 import { SURAT_MENYURAT_PATH } from '@/lib/surat-menyurat/constants';
 import { ALL_BLUE_COLLAR_CATEGORY } from '@/lib/payroll/pekaryaSpj';
 import { SENAM_PAGI_PATH } from '@/lib/payroll/bonusTriwulan';
+import { visibleSatkerHeadPages, type SatkerHeadPageKey } from '@/lib/satkerHeadPages';
 import { Button } from '@/components/ui/button';
 import AccountSwitcher from '@/components/AccountSwitcher';
 import { usePendingFacilityReportsCount } from '@/lib/usePendingFacilityReportsCount';
@@ -69,6 +70,8 @@ type SidebarMenuItem = {
   /** Expanded sidebar folds these items under one dropdown header. */
   collapsibleGroup?: CollapsibleNavGroupKey;
   badge?: number;
+  /** Kepala SatKer menus: shown only while this page is switched on for the account. */
+  pageKey?: SatkerHeadPageKey;
 };
 
 const financeUraianMenu: SidebarMenuItem[] = [
@@ -230,18 +233,21 @@ export default function Sidebar() {
   const loyalisMenuItems: SidebarMenuItem[] = [
     {
       name: 'Kegiatan SatKer',
+      pageKey: 'kegiatan_satker',
       path: `/dashboard/payroll/uraian/kegiatan-satker${withPeriod('')}`,
       icon: FileSpreadsheet,
       activePattern: '/dashboard/payroll/uraian/kegiatan-satker',
     },
     {
       name: 'Vakasi Tambahan (Karyawan)',
+      pageKey: 'vakasi_karyawan',
       path: `/dashboard/payroll/uraian/vakasi-karyawan${withPeriod('')}`,
       icon: Banknote,
       activePattern: '/dashboard/payroll/uraian/vakasi-karyawan',
     },
     {
       name: 'Keuangan SatKer',
+      pageKey: 'keuangan_satker',
       path: '/dashboard/satker-finance',
       icon: BarChart3,
       activePattern: '/dashboard/satker-finance',
@@ -249,6 +255,7 @@ export default function Sidebar() {
     ...(canManageSuratMenyurat(currentProfile.role)
       ? [{
           name: 'Surat-Menyurat',
+          pageKey: 'surat_menyurat' as const,
           path: SURAT_MENYURAT_PATH,
           icon: Mail,
           activePattern: SURAT_MENYURAT_PATH,
@@ -257,6 +264,7 @@ export default function Sidebar() {
     ...(canReserveVenues(currentProfile.role)
       ? [{
           name: 'Reservasi Ruang',
+          pageKey: 'reservasi_ruang' as const,
           path: VENUE_RESERVATION_PATH,
           icon: CalendarCheck,
           activePattern: VENUE_RESERVATION_PATH,
@@ -265,6 +273,7 @@ export default function Sidebar() {
     ...(canSimulateDriverJourneys(currentProfile.role)
       ? [{
           name: 'Simulasi Perjalanan',
+          pageKey: 'simulasi_perjalanan' as const,
           path: DRIVER_JOURNEY_SIMULATION_PATH,
           icon: Route,
           activePattern: DRIVER_JOURNEY_SIMULATION_PATH,
@@ -275,6 +284,7 @@ export default function Sidebar() {
   const pekaryaMenuItems: SidebarMenuItem[] = [
     {
       name: 'Review Kegiatan',
+      pageKey: 'review_kegiatan',
       path: `/dashboard/payroll/activity-review?month=${currentMonth}&year=${currentYear}`,
       icon: ClipboardCheck,
       activePattern: '/dashboard/payroll/activity-review',
@@ -282,6 +292,7 @@ export default function Sidebar() {
     ...(canSeeFacility
       ? [{
           name: 'Kondisi Fasilitas',
+          pageKey: 'kondisi_fasilitas' as const,
           path: '/dashboard/payroll/facility-reports',
           icon: Wrench,
           activePattern: '/dashboard/payroll/facility-reports',
@@ -291,6 +302,7 @@ export default function Sidebar() {
     ...(canSeeJourneys
       ? [{
           name: 'Pre-Otorisasi',
+          pageKey: 'pre_otorisasi' as const,
           path: `/dashboard/payroll/driver-journeys?month=${currentMonth}&year=${currentYear}`,
           icon: Compass,
           activePattern: '/dashboard/payroll/driver-journeys',
@@ -298,12 +310,14 @@ export default function Sidebar() {
       : []),
     {
       name: 'Presensi Pekarya',
+      pageKey: 'presensi_pekarya',
       path: `/dashboard/payroll/uraian/presensi-pekarya${withPeriod(`category=${encodeURIComponent(ALL_BLUE_COLLAR_CATEGORY)}`)}`,
       icon: Users,
       activePattern: '/dashboard/payroll/uraian/presensi-pekarya',
     },
     {
       name: 'Rekap Uraian',
+      pageKey: 'rekap_uraian',
       path: `/dashboard/payroll/uraian/rekap-pekarya${withPeriod('')}`,
       icon: ScanLine,
       activePattern: '/dashboard/payroll/uraian/rekap-pekarya',
@@ -347,10 +361,15 @@ export default function Sidebar() {
     },
   ];
 
+  // Kepala SatKer menus keep only the pages Super Admin switched on for the account.
+  const visibleHeadPages = new Set(visibleSatkerHeadPages(currentProfile)?.map((page) => page.key) ?? []);
+  const onlyVisibleHeadPages = (items: SidebarMenuItem[]) =>
+    items.filter((item) => !item.pageKey || visibleHeadPages.has(item.pageKey));
+
   const menuItems: SidebarMenuItem[] = currentProfile.role === 'satker_head_loyalis'
-    ? loyalisMenuItems
+    ? onlyVisibleHeadPages(loyalisMenuItems)
     : currentProfile.role === 'satker_head'
-      ? pekaryaMenuItems
+      ? onlyVisibleHeadPages(pekaryaMenuItems)
       : currentProfile.role === 'loyalis_admin'
         ? employeeAdminMenuItems
         : currentProfile.role === 'finance_verifier'

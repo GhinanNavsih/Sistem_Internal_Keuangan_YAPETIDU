@@ -32,6 +32,7 @@ Roles are in `src/lib/payroll/roles.ts` (`USER_ROLES`); route confinement is in 
 - `finance_verifier`: payroll pages; verifies and operates payments.
 - `satker_head`: Pekarya (blue collar) department head.
 - `satker_head_loyalis`: Loyalis department head.
+- Both heads open only the pages Super Admin switched on for the account (`allowedPages`, `src/lib/satkerHeadPages.ts`); never hard-code a head's route list. Loyalis heads of one Master SatKer share its data. See `docs/features/satker-head-master.md`.
 - `loyalis_admin` (shown as **Admin Karyawan**; the id is unchanged): employee data, santunan, presence.
 - `honorer`: blue-collar portal (`/employee/*`), narrowed to one activity workflow.
 - `loyalis`: Loyalis employee portal.
@@ -63,6 +64,7 @@ Read the linked doc before changing the area.
 - Koperasi page and loans: `docs/features/koperasi.md`
 - Account switching (Ganti Peran): `docs/features/account-switching.md`
 - Tugas Loyalis (to-do tasks for individual Loyalis), `/dashboard/tugas` and `/employee/tugas`: `docs/features/loyalis-tasks.md`
+- Master Kepala SatKer (several head accounts per SatKer, pages per account), `/dashboard/users?view=master`: `docs/features/satker-head-master.md`
 
 ## Agent skills
 

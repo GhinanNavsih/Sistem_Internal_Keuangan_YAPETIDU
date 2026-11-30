@@ -11,13 +11,26 @@ import { getRoleHomePath } from './roleHome';
 
 test('each role lands on its own home page', () => {
   assert.equal(getRoleHomePath({ role: 'loyalis' }), '/employee/payslip');
-  assert.equal(getRoleHomePath({ role: 'satker_head' }), '/dashboard/payroll/activity-review');
-  assert.equal(getRoleHomePath({ role: 'satker_head_loyalis' }), '/dashboard/payroll/uraian');
+  assert.equal(getRoleHomePath({ role: 'satker_head', permittedCategories: ['SATPAM'] }), '/dashboard/payroll/activity-review');
+  // Without a reviewable category the review page would send it on to the rekap anyway.
+  assert.equal(getRoleHomePath({ role: 'satker_head' }), '/dashboard/payroll/uraian/rekap-pekarya');
+  assert.equal(getRoleHomePath({ role: 'satker_head_loyalis' }), '/dashboard/payroll/uraian/vakasi-karyawan');
   assert.equal(getRoleHomePath({ role: 'satker_finance_admin' }), '/dashboard/satker-finance');
   assert.equal(getRoleHomePath({ role: 'rector_finance' }), '/dashboard/satker-finance');
   assert.equal(getRoleHomePath({ role: 'loyalis_admin' }), LOYALIS_ADMIN_HOME_PATH);
   assert.equal(getRoleHomePath({ role: 'super_admin' }), '/dashboard/payroll');
   assert.equal(getRoleHomePath({ role: 'finance_verifier' }), '/dashboard/payroll');
+});
+
+test('a Kepala SatKer lands on the first page Super Admin switched on', () => {
+  assert.equal(
+    getRoleHomePath({ role: 'satker_head_loyalis', allowedPages: ['surat_menyurat'] }),
+    '/dashboard/surat-menyurat',
+  );
+  assert.equal(
+    getRoleHomePath({ role: 'satker_head', permittedCategories: ['KEBERSIHAN'], allowedPages: ['rekap_uraian'] }),
+    '/dashboard/payroll/uraian/rekap-pekarya',
+  );
 });
 
 test('Badan Keuangan can open payroll pages and Keuangan SatKer', () => {

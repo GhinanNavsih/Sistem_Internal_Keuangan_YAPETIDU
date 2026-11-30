@@ -7,6 +7,7 @@ import { usePendingFacilityReportsCount } from '@/lib/usePendingFacilityReportsC
 import { ALL_BLUE_COLLAR_CATEGORY } from '@/lib/payroll/pekaryaSpj';
 import { VENUE_RESERVATION_PATH } from '@/lib/venueReservation';
 import { VENUE_INSPECTION_PATH } from '@/lib/venueInspection';
+import { canOpenSatkerHeadPage } from '@/lib/satkerHeadPages';
 import {
   ScanLine,
   Banknote,
@@ -93,6 +94,14 @@ export default function UraianNavToggles() {
   const role = (activeProfile || profile)?.role;
   const canManagePayroll = role === 'super_admin';
   if (!canManagePayroll && role !== 'satker_head_loyalis') return null;
+  // A Kepala SatKer Loyalis sees only the Presensi Loyalis tab here, and only
+  // while that page is switched on for the account.
+  if (
+    role === 'satker_head_loyalis' &&
+    !canOpenSatkerHeadPage(activeProfile || profile, 'presensi_loyalis')
+  ) {
+    return null;
+  }
 
   const btnCls = (isActive: boolean) =>
     `px-4 py-2 rounded-sm text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${

@@ -21,6 +21,7 @@ import UraianNavToggles from '@/components/UraianNavToggles';
 import { AttendanceImportStatusBanner } from '@/components/AttendanceImportStatusBanner';
 import { defaultPayrollPeriodToken, previousPayrollPeriodToken } from '@/lib/payroll/domain';
 import { ALL_BLUE_COLLAR_CATEGORY } from '@/lib/payroll/pekaryaSpj';
+import { allowedUraianTabs, firstAllowedUraianPage, satkerHeadHomePath } from '@/lib/satkerHeadPages';
 
 const YEARS = Array.from({ length: 9 }, (_, i) => new Date().getFullYear() + 3 - i);
 
@@ -237,14 +238,16 @@ function UraianLayoutContent({ children }: { children: React.ReactNode }) {
         params.delete('category');
         router.replace(`/dashboard/payroll/uraian/presensi-loyalis-raw?${params.toString()}`);
       }
-    } else if (profile.role === 'satker_head_loyalis') {
-      if (
-        activeTab !== 'vakasi_karyawan' &&
-        activeTab !== 'kegiatan_satker' &&
-        activeTab !== 'presensi_loyalis_raw' &&
-        activeTab !== 'simulasi_perjalanan'
-      ) {
-        router.replace(`/dashboard/payroll/uraian/vakasi-karyawan${getCleanParamsString('vakasi_karyawan')}`);
+    } else if (profile.role === 'satker_head_loyalis' || profile.role === 'satker_head') {
+      // Kepala SatKer: only the uraian pages Super Admin switched on for the account.
+      const allowedTabs = allowedUraianTabs(profile) || [];
+      if (!allowedTabs.includes(activeTab)) {
+        const fallback = firstAllowedUraianPage(profile);
+        router.replace(
+          fallback
+            ? `${fallback.homePath}${getCleanParamsString(fallback.uraianTabs[0])}`
+            : satkerHeadHomePath(profile),
+        );
       }
     } else if (
       profile.role !== 'super_admin' &&

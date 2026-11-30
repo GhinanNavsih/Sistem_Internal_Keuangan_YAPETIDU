@@ -78,6 +78,13 @@ service cloud.firestore {
         category in profile().permittedCategories;
     }
 
+    // Kepala SatKer: a page Super Admin switched on for the account (Master
+    // Kepala SatKer, src/lib/satkerHeadPages.ts). No allowedPages means every page.
+    function headPageAllowed(page) {
+      return hasProfile() &&
+        (!('allowedPages' in profile()) || page in profile().allowedPages);
+    }
+
     function isFinalSlipStatus(status) {
       return status in ['confirmed', 'locked', 'payment_created', 'paid'];
     }
@@ -116,6 +123,16 @@ service cloud.firestore {
       match /satkerFinancialNotifications/{notificationId} {
         allow read, write: if false;
       }
+    }
+
+    // Master SatKer: the SatKer of Kepala SatKer Loyalis accounts. A member reads
+    // its own SatKer for the member list (shared Kegiatan SatKer and Vakasi);
+    // only /api/admin/satker-master and /api/admin/users write it.
+    match /SatkerMaster/{satkerId} {
+      allow get: if isSuperAdmin() ||
+        (roleIs('satker_head_loyalis') && profile().get('satkerId', '') == satkerId);
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if false;
     }
 
     // The accounting module uses authenticated server APIs so no browser can
@@ -309,12 +326,12 @@ service cloud.firestore {
     match /VakasiTambahan/{docId} {
       allow read: if isFinanceRole() || roleIs('satker_head_loyalis');
       allow create: if (isFinanceVerifier() || isSuperAdmin() ||
-        roleIs('satker_head_loyalis')) && createsOpenPeriodRecord() &&
+        (roleIs('satker_head_loyalis') && headPageAllowed('vakasi_karyawan'))) && createsOpenPeriodRecord() &&
         !docId.matches('KJM_.*') && !docId.matches('BANSOS_.*') &&
         !docId.matches('BONUS_TRIWULAN_.*') && !docId.matches('BONUS_REKOMENDASI_.*') && !docId.matches('LPJ_PAYROLL_.*') &&
         !(request.resource.data.get('sourceKind', '') in ['kjm_import', 'bansos', 'bonus_triwulan', 'loyalis_referral', 'proposal_lpj_payroll']);
       allow update: if (isFinanceVerifier() || isSuperAdmin() ||
-        roleIs('satker_head_loyalis')) && updatesOpenPeriodRecord() &&
+        (roleIs('satker_head_loyalis') && headPageAllowed('vakasi_karyawan'))) && updatesOpenPeriodRecord() &&
         !docId.matches('KJM_.*') && !docId.matches('BANSOS_.*') &&
         !docId.matches('BONUS_TRIWULAN_.*') && !docId.matches('BONUS_REKOMENDASI_.*') && !docId.matches('LPJ_PAYROLL_.*') &&
         !(resource.data.get('sourceKind', '') in ['kjm_import', 'bansos', 'bonus_triwulan', 'loyalis_referral', 'proposal_lpj_payroll']) &&

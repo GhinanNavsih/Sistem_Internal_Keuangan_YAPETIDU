@@ -6,9 +6,11 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadPage,
   type AuthenticatedProfile,
 } from '@/lib/server/auth';
 import { saveReservationContact } from '@/lib/server/venueContact';
+import { satkerPeerUids } from '@/lib/server/satkerMaster';
 import {
   createReservation,
   listReservations,
@@ -36,6 +38,7 @@ export const dynamic = 'force-dynamic';
 
 async function authorize(request: NextRequest): Promise<AuthenticatedProfile> {
   const actor = await requireAuthenticatedProfile(request);
+  requireSatkerHeadPage(actor, 'reservasi_ruang');
   requireRole(actor, VENUE_RESERVATION_ROLES);
   if (!isSimpelAdminConfigured()) {
     throw new HttpError(
@@ -46,14 +49,18 @@ async function authorize(request: NextRequest): Promise<AuthenticatedProfile> {
   return actor;
 }
 
-function reservationActor(actor: AuthenticatedProfile): ReservationActor {
-  return { uid: actor.uid, role: actor.role, email: actor.email, displayName: actor.displayName };
+/** The caller, with the accounts of its SatKer: their reservations count as its own. */
+async function reservationActor(actor: AuthenticatedProfile): Promise<ReservationActor> {
+  return {
+    uid: actor.uid, role: actor.role, email: actor.email, displayName: actor.displayName,
+    peerUids: await satkerPeerUids(actor),
+  };
 }
 
 export async function GET(request: NextRequest) {
   try {
     const actor = await authorize(request);
-    const reservations = await listReservations(simpelAdminDb(), actor);
+    const reservations = await listReservations(simpelAdminDb(), await reservationActor(actor));
     return NextResponse.json({ reservations, viewerRole: actor.role });
   } catch (error) {
     return errorResponse(error);
@@ -63,7 +70,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const actor = await authorize(request);
-    const caller = reservationActor(actor);
+    const caller = await reservationActor(actor);
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const action = typeof body?.action === 'string' ? body.action : '';
     const db = simpelAdminDb();
@@ -76,8 +83,8 @@ export async function POST(request: NextRequest) {
       // Next time the form starts with this number, on any device.
       await saveReservationContact(adminDb, caller.uid, { phone: bookings[0].kontak, pemohon: bookings[0].pemohon });
       return NextResponse.json({
-        reservation: toReservationView(bookings[0], caller.role, caller.uid),
-        reservations: bookings.map((b) => toReservationView(b, caller.role, caller.uid)),
+        reservation: toReservationView(bookings[0], caller.role, caller.uid, undefined, caller.peerUids),
+        reservations: bookings.map((b) => toReservationView(b, caller.role, caller.uid, undefined, caller.peerUids)),
       }, { status: 201 });
     }
 
@@ -87,7 +94,7 @@ export async function POST(request: NextRequest) {
       const cancelGroup = body?.cancelGroup === true;
       const booking = await performReservationAction(db, caller, bookingId, action, { cancelReason, cancelGroup });
       await recordReservationAudit(caller, action, booking);
-      return NextResponse.json({ reservation: toReservationView(booking, caller.role, caller.uid) });
+      return NextResponse.json({ reservation: toReservationView(booking, caller.role, caller.uid, undefined, caller.peerUids) });
     }
 
     throw new HttpError(400, 'Aksi reservasi tidak dikenal.');

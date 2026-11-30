@@ -21,8 +21,10 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadPage,
   type AuthenticatedProfile,
 } from '@/lib/server/auth';
+import { satkerPeerUids } from '@/lib/server/satkerMaster';
 import { assertPeriodAcceptsInput } from '@/lib/server/payrollPeriod';
 import {
   assertVakasiSlipsEditable,
@@ -389,6 +391,9 @@ const BONUS_TRIWULAN_MANAGED_MESSAGE =
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'vakasi_karyawan');
+    // Heads of one SatKer share its Vakasi events (Master SatKer).
+    const satkerPeers = new Set(await satkerPeerUids(actor));
     const command = parseCommand(await request.json());
     if (command.snapshot?.eventName.trim().toLocaleLowerCase('id-ID') === 'bonus rekommendasi') throw new HttpError(409, 'Nama kegiatan Bonus Rekommendasi dikhususkan untuk integrasi PMB.');
     if (command.eventId?.startsWith('BONUS_REKOMENDASI_')) throw new HttpError(409, 'Bonus Rekommendasi dikelola otomatis oleh PMB.');
@@ -475,9 +480,9 @@ export async function POST(request: NextRequest) {
         before &&
         actor.role === 'satker_head_loyalis' &&
         (command.action === 'delete' || before.submittedBy) &&
-        before.submittedBy !== actor.uid
+        !satkerPeers.has(String(before.submittedBy))
       ) {
-        throw new HttpError(403, 'Anda hanya dapat mengubah kegiatan yang Anda buat.');
+        throw new HttpError(403, 'Anda hanya dapat mengubah kegiatan yang dibuat SatKer Anda.');
       }
       if (
         actor.role === 'satker_head_loyalis' &&

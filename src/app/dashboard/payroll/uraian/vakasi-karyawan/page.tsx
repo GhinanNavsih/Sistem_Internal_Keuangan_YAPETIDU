@@ -28,6 +28,7 @@ import {
   XCircle, Lock, FileSpreadsheet, Banknote, ExternalLink
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
+import { useSatkerPeerUids } from '@/lib/useSatkerPeerUids';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import {
   collection, doc, setDoc, serverTimestamp, query, where, onSnapshot
@@ -98,6 +99,7 @@ const createEmptyWorkerRow = (): WorkerRow => ({
 
 export default function VakasiKaryawanPage() {
   const { profile } = useAuth();
+  const satkerPeers = useSatkerPeerUids(profile);
   const searchParams = useSearchParams();
 
   // Read params from URL search parameters
@@ -241,7 +243,7 @@ export default function VakasiKaryawanPage() {
 
   // ── Live Sync Vakasi Tambahan Events ──
   useEffect(() => {
-    if (!profile) return;
+    if (!profile || !satkerPeers.loaded) return;
     setLoadingEvents(true);
     const q = query(
       collection(db, 'VakasiTambahan'),
@@ -257,7 +259,8 @@ export default function VakasiKaryawanPage() {
         .filter((event) => !isProposalLpjSandboxSource(event) && !('sourceKind' in event && event.sourceKind === 'kjm_import') && !('status' in event && event.status === 'voided')) as any[];
 
       if (profile.role === 'satker_head_loyalis') {
-        list = list.filter(evt => evt.submittedBy === profile.uid);
+        // Events of every head of this SatKer (Master SatKer).
+        list = list.filter(evt => satkerPeers.uids.has(evt.submittedBy));
       }
 
       list.sort((a, b) => {
@@ -278,7 +281,9 @@ export default function VakasiKaryawanPage() {
     });
 
     return () => unsubscribe();
-  }, [periodToken, profile]);
+    // satkerPeers.key stands for satkerPeers.uids.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodToken, profile, satkerPeers.loaded, satkerPeers.key]);
 
   const selectEventFromList = (evt: (typeof existingEvents)[number]) => {
     if (uploadingReportRef.current) return;

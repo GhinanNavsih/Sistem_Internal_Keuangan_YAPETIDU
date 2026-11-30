@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import { canManageSuratMenyurat } from '@/lib/payroll/roles';
 import { saveUploadedFile } from '@/lib/server/storageUpload';
 import { detectUploadFileType } from '@/lib/uploadFileTypes';
@@ -10,6 +10,7 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'surat_menyurat');
     if (!canManageSuratMenyurat(actor.role)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses untuk mengunggah berkas surat.');
     }

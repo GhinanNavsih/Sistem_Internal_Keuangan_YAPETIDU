@@ -25,6 +25,13 @@ export interface UserProfile {
   satkerName?: string;
   /** Kepala SatKer Loyalis: the SatKer code used in Surat Keluar numbers. */
   satkerInitials?: string;
+  /** Kepala SatKer Loyalis: the Master SatKer (`SatkerMaster/{id}`) this account belongs to. */
+  satkerId?: string;
+  /**
+   * Kepala SatKer: the pages Super Admin switched on for this account
+   * (`src/lib/satkerHeadPages.ts`). Absent means every page of the role.
+   */
+  allowedPages?: string[];
   linkedEmployeeId?: string;
   disabled?: boolean;
   phoneNumber?: string;

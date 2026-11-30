@@ -19,6 +19,7 @@ import {
   errorResponse,
   HttpError,
   requireAuthenticatedProfile,
+  requireSatkerHeadPage,
 } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
@@ -52,6 +53,7 @@ function canDriverAccessJourney(
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'pre_otorisasi');
     const params = new URL(request.url).searchParams;
     const requestedVehicle = params.get('vehicleName');
     const requestedJourneyId = params.get('journeyId');
@@ -109,6 +111,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'pre_otorisasi');
     requireManager(actor);
     const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     const vehicleName = requireVehicle(typeof body?.vehicleName === 'string' ? body.vehicleName : null);

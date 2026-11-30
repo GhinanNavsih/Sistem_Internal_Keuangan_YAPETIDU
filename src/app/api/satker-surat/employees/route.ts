@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
 import { canManageSuratMenyurat } from '@/lib/payroll/roles';
-import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'surat_menyurat');
     if (!canManageSuratMenyurat(actor.role)) throw new HttpError(403, 'Anda tidak memiliki akses surat-menyurat.');
     const [loyalis, pekarya] = await Promise.all([
       adminDb.collection('Employees_Loyalis').select('nipy', 'personal_info.name', 'personal_info.employee_id_niy', 'personal_info.status', 'employment_profile.job_role', 'employment_profile.department_unit').get(),

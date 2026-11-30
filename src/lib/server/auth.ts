@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { adminAuth, adminDb } from '@/lib/firebase-admin';
 import { normalizeUserRole, UserRole } from '@/lib/payroll/roles';
+import { canOpenSatkerHeadPage, getSatkerHeadPage, type SatkerHeadPageKey } from '@/lib/satkerHeadPages';
 
 export interface AuthenticatedProfile {
   uid: string;
@@ -9,6 +10,10 @@ export interface AuthenticatedProfile {
   displayName: string;
   /** Optional, per-user SatKer name assigned by Super Admin. */
   satkerName?: string;
+  /** Kepala SatKer Loyalis: the Master SatKer (`SatkerMaster/{id}`) the account belongs to. */
+  satkerId?: string;
+  /** Kepala SatKer: the pages Super Admin switched on. Absent means every page of the role. */
+  allowedPages?: string[];
   linkedEmployeeId?: string;
   permittedCategories: string[];
   /** Set when a Super Admin opened this session with "Login via Custom Token". */
@@ -64,6 +69,12 @@ export async function requireAuthenticatedProfile(
     ...(typeof profile.satkerName === 'string' && profile.satkerName.trim()
       ? { satkerName: profile.satkerName.trim().slice(0, 150) }
       : {}),
+    ...(typeof profile.satkerId === 'string' && profile.satkerId
+      ? { satkerId: profile.satkerId }
+      : {}),
+    ...(Array.isArray(profile.allowedPages)
+      ? { allowedPages: profile.allowedPages.filter((item: unknown): item is string => typeof item === 'string') }
+      : {}),
     linkedEmployeeId:
       typeof profile.linkedEmployeeId === 'string' ? profile.linkedEmployeeId : undefined,
     permittedCategories: Array.isArray(profile.permittedCategories)
@@ -83,6 +94,28 @@ export function requireRole(
 ): void {
   if (!allowedRoles.includes(profile.role)) {
     throw new HttpError(403, 'Anda tidak memiliki kewenangan untuk tindakan ini.');
+  }
+}
+
+/**
+ * Refuses a Kepala SatKer whose account does not have this page switched on
+ * (Master Kepala SatKer, `src/lib/satkerHeadPages.ts`). Every other role,
+ * including the other kind of Kepala SatKer, passes: the route's own role check
+ * still decides for them.
+ */
+export function requireSatkerHeadPage(
+  profile: AuthenticatedProfile,
+  keys: SatkerHeadPageKey | readonly SatkerHeadPageKey[],
+): void {
+  // An endpoint several pages use passes once any one of them is switched on.
+  const pages = (typeof keys === 'string' ? [keys] : keys).map(getSatkerHeadPage)
+    .filter((page) => page.role === profile.role);
+  if (pages.length === 0) return;
+  if (!pages.some((page) => canOpenSatkerHeadPage(profile, page.key))) {
+    throw new HttpError(
+      403,
+      `Halaman ${pages.map((page) => page.label).join(' / ')} tidak diaktifkan untuk akun Anda.`,
+    );
   }
 }
 

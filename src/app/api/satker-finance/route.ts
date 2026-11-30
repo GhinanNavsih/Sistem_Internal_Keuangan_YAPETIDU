@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import admin, { adminDb, adminStorage } from '@/lib/firebase-admin';
-import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole, requireSatkerHeadPage } from '@/lib/server/auth';
 import {
   ACCOUNT_COLLECTION, CATALOG_META_REF, assertUnitEdit, audit, canReadAll, ensureOwnUnit, ensureUnassignedHeadUnits, fixedAssetCollection, fixedAssetFrom, getUnit,
   type FinancialUnitListItem, activeHeadInitialsByUid, inactiveHeadUids, isInactiveHeadBook, listUnits, loadAccounts, loadFixedAssets, loadSignatureEmployees, unitAccountCatalogSource, openingFrom, publicYear, UNIT_COLLECTION, unitAccountCatalogMetaRef,
@@ -126,6 +126,7 @@ function monthlyTrial(accounts: FinancialAccount[], opening: OpeningBalances, en
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'keuangan_satker');
     if (!canReadAll(actor) && actor.role !== 'satker_head_loyalis' && actor.role !== 'satker_finance_admin') {
       throw new HttpError(403, 'Akses pelaporan SatKer tidak tersedia.');
     }
@@ -215,6 +216,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'keuangan_satker');
     const raw = await request.json() as Record<string, unknown>;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError(400, 'Payload pelaporan tidak valid.');
     const action = string(raw.action, 'Tindakan', 50);

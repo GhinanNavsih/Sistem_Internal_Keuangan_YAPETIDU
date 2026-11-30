@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
-import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import { canManageSuratMenyurat } from '@/lib/payroll/roles';
 import { validateSuratMasukInput, validateSuratKeluarInput } from '@/lib/surat-menyurat/validation';
 import { parseLetterDraft } from '@/lib/surat-menyurat/templates';
@@ -9,23 +9,29 @@ import { normalizeIncomingLetter, normalizeStoredLetter } from '@/lib/surat-meny
 import { loadReservationContact } from '@/lib/server/venueContact';
 import { randomUUID } from 'crypto';
 import { normalizeSatkerInitials } from '@/lib/surat-menyurat/satkerInitials';
+import { legacySatkerId } from '@/lib/satkerMaster';
+import { loadSatkers } from '@/lib/server/satkerMaster';
 
 export const dynamic = 'force-dynamic';
 
 const COLLECTION_NAME = 'SatkerLetters';
 
-function getActorSatker(actor: { satkerName?: string; displayName: string; uid: string }): { satkerId: string; satkerName: string } {
+/**
+ * The SatKer an account's letters belong to. A registered account uses its
+ * Master SatKer id, so every head of the SatKer shares the letters and a rename
+ * keeps them; that id is the same slug unregistered accounts still use.
+ */
+function getActorSatker(actor: { satkerId?: string; satkerName?: string; displayName: string; uid: string }): { satkerId: string; satkerName: string } {
   const rawSatker = (actor.satkerName || '').trim();
   const name = rawSatker || actor.displayName || 'Satuan Kerja Loyalis';
-  const id = rawSatker
-    ? rawSatker.toLowerCase().replace(/[^a-z0-9_-]/g, '_')
-    : `satker-${actor.uid}`;
+  const id = actor.satkerId || legacySatkerId(actor.uid, rawSatker);
   return { satkerId: id, satkerName: name };
 }
 
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'surat_menyurat');
     if (!canManageSuratMenyurat(actor.role)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses surat-menyurat.');
     }
@@ -63,17 +69,23 @@ export async function GET(request: NextRequest) {
           satkerMap.set(data.satkerId, data.satkerName);
         }
       });
-      // Also include active satker heads from users
+      // Also include active satker heads not yet in Master SatKer
       const heads = await adminDb.collection('users').where('role', '==', 'satker_head_loyalis').get();
       heads.docs.forEach((h) => {
         const u = h.data();
-        if (u.satkerName) {
-          const sid = u.satkerName.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+        if (u.satkerName && !u.satkerId) {
+          const sid = legacySatkerId(h.id, u.satkerName);
           satkerMap.set(sid, u.satkerName.trim());
           const initials = normalizeSatkerInitials(u.satkerInitials);
           if (initials && u.disabled !== true) initialsBySatker.set(sid, initials);
         }
       });
+      // and every Master SatKer, with its current name and initials
+      for (const satker of await loadSatkers()) {
+        satkerMap.set(satker.id, satker.name);
+        const initials = normalizeSatkerInitials(satker.initials);
+        if (initials) initialsBySatker.set(satker.id, initials);
+      }
     }
 
     const suratMasuk: SuratMasuk[] = [];
@@ -169,6 +181,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'surat_menyurat');
     if (!canManageSuratMenyurat(actor.role)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses untuk membuat surat.');
     }
@@ -266,6 +279,7 @@ export async function POST(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'surat_menyurat');
     if (!canManageSuratMenyurat(actor.role)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses untuk mengubah surat.');
     }
@@ -345,6 +359,7 @@ export async function PUT(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'surat_menyurat');
     if (!canManageSuratMenyurat(actor.role)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses untuk menghapus surat.');
     }

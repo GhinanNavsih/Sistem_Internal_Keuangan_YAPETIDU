@@ -6,7 +6,7 @@ import {
   SimulationInputError,
 } from '@/lib/driverJourneySimulation';
 import { DRIVER_JOURNEY_SIMULATION_ROLES } from '@/lib/payroll/roles';
-import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole, requireSatkerHeadPage } from '@/lib/server/auth';
 import { loadRouteQuote } from '@/lib/server/driverRouteQuotes';
 
 export const dynamic = 'force-dynamic';
@@ -21,6 +21,7 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'simulasi_perjalanan');
     requireRole(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
     const body = await request.json().catch(() => null) as { stops?: unknown; stopLocations?: unknown } | null;
     let route: ReturnType<typeof parseSimulationRoute>;

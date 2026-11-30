@@ -17,7 +17,7 @@ import {
   type FacilityReportStatus,
 } from '@/lib/facilityReports';
 import { normalizePhotoAuditMetadata, type PhotoEvidence } from '@/lib/photoEvidence';
-import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import type { AuthenticatedProfile } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
@@ -107,6 +107,7 @@ function parsePhotoEvidence(
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'kondisi_fasilitas');
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const action = typeof body?.action === 'string' ? body.action : '';
 

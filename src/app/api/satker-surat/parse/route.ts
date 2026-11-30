@@ -2,7 +2,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { NextRequest, NextResponse } from 'next/server';
 import sharp from 'sharp';
 import { canManageSuratMenyurat } from '@/lib/payroll/roles';
-import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import { normalizeExtractedSuratKeluar } from '@/lib/surat-menyurat/extractSuratKeluar';
 import { normalizeExtractedSuratMasuk } from '@/lib/surat-menyurat/extractSuratMasuk';
 import { detectUploadFileType } from '@/lib/uploadFileTypes';
@@ -13,6 +13,7 @@ export const maxDuration = 60;
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'surat_menyurat');
     if (!canManageSuratMenyurat(actor.role)) throw new HttpError(403, 'Anda tidak memiliki akses surat-menyurat.');
     const form = await request.formData();
     const file = form.get('file');

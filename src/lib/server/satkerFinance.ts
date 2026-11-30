@@ -8,6 +8,7 @@ import type { FixedAsset } from '@/lib/satker-finance/depreciation';
 import biroUmumAkunData from '@/lib/satker-finance/biro-umum-26-27-akun.json';
 import psqAkunData from '@/lib/satker-finance/psq-26-27-akun.json';
 import { normalizeSatkerInitials } from '@/lib/surat-menyurat/satkerInitials';
+import { SATKER_MASTER_COLLECTION } from '@/lib/satkerMaster';
 
 export const UNIT_COLLECTION = 'SatkerFinancialUnits';
 export const YEAR_COLLECTION = 'SatkerFinancialYears';
@@ -98,7 +99,48 @@ export function ownUnitId(uid: string) {
  */
 export async function ensureOwnUnit(actor: AuthenticatedProfile): Promise<boolean> {
   if (actor.role !== 'satker_head_loyalis') return false;
+  // A head in Master SatKer shares its SatKer's one book.
+  if (actor.satkerId) return ensureSatkerUnit(actor.satkerId, actor.uid, actor);
   return createOwnUnit({ uid: actor.uid, displayName: actor.displayName, satkerName: actor.satkerName }, actor);
+}
+
+/**
+ * Gives a Master SatKer its one book the first time one of its heads needs it:
+ * named after the SatKer, edited by every active member, and recorded on the
+ * SatKer (`financeUnitId`) in the same transaction. A SatKer that already has a
+ * book is left alone, even for a member Super Admin took off that book.
+ */
+async function ensureSatkerUnit(satkerId: string, headUid: string, actor: AuthenticatedProfile): Promise<boolean> {
+  const satkerRef = adminDb.collection(SATKER_MASTER_COLLECTION).doc(satkerId);
+  const ref = adminDb.collection(UNIT_COLLECTION).doc(ownUnitId(headUid));
+  return adminDb.runTransaction(async (tx) => {
+    const satker = await tx.get(satkerRef);
+    const data = satker.data();
+    if (!satker.exists || !data || data.financeUnitId) return false;
+    const memberUids: string[] = Array.isArray(data.memberUids) ? data.memberUids : [];
+    const [unit, ...members] = await Promise.all([
+      tx.get(ref),
+      ...memberUids.map((uid) => tx.get(adminDb.collection('users').doc(uid))),
+    ]);
+    if (unit.exists) return false;
+    const editorUids = members
+      .filter((member) => member.exists && member.data()?.disabled !== true && member.data()?.role === 'satker_head_loyalis')
+      .map((member) => member.id)
+      .slice(0, 20);
+    if (!editorUids.includes(headUid)) return false;
+    const head = members.find((member) => member.id === headUid)?.data();
+    const after = {
+      name: trimmedText(data.name) || 'SatKer Loyalis', headName: trimmedText(head?.displayName), adminName: '', editorUids,
+      revision: 1, autoProvisioned: true, satkerId, updatedAt: admin.firestore.FieldValue.serverTimestamp(), updatedBy: actor.uid,
+    };
+    tx.create(ref, after);
+    tx.set(satkerRef, { financeUnitId: ref.id, revision: Number(data.revision || 0) + 1 }, { merge: true });
+    tx.create(adminDb.collection('SatkerFinancialConfigAudit').doc(), {
+      action: 'UNIT_CREATED', target: ref.id, before: null, after, auto: true, satkerId,
+      actorUid: actor.uid, actorRole: actor.role, at: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return true;
+  });
 }
 
 /**
@@ -112,7 +154,18 @@ export async function ensureUnassignedHeadUnits(actor: AuthenticatedProfile, uni
   const assigned = new Set(units.flatMap((unit) => unit.editorUids));
   const heads = await adminDb.collection('users').where('role', '==', 'satker_head_loyalis').get();
   const unassigned = heads.docs.filter((head) => head.data().disabled !== true && !assigned.has(head.id));
-  const created = await Promise.all(unassigned.map((head) => createOwnUnit({ ...head.data(), uid: head.id }, actor)));
+  // Heads in Master SatKer get one book per SatKer (once), the others their own.
+  const bySatker = new Map<string, string>();
+  for (const head of unassigned) {
+    const satkerId = head.data().satkerId;
+    if (typeof satkerId === 'string' && satkerId && !bySatker.has(satkerId)) bySatker.set(satkerId, head.id);
+  }
+  const created = await Promise.all([
+    ...[...bySatker].map(([satkerId, headUid]) => ensureSatkerUnit(satkerId, headUid, actor)),
+    ...unassigned
+      .filter((head) => !head.data().satkerId)
+      .map((head) => createOwnUnit({ ...head.data(), uid: head.id }, actor)),
+  ]);
   return created.some(Boolean);
 }
 

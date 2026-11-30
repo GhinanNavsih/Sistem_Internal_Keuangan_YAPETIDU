@@ -58,6 +58,7 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadPage,
 } from '@/lib/server/auth';
 import {
   assertNoOverlappingDriverJourney,
@@ -299,6 +300,7 @@ function vehicleRate(vehicle: string): number {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, ['review_kegiatan', 'pre_otorisasi']);
     requireRole(actor, ACTIVITY_REVIEW_ROLES);
     const command = parseCommand(await request.json());
     const requestHash = createHash('sha256').update(JSON.stringify(command)).digest('hex');

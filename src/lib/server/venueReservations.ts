@@ -34,6 +34,7 @@ import {
   sakuBookingId,
   sakuGroupId,
   toReservationView,
+  isOwnReservation,
   validateReservationRequest,
   type NotificationDraft,
   type ReservationAction,
@@ -156,7 +157,7 @@ export async function loadBookingsOnDates(db: Firestore, dates: string[]): Promi
 /** A Kepala SatKer sees their own reservations and everyone else's active reservations; Super Admin sees all SAKU bookings and all active reservations. */
 export async function listReservations(
   db: Firestore,
-  caller: Pick<ReservationActor, 'uid' | 'role'>,
+  caller: Pick<ReservationActor, 'uid' | 'role' | 'peerUids'>,
 ): Promise<ReservationView[]> {
   const bookings = db.collection(SIMPEL_BOOKINGS_COLLECTION);
   const snapshot = await bookings.select(...BOOKING_FIELDS).get();
@@ -164,7 +165,7 @@ export async function listReservations(
   const allBookings = snapshot.docs.map((document) => normalizeSimpelBooking(document.id, document.data()));
 
   const visibleBookings = allBookings.filter((booking) => {
-    const isCallerOwner = Boolean(booking.sakuUid && booking.sakuUid === caller.uid);
+    const isCallerOwner = isOwnReservation(booking.sakuUid, caller);
     const active = isActivePhase(reservationPhase(booking));
 
     // Show all active reservations across the university
@@ -182,7 +183,7 @@ export async function listReservations(
       (left, right) =>
         right.waktu.localeCompare(left.waktu) || jamRange(right.jam).start - jamRange(left.jam).start,
     )
-    .map((booking) => toReservationView(booking, caller.role, caller.uid));
+    .map((booking) => toReservationView(booking, caller.role, caller.uid, undefined, caller.peerUids));
 }
 
 function notificationWrites(drafts: NotificationDraft[], now: Date) {
@@ -332,7 +333,7 @@ export async function createReservation(
  */
 export async function performReservationAction(
   db: Firestore,
-  caller: Pick<ReservationActor, 'uid' | 'role'>,
+  caller: Pick<ReservationActor, 'uid' | 'role' | 'peerUids'>,
   bookingId: string,
   action: ReservationAction,
   options: { cancelReason?: string; cancelGroup?: boolean } = {},
@@ -357,9 +358,9 @@ export async function performReservationAction(
     if (booking.source !== 'saku') {
       throw new HttpError(403, 'Peminjaman ini tidak dibuat dari SAKU. Kelola melalui SIMPEL.');
     }
-    const isOwner = booking.sakuUid === caller.uid;
+    const isOwner = isOwnReservation(booking.sakuUid, caller);
     if (!isOwner && caller.role !== 'super_admin') {
-      throw new HttpError(403, 'Reservasi ini bukan milik Anda.');
+      throw new HttpError(403, 'Reservasi ini bukan milik SatKer Anda.');
     }
 
     if (action === 'cancel' && options.cancelGroup && booking.sakuGroupId) {
@@ -472,7 +473,7 @@ export async function loadBookingSurat(
     throw new HttpError(404, 'Reservasi tidak ditemukan di SIMPEL.');
   }
   const data = snapshot.data() || {};
-  const isOwner = Boolean(data.sakuUid && data.sakuUid === caller.uid);
+  const isOwner = isOwnReservation(data.sakuUid, caller);
   const isSuperAdmin = caller.role === 'super_admin';
   if (!isOwner && !isSuperAdmin) {
     throw new HttpError(403, 'Anda tidak memiliki akses untuk melihat dokumen reservasi ini.');

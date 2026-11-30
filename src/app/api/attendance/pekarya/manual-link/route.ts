@@ -25,6 +25,7 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadPage,
 } from '@/lib/server/auth';
 import { assertPeriodAcceptsInput } from '@/lib/server/payrollPeriod';
 
@@ -121,6 +122,7 @@ async function reconcileLinkedEmployee(
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'presensi_pekarya');
     requireRole(actor, [...FINANCE_ROLES, 'satker_head']);
     const body = (await request.json()) as Record<string, unknown>;
     const period = String(body.period || '');
@@ -277,6 +279,7 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
+    requireSatkerHeadPage(actor, 'presensi_pekarya');
     requireRole(actor, [...FINANCE_ROLES, 'satker_head']);
     const period = request.nextUrl.searchParams.get('period') || '';
     const sourceKey = request.nextUrl.searchParams.get('sourceKey') || '';

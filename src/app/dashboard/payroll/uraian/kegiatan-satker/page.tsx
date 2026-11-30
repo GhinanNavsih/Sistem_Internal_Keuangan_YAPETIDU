@@ -29,6 +29,7 @@ import {
   Lock, Unlock, Receipt, ToggleLeft, ToggleRight, ChevronDown, ChevronRight, ArrowLeft, Link2
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
+import { useSatkerPeerUids } from '@/lib/useSatkerPeerUids';
 import {
   collection, query, where, onSnapshot
 } from 'firebase/firestore';
@@ -144,6 +145,7 @@ function InsertRowButton({
 
 export default function KegiatanSatkerPage() {
   const { profile } = useAuth();
+  const satkerPeers = useSatkerPeerUids(profile);
   const searchParams = useSearchParams();
   const router = useRouter();
 
@@ -350,7 +352,7 @@ export default function KegiatanSatkerPage() {
   // Live Sync ProposalKegiatan collection
   useEffect(() => { selectedProposalIdRef.current = selectedProposalId; }, [selectedProposalId]);
   useEffect(() => {
-    if (!profile || !canManageProposal) return;
+    if (!profile || !canManageProposal || !satkerPeers.loaded) return;
     setLoadingProposal(true);
     setRemoteProposalList([]);
     const q = query(
@@ -365,7 +367,8 @@ export default function KegiatanSatkerPage() {
       })) as any[];
 
       if (profile.role === 'satker_head_loyalis') {
-        list = list.filter(evt => evt.submittedBy === profile.uid);
+        // Proposals of every head of this SatKer (Master SatKer).
+        list = list.filter(evt => satkerPeers.uids.has(evt.submittedBy));
       }
 
       list.sort(compareProposalCreation);
@@ -389,7 +392,9 @@ export default function KegiatanSatkerPage() {
     });
 
     return () => unsubscribe();
-  }, [canManageProposal, periodToken, profile, draftController]);
+    // satkerPeers.key stands for satkerPeers.uids.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canManageProposal, periodToken, profile, draftController, satkerPeers.loaded, satkerPeers.key]);
 
   const resetForm = useCallback(() => {
     if (saving) return;
@@ -457,7 +462,7 @@ export default function KegiatanSatkerPage() {
   const canDeleteProposal = Boolean(
     selectedProposal && (
       isFinanceReviewer ||
-      (profile?.role === 'satker_head_loyalis' && selectedProposal.submittedBy === profile.uid)
+      (profile?.role === 'satker_head_loyalis' && satkerPeers.uids.has(selectedProposal.submittedBy))
     ) && (!periodClosed || selectedProposal.status === 'proposal_draft'),
   );
 
@@ -1355,7 +1360,7 @@ export default function KegiatanSatkerPage() {
                   </p>
                 </div>
               </div>
-              {canManageProposal && (isFinanceReviewer || selectedProposal?.submittedBy === profile?.uid) && (
+              {canManageProposal && (isFinanceReviewer || satkerPeers.uids.has(selectedProposal?.submittedBy)) && (
                 <Button
                   type="button"
                   disabled={movingPeriod}

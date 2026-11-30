@@ -54,7 +54,6 @@ import {
   Shield,
   Layers,
   ChevronRight,
-  RefreshCw,
   Eye,
   EyeOff,
   KeyRound,
@@ -65,8 +64,15 @@ import { collection, getDocsFromServer } from 'firebase/firestore';
 import { SUPPORTED_CATEGORIES } from '@/utils/rekapConfig';
 import { getSatpamShiftForTeam } from '@/utils/satpamRotation';
 import { getUserRoleLabel, isEmployeeLinkRole, normalizeUserRole, UserRole } from '@/lib/payroll/roles';
-import { findSatkerInitialsConflict, satkerInitialsProblem } from '@/lib/surat-menyurat/satkerInitials';
-import SatkerInitialsField from '@/components/SatkerInitialsField';
+import SatkerPicker, {
+  satkerChoicePayload,
+  satkerChoiceProblem,
+  type SatkerChoice,
+  type SatkerOption,
+} from '@/components/users/SatkerPicker';
+import SatkerHeadMaster from '@/components/users/SatkerHeadMaster';
+import { CountSkeleton, UserRowsSkeleton } from '@/components/users/UserListSkeleton';
+import { satkerHeadPageSummary } from '@/lib/satkerHeadPages';
 
 interface ManagedUser {
   uid: string;
@@ -83,6 +89,10 @@ interface ManagedUser {
   personEmployeeId?: string | null;
   /** Accounts this one can switch to, as decided by the server. */
   linkedAccountUids?: string[];
+  /** Kepala SatKer Loyalis: the Master SatKer it belongs to. */
+  satkerId?: string;
+  /** Kepala SatKer: pages switched on in Master Kepala SatKer; absent means all. */
+  allowedPages?: string[];
 }
 
 interface CleaningEmployee {
@@ -229,11 +239,25 @@ export default function UserManagementPage() {
 
   // New User form state
   const [showAddForm, setShowAddForm] = useState(false);
+  // "Daftar Akun" or "Master Kepala SatKer", kept in ?view= so the view can be linked.
+  // The server renders only the session check, so reading the URL here cannot mismatch.
+  const [view, setView] = useState<'accounts' | 'master'>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'master'
+      ? 'master'
+      : 'accounts',
+  );
+  const changeView = (next: 'accounts' | 'master') => {
+    setView(next);
+    if (next === 'master') setShowAddForm(false);
+    router.replace(next === 'master' ? '/dashboard/users?view=master' : '/dashboard/users', { scroll: false });
+  };
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [newDisplayName, setNewDisplayName] = useState('');
-  const [newSatkerInitials, setNewSatkerInitials] = useState('');
+  const [newSatkerChoice, setNewSatkerChoice] = useState<SatkerChoice>({ mode: 'existing', satkerId: '' });
+  // Master SatKers for the SatKer picker on the account forms.
+  const [satkerOptions, setSatkerOptions] = useState<SatkerOption[]>([]);
   const [newRole, setNewRole] = useState<UserRole>('satker_head');
   const [newPermitted, setNewPermitted] = useState<string[]>([]);
   const [newLinkedEmployeeId, setNewLinkedEmployeeId] = useState('');
@@ -247,8 +271,7 @@ export default function UserManagementPage() {
   // Edit User modal state
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
   const [editDisplayName, setEditDisplayName] = useState('');
-  const [editSatkerName, setEditSatkerName] = useState('');
-  const [editSatkerInitials, setEditSatkerInitials] = useState('');
+  const [editSatkerChoice, setEditSatkerChoice] = useState<SatkerChoice>({ mode: 'existing', satkerId: '' });
   const [editEmail, setEditEmail] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('satker_head');
   const [editPermitted, setEditPermitted] = useState<string[]>([]);
@@ -352,6 +375,9 @@ export default function UserManagementPage() {
         role: normalizeUserRole(item.role) ?? item.role,
       })));
 
+      // Master SatKers for the SatKer picker, sent with the accounts.
+      setSatkerOptions(Array.isArray(data.satkers) ? data.satkers : []);
+
       // 3. Fetch Satpam shift teams
       const shiftTeamsSnap = await getDocsFromServer(collection(db, 'SatpamShiftTeams'));
       const teamsList = shiftTeamsSnap.docs.map(docSnap => ({
@@ -442,16 +468,6 @@ export default function UserManagementPage() {
     );
   };
 
-  // Who else already uses these SatKer initials. The server decides on save; this only warns early.
-  const initialsTakenBy = (initials: string, exceptUid?: string): string | undefined => {
-    const owner = findSatkerInitialsConflict(
-      initials,
-      users.filter((u) => u.role === 'satker_head_loyalis'),
-      exceptUid,
-    );
-    return owner ? owner.satkerName || owner.displayName || owner.email : undefined;
-  };
-
   // Add User submit handler
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -461,14 +477,9 @@ export default function UserManagementPage() {
       return;
     }
     if (newRole === 'satker_head_loyalis') {
-      const problem = satkerInitialsProblem(newSatkerInitials);
+      const problem = satkerChoiceProblem(newSatkerChoice, satkerOptions);
       if (problem) {
         setErrorMsg(problem);
-        return;
-      }
-      const owner = initialsTakenBy(newSatkerInitials);
-      if (owner) {
-        setErrorMsg(`Inisial SatKer ${newSatkerInitials} sudah dipakai oleh ${owner}. Pilih inisial yang unik.`);
         return;
       }
     }
@@ -500,7 +511,7 @@ export default function UserManagementPage() {
           email: newEmail,
           password: newPassword,
           displayName: newDisplayName,
-          satkerInitials: newRole === 'satker_head_loyalis' ? newSatkerInitials : undefined,
+          ...(newRole === 'satker_head_loyalis' ? satkerChoicePayload(newSatkerChoice) : {}),
           role: newRole,
           permittedCategories: (newRole === 'honorer' || newRole === 'loyalis' || newRole === 'ketua_shift_satpam') ? (newLinkedEmployeeId ? [allEmployees.find(e => e.id === newLinkedEmployeeId)?.detail || ''] : []) : newPermitted,
           linkedEmployeeId: (newRole === 'honorer' || newRole === 'loyalis' || newRole === 'ketua_shift_satpam') ? newLinkedEmployeeId : undefined,
@@ -512,6 +523,8 @@ export default function UserManagementPage() {
         const errData = await res.json();
         throw new Error(errData.error || 'Gagal membuat pengguna baru.');
       }
+      const created = await res.json().catch(() => ({}));
+      if (typeof created.warning === 'string') setErrorMsg(created.warning);
 
       if (newRole === 'ketua_shift_satpam') {
         const teamResponse = await fetch('/api/admin/satpam-teams', {
@@ -542,7 +555,7 @@ export default function UserManagementPage() {
       setNewEmail('');
       setNewPassword('');
       setNewDisplayName('');
-      setNewSatkerInitials('');
+      setNewSatkerChoice({ mode: 'existing', satkerId: '' });
       setNewRole('satker_head');
       setNewPermitted([]);
       setNewLinkedEmployeeId('');
@@ -568,8 +581,14 @@ export default function UserManagementPage() {
     setErrorMsg(null);
     setEditingUser(u);
     setEditDisplayName(u.displayName || '');
-    setEditSatkerName(u.satkerName || u.displayName || '');
-    setEditSatkerInitials(u.satkerInitials || '');
+    // A registered head shows its SatKer; one not yet in Master SatKer may stay as it is.
+    setEditSatkerChoice(
+      u.satkerId
+        ? { mode: 'existing', satkerId: u.satkerId }
+        : u.role === 'satker_head_loyalis'
+          ? { mode: 'keep' }
+          : { mode: 'existing', satkerId: '' },
+    );
     setEditEmail(u.email || '');
     setEditRole(u.role);
     setEditPermitted(u.permittedCategories || []);
@@ -610,19 +629,12 @@ export default function UserManagementPage() {
         return;
       }
     }
-    if (editRole === 'satker_head_loyalis' && !editSatkerName.trim()) {
-      setErrorMsg('Nama SatKer Loyalis wajib diisi.');
-      return;
-    }
     if (editRole === 'satker_head_loyalis') {
-      const problem = satkerInitialsProblem(editSatkerInitials);
+      const problem = editSatkerChoice.mode === 'keep' && editingUser.role !== 'satker_head_loyalis'
+        ? 'Pilih SatKer untuk akun Kepala SatKer Loyalis.'
+        : satkerChoiceProblem(editSatkerChoice, satkerOptions);
       if (problem) {
         setErrorMsg(problem);
-        return;
-      }
-      const owner = initialsTakenBy(editSatkerInitials, editingUser.uid);
-      if (owner) {
-        setErrorMsg(`Inisial SatKer ${editSatkerInitials} sudah dipakai oleh ${owner}. Pilih inisial yang unik.`);
         return;
       }
     }
@@ -642,8 +654,7 @@ export default function UserManagementPage() {
           uid: editingUser.uid,
           email: editEmail,
           displayName: editDisplayName,
-          satkerName: editRole === 'satker_head_loyalis' ? editSatkerName.trim() : undefined,
-          satkerInitials: editRole === 'satker_head_loyalis' ? editSatkerInitials : undefined,
+          ...(editRole === 'satker_head_loyalis' ? satkerChoicePayload(editSatkerChoice) : {}),
           role: editRole,
           permittedCategories: (editRole === 'honorer' || editRole === 'loyalis' || editRole === 'ketua_shift_satpam') ? (editLinkedEmployeeId ? [allEmployees.find(e => e.id === editLinkedEmployeeId)?.detail || ''] : []) : editPermitted,
           linkedEmployeeId: (editRole === 'honorer' || editRole === 'loyalis' || editRole === 'ketua_shift_satpam') ? editLinkedEmployeeId : undefined,
@@ -689,8 +700,6 @@ export default function UserManagementPage() {
             ? {
                 ...u,
                 displayName: editDisplayName,
-                satkerName: editRole === 'satker_head_loyalis' ? editSatkerName.trim() : u.satkerName,
-                satkerInitials: editRole === 'satker_head_loyalis' ? editSatkerInitials : u.satkerInitials,
                 email: editEmail,
                 role: editRole,
                 permittedCategories: updatedCategories,
@@ -793,16 +802,7 @@ export default function UserManagementPage() {
             </div>
           </div>
           
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={fetchData}
-              disabled={loadingUsers}
-              className="rounded-sm border-slate-200 bg-white text-slate-600 hover:bg-slate-50 shadow-sm"
-            >
-              <RefreshCw className={`w-4 h-4 mr-2 ${loadingUsers ? 'animate-spin' : ''}`} />
-              Segarkan
-            </Button>
+          <div className={`flex items-center gap-2 ${view === 'master' ? 'hidden' : ''}`}>
             <Button
               onClick={() => setShowAddForm(!showAddForm)}
               className="rounded-sm px-5 bg-gradient-to-r from-indigo-600 to-violet-600 text-white font-bold hover:shadow-lg hover:shadow-indigo-200 transition-all transform active:scale-95 flex items-center gap-2"
@@ -823,8 +823,31 @@ export default function UserManagementPage() {
           onDismiss={errorMsg ? () => setErrorMsg(null) : undefined}
         />
 
+        {/* View switch: the account list, or the Master Kepala SatKer view */}
+        <div className="flex w-fit rounded-md bg-white/80 p-1 shadow-sm border border-slate-200/60" role="tablist">
+          {([
+            ['accounts', 'Daftar Akun'],
+            ['master', 'Master Kepala SatKer'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={view === key}
+              onClick={() => changeView(key)}
+              className={`rounded-sm px-4 py-2 text-sm font-semibold transition-colors ${
+                view === key ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {view === 'master' && <SatkerHeadMaster onChanged={fetchData} />}
+
         {/* Add User Section */}
-        {showAddForm && (
+        {view === 'accounts' && showAddForm && (
           <Card className="bg-white rounded-md shadow-[0_8px_30px_rgb(0,0,0,0.03)] border-none overflow-hidden animate-in slide-in-from-top-5 duration-300">
             <CardHeader className="rounded-t-md bg-gradient-to-r from-indigo-50/50 to-purple-50/50 border-b border-slate-100 p-6">
               <CardTitle className="text-xl font-bold flex items-center gap-2">
@@ -986,11 +1009,11 @@ export default function UserManagementPage() {
                   </div>
 
                   {newRole === 'satker_head_loyalis' && (
-                    <SatkerInitialsField
-                      id="newSatkerInitials"
-                      value={newSatkerInitials}
-                      onChange={setNewSatkerInitials}
-                      takenBy={initialsTakenBy(newSatkerInitials)}
+                    <SatkerPicker
+                      id="newSatker"
+                      satkers={satkerOptions}
+                      value={newSatkerChoice}
+                      onChange={setNewSatkerChoice}
                     />
                   )}
 
@@ -1322,6 +1345,7 @@ export default function UserManagementPage() {
         )}
 
         {/* Users Table List */}
+        {view === 'accounts' && (
         <Card className="bg-white rounded-md shadow-[0_8px_30px_rgb(0,0,0,0.02)] border-none overflow-hidden">
           <CardHeader className="p-6 border-b border-slate-50 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
@@ -1330,7 +1354,7 @@ export default function UserManagementPage() {
                 Daftar Akun Terdaftar
               </CardTitle>
               <CardDescription>
-                Total terdaftar: {loadingUsers ? '...' : users.length} pengguna
+                Total terdaftar: {loadingUsers && users.length === 0 ? <CountSkeleton /> : users.length} pengguna
               </CardDescription>
             </div>
 
@@ -1347,12 +1371,8 @@ export default function UserManagementPage() {
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            {loadingUsers ? (
-              <div className="p-24 flex flex-col items-center justify-center text-slate-400">
-                <Loader2 className="w-8 h-8 animate-spin mb-4 text-indigo-500" />
-                <p className="font-semibold text-sm animate-pulse">Mengambil data pengguna...</p>
-              </div>
-            ) : filteredUsers.length === 0 ? (
+            {/* First load shows placeholder rows; reloads after a save keep the current rows. */}
+            {!(loadingUsers && users.length === 0) && filteredUsers.length === 0 ? (
               <div className="p-24 flex flex-col items-center justify-center text-slate-400 text-center">
                 <Users className="w-12 h-12 mb-4 opacity-20 text-slate-500" />
                 <h4 className="text-slate-700 font-bold text-base">Tidak ada pengguna</h4>
@@ -1371,7 +1391,7 @@ export default function UserManagementPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredUsers.map((u) => {
+                    {loadingUsers && users.length === 0 ? <UserRowsSkeleton /> : filteredUsers.map((u) => {
                       const isMe = u.email === user?.email;
                       const linkedAccounts = (u.linkedAccountUids || []).flatMap((uid) => {
                         const account = usersByUid.get(uid);
@@ -1450,7 +1470,15 @@ export default function UserManagementPage() {
                             ) : u.role === 'loyalis_admin' ? (
                               <span className="text-xs text-emerald-600 font-bold italic">Data Pegawai & Presensi Loyalis</span>
                             ) : u.role === 'satker_head_loyalis' ? (
-                              <span className="text-xs text-violet-600 font-bold italic">Loyalis (Akses Penuh)</span>
+                              <div>
+                                <span className="text-xs text-violet-600 font-bold block">
+                                  {u.satkerName || 'SatKer belum diisi'}
+                                  {u.satkerInitials ? <span className="font-mono text-slate-500"> · {u.satkerInitials}</span> : null}
+                                </span>
+                                <span className="text-[11px] text-slate-500 block mt-0.5">
+                                  {u.satkerId ? satkerHeadPageSummary(u) : 'Belum terdaftar di Master SatKer'}
+                                </span>
+                              </div>
                             ) : u.role === 'honorer' ? (
                               <span className="text-xs text-teal-600 font-bold">
                                 {u.linkedEmployeeId
@@ -1486,6 +1514,9 @@ export default function UserManagementPage() {
                                   ))
                                 ) : (
                                   <span className="text-xs text-rose-500 font-bold">Tanpa Akses (Blokir)</span>
+                                )}
+                                {u.role === 'satker_head' && (
+                                  <span className="text-[11px] text-slate-500 basis-full mt-0.5">{satkerHeadPageSummary(u)}</span>
                                 )}
                               </div>
                             )}
@@ -1555,6 +1586,7 @@ export default function UserManagementPage() {
             )}
           </CardContent>
         </Card>
+        )}
 
       </div>
 
@@ -1695,29 +1727,16 @@ export default function UserManagementPage() {
                   </div>
 
                   {editRole === 'satker_head_loyalis' && (
-                    <div>
-                      <Label htmlFor="editSatkerName" className="text-xs font-semibold text-slate-600 block mb-1.5">Nama SatKer Loyalis</Label>
-                      <Input
-                        id="editSatkerName"
-                        value={editSatkerName}
-                        onChange={(e) => setEditSatkerName(e.target.value)}
-                        placeholder="Contoh: Unit Layanan Loyalis"
-                        maxLength={150}
-                        required
-                        className="rounded-sm border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/20 h-[42px] bg-white text-sm font-semibold"
-                      />
-                      <p className="mt-1 text-[11px] text-slate-500 leading-relaxed">
-                        Nama ini menjadi nama buku keuangan SatKer milik akun ini dan harus unik.
-                      </p>
-                    </div>
-                  )}
-
-                  {editRole === 'satker_head_loyalis' && (
-                    <SatkerInitialsField
-                      id="editSatkerInitials"
-                      value={editSatkerInitials}
-                      onChange={setEditSatkerInitials}
-                      takenBy={initialsTakenBy(editSatkerInitials, editingUser?.uid)}
+                    <SatkerPicker
+                      id="editSatker"
+                      satkers={satkerOptions}
+                      value={editSatkerChoice}
+                      onChange={setEditSatkerChoice}
+                      keepLabel={
+                        editingUser?.role === 'satker_head_loyalis' && !editingUser.satkerId
+                          ? `Belum terdaftar di Master SatKer — ${editingUser.satkerName || editingUser.displayName || editingUser.email}${editingUser.satkerInitials ? ` (${editingUser.satkerInitials})` : ''}`
+                          : undefined
+                      }
                     />
                   )}
 

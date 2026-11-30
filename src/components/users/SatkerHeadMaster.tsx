@@ -1,0 +1,964 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowRightLeft,
+  Building2,
+  Landmark,
+  LayoutList,
+  Loader2,
+  Pencil,
+  Plus,
+  ShieldCheck,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import { authenticatedJson } from '@/lib/payroll/client';
+import {
+  satkerHeadPageSummary,
+  satkerHeadPagesFor,
+  type SatkerHeadRole,
+} from '@/lib/satkerHeadPages';
+import type { RegistrationStep } from '@/lib/satkerMaster';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { FloatingSnackbar } from '@/components/ui/floating-snackbar';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import SatkerInitialsField from '@/components/SatkerInitialsField';
+import { CountSkeleton, MasterRowsSkeleton } from '@/components/users/UserListSkeleton';
+
+/**
+ * Master Kepala SatKer (Super Admin, /dashboard/users?view=master): which
+ * Kepala SatKer Loyalis accounts belong to which SatKer, and which pages each
+ * Kepala SatKer account may open. See docs/features/satker-head-master.md.
+ *
+ * Styled like the rest of Manajemen Akses Pengguna (the Daftar Akun card and
+ * the Edit Otoritas dialog), so the two views read as one page.
+ */
+
+export interface MasterHead {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: SatkerHeadRole;
+  permittedCategories: string[];
+  allowedPages?: string[];
+  satkerId: string | null;
+  satkerName: string;
+  satkerInitials: string;
+  disabled: boolean;
+}
+
+export interface MasterSatker {
+  id: string;
+  name: string;
+  initials: string;
+  memberUids: string[];
+  financeUnitId: string | null;
+  financeUnitName: string | null;
+  revision: number;
+}
+
+interface MasterData {
+  heads: MasterHead[];
+  satkers: MasterSatker[];
+  registrations: RegistrationStep[];
+}
+
+type Tab = 'loyalis' | 'pekarya';
+
+// The class vocabulary of the users page, in one place.
+const SECTION_CARD = 'p-4 rounded-md bg-slate-50 border border-slate-100 space-y-4 shadow-xs';
+const SECTION_LABEL = 'text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-1.5';
+const FIELD_LABEL = 'text-xs font-semibold text-slate-600 block mb-1.5';
+const NATIVE_SELECT = 'w-full text-sm font-bold text-slate-700 bg-white rounded-sm border border-slate-200 px-4 py-3 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20';
+const OUTLINE_BUTTON = 'rounded-sm border-slate-200 bg-white text-slate-600 font-bold hover:bg-slate-50 shadow-sm';
+const PRIMARY_BUTTON = 'rounded-sm bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-6 shadow-sm shadow-indigo-200 flex items-center gap-2';
+const DIALOG_CONTENT = 'rounded-md border-none shadow-2xl bg-white p-5 sm:p-7';
+const DIALOG_FOOTER = 'rounded-b-md pt-3 border-t border-slate-100 shrink-0 flex items-center justify-end gap-3';
+const PAGE_BADGE = 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold px-2 py-0.5 rounded-sm border-none text-[10px]';
+
+function headName(head: Pick<MasterHead, 'displayName' | 'email' | 'uid'>) {
+  return head.displayName || head.email || head.uid;
+}
+
+/** Every page key ticked for this account: its list, or all of the role's pages. */
+function tickedPages(head: MasterHead): string[] {
+  return head.allowedPages ?? satkerHeadPagesFor(head.role).map((page) => page.key);
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : 'Terjadi kesalahan.';
+}
+
+function ErrorBox({ children }: { children: React.ReactNode }) {
+  return (
+    <div role="alert" className="p-3 rounded-md bg-rose-50 border border-rose-100 text-xs font-semibold text-rose-600 flex items-start gap-2">
+      <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+      <span className="leading-relaxed">{children}</span>
+    </div>
+  );
+}
+
+function Avatar({ text, tone = 'indigo' }: { text: string; tone?: 'indigo' | 'violet' }) {
+  return (
+    <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm shadow-sm shrink-0 ${
+      tone === 'violet' ? 'bg-violet-100 text-violet-700' : 'bg-indigo-100 text-indigo-700'
+    }`}>
+      {text.substring(0, 2).toUpperCase()}
+    </div>
+  );
+}
+
+// ── Page checklist ─────────────────────────────────────────────────────────
+
+function PageChecklist({
+  role,
+  value,
+  onChange,
+  idPrefix,
+}: {
+  role: SatkerHeadRole;
+  value: string[];
+  onChange: (next: string[]) => void;
+  idPrefix: string;
+}) {
+  const pages = satkerHeadPagesFor(role);
+  const ticked = new Set(value);
+  return (
+    <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
+      {pages.map((page) => {
+        const id = `${idPrefix}-${page.key}`;
+        return (
+          <div key={page.key} className="flex items-start space-x-2.5">
+            <Checkbox
+              id={id}
+              checked={ticked.has(page.key)}
+              onCheckedChange={(checked) => {
+                const next = new Set(ticked);
+                if (checked) next.add(page.key); else next.delete(page.key);
+                onChange(pages.map((item) => item.key).filter((key) => next.has(key)));
+              }}
+              className="rounded border-slate-300 data-[state=checked]:bg-indigo-600 mt-px"
+            />
+            <Label htmlFor={id} className="text-xs font-bold text-slate-700 cursor-pointer select-none block leading-snug">
+              {page.label}
+              {page.requiresAnyCategory && (
+                <span className="block text-[10px] font-semibold text-slate-400 mt-0.5">
+                  Perlu kategori {page.requiresAnyCategory.join(' / ')}
+                </span>
+              )}
+            </Label>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Page dialog (one account) ──────────────────────────────────────────────
+
+function PagesDialog(props: {
+  head: MasterHead | null;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  // A fresh form for each account opened.
+  return props.head ? <PagesDialogBody key={props.head.uid} {...props} head={props.head} /> : null;
+}
+
+function PagesDialogBody({
+  head,
+  onClose,
+  onSaved,
+}: {
+  head: MasterHead;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [pages, setPages] = useState<string[]>(() => tickedPages(head));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await authenticatedJson('/api/admin/satker-master', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'SET_PAGES', uid: head.uid, allowedPages: pages }),
+      });
+      onSaved(`Halaman ${headName(head)} berhasil disimpan.`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+      <DialogContent className={`sm:max-w-lg max-w-full ${DIALOG_CONTENT}`}>
+        <DialogHeader className="pb-3 border-b border-slate-100 shrink-0">
+          <DialogTitle className="text-xl font-extrabold flex items-center gap-2.5 text-slate-800">
+            <ShieldCheck className="w-6 h-6 text-indigo-500 shrink-0" />
+            <span>Atur Halaman</span>
+          </DialogTitle>
+          <DialogDescription className="text-xs text-slate-400">
+            Halaman yang dapat dibuka <strong className="text-slate-700 font-semibold">{headName(head)}</strong>.
+            Halaman lain disembunyikan dari menu dan ditolak bila dibuka.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4 py-1">
+          <div className={SECTION_CARD}>
+            <span className={SECTION_LABEL}>
+              <LayoutList className="w-3.5 h-3.5 text-indigo-500" />
+              Hak Akses Halaman
+            </span>
+            <PageChecklist role={head.role} value={pages} onChange={setPages} idPrefix={`pages-${head.uid}`} />
+          </div>
+          {error && <ErrorBox>{error}</ErrorBox>}
+        </div>
+        <DialogFooter className={DIALOG_FOOTER}>
+          <Button type="button" variant="outline" className={`${OUTLINE_BUTTON} px-5`} onClick={onClose} disabled={saving}>
+            Batal
+          </Button>
+          <Button type="button" className={PRIMARY_BUTTON} onClick={save} disabled={saving || pages.length === 0}>
+            {saving && <Loader2 className="w-4 h-4 animate-spin text-white" />}
+            {pages.length === 0 ? 'Pilih minimal satu halaman' : 'Simpan Perubahan'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ── SatKer dialog (create, rename, members' pages, move/add accounts) ───────
+
+interface SatkerDialogProps {
+  /** The SatKer being managed, or null while creating one. */
+  satker: MasterSatker | null;
+  creating: boolean;
+  data: MasterData;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+  /** An account moved in or out; the data reloads and the dialog stays open. */
+  onMoved: (message: string) => void;
+}
+
+function SatkerDialog(props: SatkerDialogProps) {
+  if (!props.creating && !props.satker) return null;
+  // A fresh form per SatKer; a reload after a move keeps the same form and its unsaved edits.
+  return <SatkerDialogBody key={props.satker?.id ?? 'new'} {...props} />;
+}
+
+function SatkerDialogBody({
+  satker,
+  data,
+  onClose,
+  onSaved,
+  onMoved,
+}: SatkerDialogProps) {
+  const [name, setName] = useState(() => satker?.name ?? '');
+  const [initials, setInitials] = useState(() => satker?.initials ?? '');
+  // Only pages changed here; the rest show each member's saved pages.
+  const [pages, setPages] = useState<Record<string, string[]>>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [move, setMove] = useState<{ head: MasterHead; toSatkerId: string; adding: boolean } | null>(null);
+  const [moving, setMoving] = useState(false);
+
+  const headsByUid = useMemo(() => new Map(data.heads.map((head) => [head.uid, head])), [data.heads]);
+  const members = useMemo(
+    () => (satker?.memberUids ?? []).flatMap((uid) => {
+      const head = headsByUid.get(uid);
+      return head ? [head] : [];
+    }),
+    [satker, headsByUid],
+  );
+
+  const pagesOf = (head: MasterHead) => pages[head.uid] ?? tickedPages(head);
+
+  const satkerNameById = useMemo(() => new Map(data.satkers.map((item) => [item.id, item.name])), [data.satkers]);
+  const otherSatkers = data.satkers.filter((item) => item.id !== satker?.id);
+  const addable = data.heads.filter(
+    (head) => head.role === 'satker_head_loyalis' && !head.disabled && head.satkerId !== satker?.id,
+  );
+  const initialsTakenBy = (() => {
+    const wanted = initials.trim().toUpperCase();
+    if (!wanted) return undefined;
+    return data.satkers.find((item) => item.id !== satker?.id && item.initials.toUpperCase() === wanted)?.name;
+  })();
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await authenticatedJson<{ id: string }>('/api/admin/satker-master', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'SAVE_SATKER',
+          ...(satker ? { id: satker.id, expectedRevision: satker.revision } : {}),
+          name,
+          initials,
+          pages: Object.fromEntries(members.map((head) => [head.uid, pagesOf(head)])),
+        }),
+      });
+      onSaved(satker ? `SatKer ${name.trim()} berhasil disimpan.` : `SatKer ${name.trim()} dibuat (${result.id}). Tambahkan akun lewat Kelola.`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmMove = async () => {
+    if (!move) return;
+    setMoving(true);
+    try {
+      await authenticatedJson('/api/admin/satker-master', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'MOVE_ACCOUNT', uid: move.head.uid, satkerId: move.toSatkerId }),
+      });
+      setMove(null);
+      onMoved(`${headName(move.head)} kini anggota SatKer ${satkerNameById.get(move.toSatkerId) ?? move.toSatkerId}.`);
+    } catch (err) {
+      setMove(null);
+      setError(errorText(err));
+    } finally {
+      setMoving(false);
+    }
+  };
+
+  const pagesMissing = members.find((head) => pagesOf(head).length === 0);
+
+  return (
+    <>
+      <Dialog open onOpenChange={(next) => !next && !saving && !moving && onClose()}>
+        <DialogContent className={`w-[96vw] max-w-[96vw] sm:max-w-3xl max-h-[92vh] flex flex-col overflow-hidden ${DIALOG_CONTENT}`}>
+          <DialogHeader className="pb-3 border-b border-slate-100 shrink-0">
+            <DialogTitle className="text-xl font-extrabold flex items-center gap-2.5 text-slate-800">
+              <Building2 className="w-6 h-6 text-indigo-500 shrink-0" />
+              <span>{satker ? 'Kelola SatKer' : 'Tambah SatKer'}</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-400">
+              Akun dalam satu SatKer berbagi data SatKer itu; tiap akun hanya membuka halaman yang dicentang.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-5 py-1 pr-1">
+            {/* Data SatKer */}
+            <div className={SECTION_CARD}>
+              <span className={SECTION_LABEL}>
+                <Building2 className="w-3.5 h-3.5 text-indigo-500" />
+                Data SatKer
+              </span>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-[2fr_1fr]">
+                <div>
+                  <Label htmlFor="satker-name" className={FIELD_LABEL}>Nama SatKer</Label>
+                  <Input
+                    id="satker-name"
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder="Contoh: Badan Penjaminan Mutu"
+                    maxLength={150}
+                    className="rounded-sm border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/20 h-[42px] bg-white text-sm font-semibold"
+                  />
+                </div>
+                <SatkerInitialsField id="satker-initials" value={initials} onChange={setInitials} takenBy={initialsTakenBy} />
+              </div>
+            </div>
+
+            {/* Akun Kepala */}
+            {satker && (
+              <div className={SECTION_CARD}>
+                <span className={SECTION_LABEL}>
+                  <Users className="w-3.5 h-3.5 text-indigo-500" />
+                  Akun Kepala ({members.length})
+                </span>
+                {members.length === 0 && (
+                  <p className="text-xs text-slate-400 italic">Belum ada akun. Tambahkan akun di bawah.</p>
+                )}
+                {members.map((head) => (
+                  <div key={head.uid} className="p-4 rounded-md bg-white border border-slate-200/80 space-y-3.5 shadow-xs">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Avatar text={headName(head)} tone="violet" />
+                        <div className="min-w-0">
+                          <span className="text-slate-800 text-sm font-bold block leading-tight truncate">{headName(head)}</span>
+                          <span className="text-[11px] text-slate-500 font-medium block mt-0.5 truncate">{head.email}</span>
+                          {head.disabled && (
+                            <span className="text-[10px] font-bold text-rose-600 block mt-0.5">Dinonaktifkan — riwayat disimpan</span>
+                          )}
+                        </div>
+                      </div>
+                      {otherSatkers.length > 0 && (
+                        <select
+                          value=""
+                          aria-label={`Pindahkan ${headName(head)} ke SatKer lain`}
+                          onChange={(event) => {
+                            if (event.target.value) setMove({ head, toSatkerId: event.target.value, adding: false });
+                          }}
+                          className={`${NATIVE_SELECT} sm:w-60 py-2 text-xs`}
+                        >
+                          <option value="">Pindahkan ke SatKer lain…</option>
+                          {otherSatkers.map((item) => (
+                            <option key={item.id} value={item.id}>{item.name}</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <PageChecklist
+                      role={head.role}
+                      value={pagesOf(head)}
+                      onChange={(next) => setPages((current) => ({ ...current, [head.uid]: next }))}
+                      idPrefix={`member-${head.uid}`}
+                    />
+                  </div>
+                ))}
+
+                {addable.length > 0 && (
+                  <div>
+                    <Label htmlFor="satker-add-account" className={`${FIELD_LABEL} flex items-center gap-1.5`}>
+                      <UserPlus className="w-3.5 h-3.5 text-indigo-500" />
+                      Tambah Akun
+                    </Label>
+                    <select
+                      id="satker-add-account"
+                      value=""
+                      onChange={(event) => {
+                        const head = headsByUid.get(event.target.value);
+                        if (head && satker) setMove({ head, toSatkerId: satker.id, adding: true });
+                      }}
+                      className={NATIVE_SELECT}
+                    >
+                      <option value="">Pilih akun Kepala SatKer Loyalis…</option>
+                      {addable.map((head) => (
+                        <option key={head.uid} value={head.uid}>
+                          {headName(head)} — {head.satkerId ? satkerNameById.get(head.satkerId) ?? head.satkerId : 'belum terdaftar'}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
+                      Akun dari SatKer lain atau yang belum terdaftar.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {error && <ErrorBox>{error}</ErrorBox>}
+          </div>
+
+          <DialogFooter className={DIALOG_FOOTER}>
+            <Button type="button" variant="outline" className={`${OUTLINE_BUTTON} px-5`} onClick={onClose} disabled={saving || moving}>
+              Batal
+            </Button>
+            <Button
+              type="button"
+              className={PRIMARY_BUTTON}
+              onClick={save}
+              disabled={saving || moving || !name.trim() || !initials.trim() || Boolean(initialsTakenBy) || Boolean(pagesMissing)}
+            >
+              {saving && <Loader2 className="w-4 h-4 animate-spin text-white" />}
+              {pagesMissing ? `Pilih halaman untuk ${headName(pagesMissing)}` : satker ? 'Simpan Perubahan' : 'Buat SatKer'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={move !== null} onOpenChange={(next) => !next && !moving && setMove(null)}>
+        <DialogContent className={`sm:max-w-md max-w-full ${DIALOG_CONTENT} p-6 sm:p-6`}>
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-slate-800">
+              <ArrowRightLeft className="w-6 h-6 shrink-0 text-indigo-500" />
+              {move?.adding ? 'Tambahkan ke SatKer Ini?' : 'Pindahkan ke SatKer Lain?'}
+            </DialogTitle>
+            <DialogDescription render={<div />} className="text-slate-500 text-sm mt-1 leading-relaxed">
+              {move && (
+                <>
+                  <strong className="text-slate-800">{headName(move.head)}</strong> akan menjadi anggota SatKer{' '}
+                  <strong className="text-slate-800">{satkerNameById.get(move.toSatkerId) ?? move.toSatkerId}</strong>
+                  {move.head.satkerId ? <> dan keluar dari {satkerNameById.get(move.head.satkerId) ?? move.head.satkerId}</> : null}.
+                  {' '}Kegiatan SatKer, Vakasi, Simulasi dan Reservasi yang dibuat akun ini ikut pindah, dan akun ini menjadi
+                  pengelola buku Keuangan SatKer tujuan.
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="rounded-b-md gap-2 mt-4 shrink-0">
+            <Button type="button" variant="ghost" onClick={() => setMove(null)} disabled={moving} className="rounded-sm font-bold text-slate-500 hover:bg-slate-50">
+              Batal
+            </Button>
+            <Button type="button" onClick={confirmMove} disabled={moving} className={PRIMARY_BUTTON}>
+              {moving ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRightLeft className="w-4 h-4" />}
+              {move?.adding ? 'Ya, Tambahkan' : 'Ya, Pindahkan'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+// ── Master view ────────────────────────────────────────────────────────────
+
+export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void }) {
+  const [data, setData] = useState<MasterData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>('loyalis');
+  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [pagesFor, setPagesFor] = useState<MasterHead | null>(null);
+  const [managedId, setManagedId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [registering, setRegistering] = useState<string | 'all' | null>(null);
+
+  const fetchMaster = () =>
+    authenticatedJson<MasterData>(`/api/admin/satker-master?t=${Date.now()}`, { cache: 'no-store' });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      setData(await fetchMaster());
+    } catch (err) {
+      setLoadError(errorText(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchMaster()
+      .then((next) => {
+        if (!cancelled) setData(next);
+      })
+      .catch((err) => {
+        if (!cancelled) setLoadError(errorText(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const changed = useCallback(async (text: string) => {
+    setMessage({ type: 'success', text });
+    await load();
+    onChanged?.();
+  }, [load, onChanged]);
+
+  const headsByUid = useMemo(() => new Map((data?.heads ?? []).map((head) => [head.uid, head])), [data]);
+  const loyalisSatkers = data?.satkers ?? [];
+  const pekaryaHeads = (data?.heads ?? [])
+    .filter((head) => head.role === 'satker_head')
+    .sort((a, b) => Number(a.disabled) - Number(b.disabled) || headName(a).localeCompare(headName(b), 'id'));
+  const pendingRegistrations = (data?.registrations ?? []).filter((step) => {
+    const head = headsByUid.get(step.uid);
+    return head && !head.disabled;
+  });
+  const disabledUnregistered = (data?.registrations ?? []).filter((step) => headsByUid.get(step.uid)?.disabled);
+  const managed = managedId ? loyalisSatkers.find((satker) => satker.id === managedId) ?? null : null;
+
+  const register = async (uids: string[], key: string | 'all') => {
+    setRegistering(key);
+    try {
+      const result = await authenticatedJson<{ results: RegistrationStep[] }>('/api/admin/satker-master', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'REGISTER_ACCOUNTS', uids }),
+      });
+      const problems = result.results.filter((step) => step.kind === 'problem');
+      const done = result.results.length - problems.length;
+      if (problems.length) {
+        setMessage({
+          type: 'error',
+          text: `${done} akun didaftarkan; ${problems.length} belum: ${problems
+            .map((step) => `${headName(headsByUid.get(step.uid) ?? { uid: step.uid, displayName: '', email: '' })} (${step.kind === 'problem' ? step.problem : ''})`)
+            .join('; ')}`,
+        });
+        await load();
+        onChanged?.();
+      } else {
+        await changed(`${done} akun didaftarkan ke Master SatKer.`);
+      }
+    } catch (err) {
+      setMessage({ type: 'error', text: errorText(err) });
+    } finally {
+      setRegistering(null);
+    }
+  };
+
+  const registrationLine = (step: RegistrationStep) => {
+    if (step.kind === 'problem') return <span className="text-rose-600 font-semibold">{step.problem}</span>;
+    if (step.kind === 'join') return <>Bergabung ke SatKer {step.name}</>;
+    return (
+      <>
+        SatKer baru {step.name}{step.initials ? ` (${step.initials})` : ' (tanpa inisial)'}
+        {step.warning ? <span className="block text-amber-700 font-semibold">{step.warning}</span> : null}
+      </>
+    );
+  };
+
+  const tabButton = (key: Tab, label: string, count: number) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={tab === key}
+      onClick={() => setTab(key)}
+      className={`px-4 py-2 rounded-sm text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
+        tab === key ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+      }`}
+    >
+      {label}
+      <span className={`tabular-nums ${tab === key ? 'text-indigo-100' : 'text-slate-400'}`}>
+        {data ? count : <CountSkeleton />}
+      </span>
+    </button>
+  );
+
+  const emptyState = (icon: React.ReactNode, title: string, text: string) => (
+    <div className="p-24 flex flex-col items-center justify-center text-slate-400 text-center">
+      {icon}
+      <h4 className="text-slate-700 font-bold text-base">{title}</h4>
+      <p className="text-xs text-slate-400 max-w-xs mt-1">{text}</p>
+    </div>
+  );
+
+  const tableHead = (labels: string[]) => (
+    <TableHeader className="bg-slate-50/60">
+      <TableRow className="border-slate-100">
+        {labels.map((label, index) => (
+          <TableHead key={label} className={`font-bold text-slate-500 ${index === 0 ? 'pl-8' : ''}`}>{label}</TableHead>
+        ))}
+        <TableHead className="font-bold text-slate-500 text-right pr-8">Aksi</TableHead>
+      </TableRow>
+    </TableHeader>
+  );
+
+  const loyalisHeaders = ['SatKer', 'Akun Kepala', 'Buku Keuangan'];
+  const pekaryaHeaders = ['Nama Lengkap', 'Kategori', 'Halaman'];
+
+  return (
+    <>
+      <FloatingSnackbar message={message} onDismiss={() => setMessage(null)} />
+
+      {loadError && (
+        <div role="alert" className="p-4 rounded-md bg-rose-50 border border-rose-100 text-sm font-semibold text-rose-600 flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2"><AlertCircle className="w-4 h-4 shrink-0" />{loadError}</span>
+          <Button variant="outline" size="sm" className={OUTLINE_BUTTON} onClick={load}>Coba lagi</Button>
+        </div>
+      )}
+
+      <Card className="bg-white rounded-md shadow-[0_8px_30px_rgb(0,0,0,0.02)] border-none overflow-hidden">
+        <CardHeader className="p-6 border-b border-slate-50 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <CardTitle className="text-lg font-bold flex items-center gap-2">
+              <Building2 className="w-5 h-5 text-indigo-500" />
+              Master Kepala SatKer
+            </CardTitle>
+            <CardDescription>
+              Kelompokkan akun Kepala SatKer per SatKer dan atur halaman yang dapat dibuka tiap akun.
+            </CardDescription>
+          </div>
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
+            <div role="tablist" className="flex bg-white p-1 rounded-md w-fit shadow-sm border border-slate-200/60">
+              {tabButton('loyalis', 'SatKer Loyalis', loyalisSatkers.length)}
+              {tabButton('pekarya', 'Kepala SatKer Pekarya', pekaryaHeads.length)}
+            </div>
+            {tab === 'loyalis' && (
+              <Button
+                type="button"
+                onClick={() => setCreating(true)}
+                disabled={!data}
+                className="rounded-sm px-5 bg-gradient-to-r from-indigo-600 to-violet-600 text-white font-bold hover:shadow-lg hover:shadow-indigo-200 transition-all transform active:scale-95 flex items-center gap-2 w-fit"
+              >
+                <Plus className="w-4 h-4" />
+                Tambah SatKer
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+
+        <CardContent className="p-0">
+          {/* Accounts made before Master SatKer, waiting to be registered */}
+          {data && tab === 'loyalis' && pendingRegistrations.length > 0 && (
+            <div className="m-6 mb-2 rounded-md bg-amber-50/70 border border-amber-100 overflow-hidden">
+              <div className="flex flex-col gap-3 px-4 py-3.5 border-b border-amber-100 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-amber-800 leading-relaxed flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                  <span>
+                    <strong className="font-bold">{pendingRegistrations.length} akun Kepala SatKer Loyalis belum terdaftar.</strong>{' '}
+                    Sampai didaftarkan, akun tetap bekerja sendiri seperti sebelumnya.
+                  </span>
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={`${OUTLINE_BUTTON} shrink-0`}
+                  disabled={registering !== null || pendingRegistrations.every((step) => step.kind === 'problem')}
+                  onClick={() => register(pendingRegistrations.filter((step) => step.kind !== 'problem').map((step) => step.uid), 'all')}
+                >
+                  {registering === 'all' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Daftarkan Semua
+                </Button>
+              </div>
+              <ul className="divide-y divide-amber-100/80">
+                {pendingRegistrations.map((step) => {
+                  const head = headsByUid.get(step.uid)!;
+                  return (
+                    <li key={step.uid} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Avatar text={headName(head)} tone="violet" />
+                        <div className="min-w-0">
+                          <span className="text-slate-800 text-sm font-bold block leading-tight">{headName(head)}</span>
+                          <span className="text-[11px] text-slate-500 block mt-0.5">{registrationLine(step)}</span>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 gap-2">
+                        <Button type="button" variant="ghost" size="sm" className="rounded-sm font-bold text-slate-500 hover:bg-white" onClick={() => setPagesFor(head)}>
+                          Atur Halaman
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={OUTLINE_BUTTON}
+                          disabled={registering !== null || step.kind === 'problem'}
+                          onClick={() => register([step.uid], step.uid)}
+                        >
+                          {registering === step.uid && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          Daftarkan
+                        </Button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          {!data && loading ? (
+            // First load: the table of the open tab, with placeholder rows.
+            <div className="overflow-x-auto">
+              <Table>
+                {tableHead(tab === 'loyalis' ? loyalisHeaders : pekaryaHeaders)}
+                <TableBody>
+                  <MasterRowsSkeleton />
+                </TableBody>
+              </Table>
+            </div>
+          ) : !data ? null : tab === 'loyalis' ? (
+            loyalisSatkers.length === 0 ? (
+              emptyState(
+                <Building2 className="w-12 h-12 mb-4 opacity-20 text-slate-500" />,
+                'Belum ada SatKer',
+                pendingRegistrations.length
+                  ? 'Daftarkan akun di atas, atau gunakan tombol Tambah SatKer.'
+                  : "Gunakan tombol 'Tambah SatKer' di atas untuk membuat SatKer pertama.",
+              )
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  {tableHead(loyalisHeaders)}
+                  <TableBody>
+                    {loyalisSatkers.map((satker) => {
+                      const members = satker.memberUids.flatMap((uid) => {
+                        const head = headsByUid.get(uid);
+                        return head ? [head] : [];
+                      });
+                      const active = members.filter((head) => !head.disabled);
+                      return (
+                        <TableRow key={satker.id} className="border-slate-50 hover:bg-slate-50/40 transition-colors">
+                          <TableCell className="pl-8 py-4.5 align-top">
+                            <div className="flex items-center gap-3">
+                              <div className="w-8 h-8 rounded-sm bg-violet-50 text-violet-700 flex items-center justify-center shadow-sm shrink-0">
+                                <Building2 className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  className="text-left text-slate-800 text-sm font-bold leading-tight hover:text-indigo-600 transition-colors"
+                                  onClick={() => setManagedId(satker.id)}
+                                >
+                                  {satker.name}
+                                </button>
+                                {satker.initials ? (
+                                  <Badge variant="secondary" className="mt-1 block w-fit bg-violet-50 text-violet-700 hover:bg-violet-100 font-bold font-mono px-1.5 py-px rounded-sm border-none text-[10px]">
+                                    {satker.initials}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-[10px] font-bold text-rose-500 italic block mt-1">Tanpa inisial</span>
+                                )}
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-4.5 align-top">
+                            {active.length === 0 ? (
+                              <span className="text-xs text-rose-500 font-bold italic">Tidak ada akun aktif</span>
+                            ) : (
+                              <ul className="space-y-1.5">
+                                {active.map((head) => (
+                                  <li key={head.uid} className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-sm font-semibold text-slate-700">{headName(head)}</span>
+                                    <Badge variant="secondary" className={PAGE_BADGE}>{satkerHeadPageSummary(head)}</Badge>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {members.length > active.length && (
+                              <span className="text-[10px] font-bold text-slate-400 block mt-1">
+                                {members.length - active.length} akun nonaktif
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="py-4.5 align-top">
+                            {satker.financeUnitName ? (
+                              <span className="text-xs text-emerald-600 font-bold flex items-center gap-1.5">
+                                <Landmark className="w-3.5 h-3.5 shrink-0" />
+                                {satker.financeUnitName}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400 font-bold italic">Belum ada</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right pr-8 py-4.5 align-top">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className={OUTLINE_BUTTON}
+                              onClick={() => setManagedId(satker.id)}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              Kelola
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+                {disabledUnregistered.length > 0 && (
+                  <p className="px-8 py-3 text-[11px] text-slate-400 border-t border-slate-50">
+                    {disabledUnregistered.length} akun nonaktif belum terdaftar dan tidak perlu didaftarkan.
+                  </p>
+                )}
+              </div>
+            )
+          ) : pekaryaHeads.length === 0 ? (
+            emptyState(
+              <Users className="w-12 h-12 mb-4 opacity-20 text-slate-500" />,
+              'Tidak ada Kepala SatKer Pekarya',
+              "Buat akun dengan peran Kepala SatKer Pekarya dari tab 'Daftar Akun'.",
+            )
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                {tableHead(pekaryaHeaders)}
+                <TableBody>
+                  {pekaryaHeads.map((head) => (
+                    <TableRow key={head.uid} className="border-slate-50 hover:bg-slate-50/40 transition-colors">
+                      <TableCell className="pl-8 py-4.5">
+                        <div className="flex items-center gap-3">
+                          <Avatar text={headName(head)} />
+                          <div className="min-w-0">
+                            <span className="text-slate-800 text-sm font-bold block leading-tight">{headName(head)}</span>
+                            <span className="text-[11px] text-slate-500 font-medium block mt-0.5">{head.email}</span>
+                            {head.disabled && (
+                              <span className="text-[10px] font-bold text-rose-600 block mt-0.5">Dinonaktifkan — riwayat disimpan</span>
+                            )}
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-4.5">
+                        <div className="flex flex-wrap gap-1 max-w-[320px]">
+                          {head.permittedCategories.length ? head.permittedCategories.map((category) => (
+                            <Badge key={category} variant="outline" className="bg-slate-50 text-slate-700 border-slate-200 text-[10px] font-bold uppercase rounded-sm px-1.5 py-px">
+                              {category}
+                            </Badge>
+                          )) : (
+                            <span className="text-xs text-rose-500 font-bold">Tanpa Akses (Blokir)</span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-4.5">
+                        <Badge variant="secondary" className={PAGE_BADGE}>{satkerHeadPageSummary(head)}</Badge>
+                      </TableCell>
+                      <TableCell className="text-right pr-8 py-4.5">
+                        <Button type="button" variant="outline" size="sm" className={OUTLINE_BUTTON} onClick={() => setPagesFor(head)}>
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          Atur Halaman
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <PagesDialog
+        head={pagesFor}
+        onClose={() => setPagesFor(null)}
+        onSaved={(text) => {
+          setPagesFor(null);
+          changed(text);
+        }}
+      />
+
+      {data && (
+        <SatkerDialog
+          satker={managed}
+          creating={creating}
+          data={data}
+          onClose={() => {
+            setManagedId(null);
+            setCreating(false);
+          }}
+          onSaved={(text) => {
+            setManagedId(null);
+            setCreating(false);
+            changed(text);
+          }}
+          onMoved={(text) => {
+            changed(text);
+          }}
+        />
+      )}
+    </>
+  );
+}
