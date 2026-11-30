@@ -18,16 +18,20 @@ import { TEMPLATE_OPTIONS } from '@/lib/surat-menyurat/constants';
 import { formatNomorSuratKeluar, satkerCodeFor } from '@/lib/surat-menyurat/numbering';
 import { applyTemplateDefaults, draftFromSurat, draftRecipient, getDefaultDraft, LetterDraftPayload, AssignedPerson } from '@/lib/surat-menyurat/templates';
 import { SuratKeluar, TemplateType } from '@/lib/surat-menyurat/types';
-import { extractLetterFields, letterDocText, sanitizeLetterDoc, type LetterDoc } from '@/lib/surat-menyurat/letterDoc';
+import { detailRowFields, extractLetterFields, formatNipy, letterDocText, sanitizeLetterDoc, type LetterDoc } from '@/lib/surat-menyurat/letterDoc';
 import { buildLetterDoc, isRektoratSatker } from '@/lib/surat-menyurat/letterDocBuild';
-import LetterPaper from './LetterPaper';
+import LetterPaper, { letterHtml } from './LetterPaper';
 import LetterToolbar from './LetterToolbar';
 import { letterDocExtensions, LetterEditorContext, type LetterEditorControls } from './letterDocExtensions';
 import { LETTER_PRINT_CSS, rektoratPrintCss } from './letterPaperCss';
 import { Loader2, Printer, Save, Upload, Wand2 } from 'lucide-react';
 import SuratKeluarUploadForm from './SuratKeluarUploadForm';
+import PersonPicker from './PersonPicker';
 
 const NO_PEOPLE: AssignedPerson[] = [];
+/** What the letter keeps of an employee; the directory's other details (NIPY) are only written into the text. */
+const pickerButton = 'rounded-sm bg-white px-2.5 py-1 font-sans text-xs font-semibold shadow-sm ring-1';
+const asAssigned = ({ id, collection, name, role }: AssignedPerson): AssignedPerson => ({ id, collection, name, role });
 
 interface Props {
   open: boolean;
@@ -65,7 +69,12 @@ export default function SuratComposerModal({
     ? isRektoratSatker(surat.satkerId, surat.satkerName)
     : isRektoratSatker(targetSatkerId, defaultSatkerName);
   /** The editor works on the whole letter; an older letter, or a fresh template, is laid out from its fields first. */
-  const withDoc = (value: LetterDraftPayload): LetterDraftPayload => (value.letterDoc ? value : { ...value, letterDoc: buildLetterDoc(value, { isYapetidu, isRektorat }) });
+  const withDoc = (value: LetterDraftPayload): LetterDraftPayload => {
+    if (value.letterDoc) return value;
+    const letterDoc = buildLetterDoc(value, { isYapetidu, isRektorat });
+    // The record reads its fields back from the paper, from the start (a Surat Tugas takes its subject and recipients from its rows).
+    return { ...value, ...extractLetterFields(letterDoc), letterDoc };
+  };
   const [draft, setDraft] = useState<LetterDraftPayload>(() => {
     if (surat) return withDoc(draftFromSurat(surat, defaultSatkerName));
     const initial = getDefaultDraft(
@@ -143,13 +152,8 @@ export default function SuratComposerModal({
     if (savingRef.current) return;
     const printContent = document.getElementById('printable-official-letter');
     if (!printContent) return;
-    // The preview's own page guides and spacing do not belong in the printout.
-    const printCopy = printContent.cloneNode(true) as HTMLElement;
-    printCopy.querySelectorAll('[data-letter-screen-only]').forEach((node) => node.remove());
-    printCopy.querySelectorAll('[contenteditable]').forEach((node) => node.removeAttribute('contenteditable'));
-    // The preview pushes the closing block down by itself when a page break would split it; the printer does that on its own.
-    printCopy.querySelectorAll<HTMLElement>('.letter-closing').forEach((node) => node.style.removeProperty('margin-top'));
-    const letterHtml = printCopy.innerHTML;
+    // Printed from the letter itself, the same HTML as its preview. The printer moves the closing block to the next page on its own.
+    const printHtml = letterHtml(draft.letterDoc ?? buildLetterDoc(draft, { isYapetidu, isRektorat }), draft);
     const rektoratFooter = printContent.parentElement?.querySelector('.rektorat-letter-footer');
     const printCss = LETTER_PRINT_CSS + (rektoratFooter ? rektoratPrintCss('CSSMarginRule' in window) : '');
     const numberPart = draft.nomorSurat.trim().split('/')[0].trim().replace(/[\\<>:"|?*\x00-\x1f]/g, '-');
@@ -179,7 +183,7 @@ export default function SuratComposerModal({
           <style>${printCss}</style>
         </head>
         <body>
-          <div class="letter-sheet"><div class="letter-doc">${letterHtml}</div>${rektoratFooter?.outerHTML ?? ''}</div>
+          <div class="letter-sheet"><div class="letter-doc">${printHtml}</div>${rektoratFooter?.outerHTML ?? ''}</div>
           <script>
             window.onload = function() {
               window.print();
@@ -218,7 +222,7 @@ export default function SuratComposerModal({
     }
     const tujuan = draftRecipient(draft);
     if (!tujuan) {
-      setError('Tujuan surat wajib diisi.');
+      setError(detailRowFields(draft.letterDoc).has('pegawaiNama') ? 'Nama pegawai yang ditugaskan wajib diisi.' : 'Tujuan surat wajib diisi.');
       return false;
     }
 
@@ -230,7 +234,7 @@ export default function SuratComposerModal({
       const idToken = await user.getIdToken();
 
       const combinedBody = [
-        ...(draft.templateType === 'tugas' && draft.taskAssigner ? [`Pemberi tugas:\nNama: ${draft.penandatanganNama}\nJabatan: ${draft.penandatanganJabatan || '-'}`] : []),
+        ...(draft.templateType === 'tugas' && draft.taskAssigner && draft.letterDoc?.content.some((node) => node.type === 'taskAssigner') ? [`Pemberi tugas:\nNama: ${draft.penandatanganNama}\nJabatan: ${draft.penandatanganJabatan || '-'}`] : []),
         letterDocText(draft.letterDoc, draft.assignedPeople),
       ].filter(Boolean).join('\n\n');
 
@@ -284,14 +288,21 @@ export default function SuratComposerModal({
 
   const directory = { people, loading: peopleLoading, error: peopleError, retry: () => { setPeopleError(''); setPeopleRetry((count) => count + 1); } };
   const pickAssigner = (person: AssignedPerson) => {
-    setDraft((prev) => ({ ...prev, taskAssigner: person }));
-    // The task giver signs the letter, so the signature takes their name and title (and no NIPY).
-    editor?.chain().setLetterField('penandatanganNama', person.name).setLetterField('penandatanganJabatan', `${person.role},`).setLetterField('penandatanganNipy', '').run();
+    setDraft((prev) => ({ ...prev, taskAssigner: asAssigned(person) }));
+    // The task giver signs the letter, so the signature takes their name and title (and no NIPY). Their own rows, when the letter has them, take their details.
+    editor?.chain()
+      .setLetterField('penandatanganNama', person.name).setLetterField('penandatanganJabatan', `${person.role},`).setLetterField('penandatanganNipy', '')
+      .setLetterField('pemberiNama', person.name).setLetterField('pemberiNipy', formatNipy(person.nipy ?? '')).setLetterField('pemberiJabatan', person.role)
+      .run();
   };
+  // A Surat Tugas in rows is filled from the employee list through a bar above the paper; older ones carry their pickers on the paper.
+  const rowFields = useMemo(() => detailRowFields(draft.letterDoc), [draft.letterDoc]);
+  const hasAssignerRows = rowFields.has('pemberiNama');
+  const hasPersonRows = rowFields.has('pegawaiNama');
   const controls: LetterEditorControls = {
     assigned: draft.assignedPeople ?? NO_PEOPLE,
     directory,
-    onAddPerson: (person) => setDraft((prev) => ((prev.assignedPeople || []).length >= 100 ? prev : { ...prev, assignedPeople: [...(prev.assignedPeople || []), person] })),
+    onAddPerson: (person) => setDraft((prev) => ((prev.assignedPeople || []).length >= 100 ? prev : { ...prev, assignedPeople: [...(prev.assignedPeople || []), asAssigned(person)] })),
     onRemovePerson: (person) => setDraft((prev) => ({ ...prev, assignedPeople: (prev.assignedPeople || []).filter((item) => item.id !== person.id || item.collection !== person.collection) })),
     assigner: draft.taskAssigner,
     signerName: draft.penandatanganNama,
@@ -383,8 +394,19 @@ export default function SuratComposerModal({
         {/* Content Body: the letter itself, written in place */}
         <div className={inline ? 'py-3' : 'flex-1 min-h-0 py-3'}>
           <div className={`bg-slate-100/90 rounded-md overflow-auto border border-slate-200 ${inline ? 'max-h-[calc(100dvh-12rem)] min-h-[32rem]' : 'h-full'}`}>
-            <div className="sticky top-0 z-10 flex justify-center bg-slate-100/90 px-4 pt-3 pb-2 backdrop-blur-sm">
+            <div className="sticky top-0 z-10 flex flex-col items-center gap-2 bg-slate-100/90 px-4 pt-3 pb-2 backdrop-blur-sm">
               <LetterToolbar editor={editor} onError={setError} />
+              {draft.templateType === 'tugas' && (hasAssignerRows || hasPersonRows) && (
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-600">
+                  <span className="font-semibold">Isi dari data pegawai:</span>
+                  {hasAssignerRows && (
+                    <PersonPicker directory={directory} onSelect={pickAssigner} label="Pilih pemberi tugas" buttonClassName={`${pickerButton} text-indigo-600 ring-indigo-200 hover:bg-indigo-50`} />
+                  )}
+                  {hasPersonRows && (
+                    <PersonPicker directory={directory} onSelect={(person) => editor?.commands.addTaskPerson(person)} label="+ Tambah pegawai yang ditugaskan" buttonClassName={`${pickerButton} text-indigo-600 ring-indigo-200 hover:bg-indigo-50`} />
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex items-start justify-center px-4 pb-4 pt-2 sm:px-6 sm:pb-6">
               <LetterEditorContext.Provider value={controls}>

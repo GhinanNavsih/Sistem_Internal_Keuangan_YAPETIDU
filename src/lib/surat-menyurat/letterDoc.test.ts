@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractLetterFields, letterDocText, sanitizeLetterDoc, type LetterDoc, type LetterNode } from './letterDoc';
+import { detailRowFields, extractLetterFields, formatNipy, letterDocText, sanitizeLetterDoc, withEditorLineEnds, type LetterDoc, type LetterNode } from './letterDoc';
 import { buildLetterDoc, isFakultasSainsSatker, isRektoratSatker } from './letterDocBuild';
 import { applyTemplateDefaults, getDefaultDraft, parseLetterDraft, type LetterDraftPayload } from './templates';
 
@@ -67,12 +67,113 @@ test('Rektorat stationery follows the letter owner and survives saving', () => {
   assert.deepEqual(foundationKop.attrs, { logo: 'yapetidu' });
 });
 
-test('a Surat Tugas carries its task giver and people list; other letters do not', () => {
+const rowText = (node: LetterNode) => (node.content ?? []).map((part) => (part.content ?? []).map((child) => child.text ?? '').join(''));
+
+test('a Surat Tugas is a title and number, then the task giver, the person and the event as "Label : value" rows', () => {
   const letter = buildLetterDoc(sampleDraft('tugas'), { isYapetidu: false });
-  assert.ok(kinds(letter).includes('taskPeople'));
-  assert.ok(kinds(letter).includes('taskAssigner'));
+  const lines = letter.content.slice(1).map((node) => (node.type === 'detailRow' || node.type === 'labelRow' ? rowText(node).join(' ') : node.type === 'paragraph' ? node.content?.[0]?.text : node.type));
+  assert.deepEqual(
+    lines,
+    [
+      'SURAT TUGAS',
+      'No : 185/B.1/AAK/11/2026',
+      'Yang bertanda tangan di bawah ini:',
+      'Nama : Dr. Ahmad',
+      'NIPY : 11 010209 035',
+      'Jabatan : Kepala Biro Umum',
+      'dengan ini menugaskan kepada:',
+      'Nama : ',
+      'NIPY : ',
+      'Jabatan : ',
+      'Program Studi/Jurusan : ',
+      'Untuk menghadiri undangan kegiatan:',
+      'Kegiatan : ',
+      'Hari/tanggal : ',
+      'Pukul : ',
+      'Tempat : ',
+      'Demikian surat tugas ini dibuat untuk dilaksanakan sebagaimana mestinya.',
+      'closing',
+    ],
+  );
+  // No greetings, no Lampiran/Hal rows and no "Kepada Yth." block.
+  assert.equal(letter.content.at(-1)?.content?.[0].type, 'signatureBlock');
+  assert.deepEqual(letter.content[2].attrs, { field: 'nomorSurat', align: 'center' });
+  assert.ok(!kinds(letter).includes('taskPeople') && !kinds(letter).includes('taskAssigner'));
+  assert.deepEqual([...detailRowFields(letter)], ['pemberiNama', 'pemberiNipy', 'pemberiJabatan', 'pegawaiNama', 'pegawaiNipy', 'pegawaiJabatan', 'pegawaiUnit', 'kegiatan']);
+  assert.deepEqual(sanitizeLetterDoc(letter), letter);
+  const fields = extractLetterFields(letter);
+  assert.equal(fields.nomorSurat, '185/B.1/AAK/11/2026');
+  assert.equal(fields.penandatanganNama, 'Dr. Ahmad');
+  // Until the event and people are written, the subject is just "Surat Tugas" and there is no recipient.
+  assert.equal(fields.perihal, 'Surat Tugas');
+  assert.equal(fields.tujuanNama, '');
   const other = kinds(buildLetterDoc(sampleDraft('undangan'), { isYapetidu: false }));
-  assert.ok(!other.includes('taskPeople') && !other.includes('taskAssigner'));
+  assert.ok(!other.includes('detailRow') && !other.includes('taskPeople') && !other.includes('taskAssigner'));
+});
+
+test("a Surat Tugas in rows takes its subject from the event and its recipients from the people's names", () => {
+  const letter = buildLetterDoc(sampleDraft('tugas'), { isYapetidu: false });
+  const write = (field: string, value: string, which = 0) => {
+    const node = letter.content.filter((child) => child.attrs?.field === field)[which];
+    node.content![2] = { type: 'rowValue', content: [{ type: 'text', text: value }] };
+  };
+  write('kegiatan', 'Asian Science Editor Conference 2024');
+  write('pegawaiNama', 'Siti');
+  const second = letter.content.filter((child) => child.attrs?.field?.toString().startsWith('pegawai'));
+  letter.content.splice(letter.content.indexOf(second.at(-1)!) + 1, 0, ...structuredClone(second));
+  write('pegawaiNama', 'Budi', 1);
+  const fields = extractLetterFields(letter);
+  assert.equal(fields.perihal, 'Asian Science Editor Conference 2024');
+  assert.equal(fields.tujuanNama, 'Siti\nBudi');
+});
+
+test('outside a Surat Tugas in rows, the record reads back exactly what each template wrote', () => {
+  for (const type of TEMPLATES.filter((template) => template !== 'tugas')) {
+    const draft = sampleDraft(type);
+    const fields = extractLetterFields(buildLetterDoc(draft, { isYapetidu: false }));
+    for (const [key, value] of Object.entries(fields)) {
+      const expected = key === 'penandatanganJabatan' ? 'Kepala' : key === 'penandatanganNipy' ? '11 01 0209 035' : draft[key as keyof LetterDraftPayload];
+      assert.equal(value, expected, `${type}.${key}`);
+    }
+  }
+});
+
+test('a Surat Tugas written before the rows layout keeps its own body and pickers', () => {
+  const older = { ...sampleDraft('tugas'), isiParagraf1: 'Dengan ini memberikan tugas kepada:', isiParagraf2: 'Untuk melaksanakan tugas: rapat', isiParagraf3: 'Demikian.' };
+  const letter = buildLetterDoc(older, { isYapetidu: false });
+  assert.ok(kinds(letter).includes('taskAssigner') && kinds(letter).includes('taskPeople'));
+  assert.ok(!kinds(letter).includes('detailRow'));
+  assert.ok(kinds(letter).includes('labelRow') && letter.content.some((node) => node.content?.[0]?.text === 'Kepada Yth.'));
+  assert.match(letterDocText(letter), /Untuk melaksanakan tugas: rapat/);
+});
+
+test('body rows: only known fields are kept, the three parts are required, and filled rows join the summary', () => {
+  const row = (label: string, value: string, attrs?: Record<string, unknown>): LetterNode => ({
+    type: 'detailRow',
+    ...(attrs ? { attrs } : {}),
+    content: [
+      { type: 'rowLabel', content: [{ type: 'text', text: label }] },
+      { type: 'rowSep', content: [{ type: 'text', text: ':' }] },
+      { type: 'rowValue', ...(value ? { content: [{ type: 'text', text: value }] } : {}) },
+    ],
+  });
+  const [kept, dropped] = sanitizeLetterDoc(doc(row('Nama', 'Siti', { field: 'pegawaiNama' }), row('Kegiatan', 'Rapat', { field: 'nomorSurat' })))!.content;
+  assert.deepEqual(kept.attrs, { field: 'pegawaiNama' });
+  assert.equal(dropped.attrs, undefined);
+  assert.equal(sanitizeLetterDoc(doc({ type: 'detailRow', content: [{ type: 'rowLabel' }, { type: 'rowValue' }] })), null);
+  assert.equal(
+    letterDocText(doc(paragraph('dengan ini menugaskan kepada:'), row('Nama', 'Siti'), row('NIPY', ''), row('Jabatan', 'Dosen tetap'), paragraph('Demikian.'))),
+    'dengan ini menugaskan kepada:\n\nNama : Siti\nJabatan : Dosen tetap\n\nDemikian.',
+  );
+});
+
+test('a Loyalis NIPY is written in its usual groups; other forms are kept', () => {
+  assert.equal(formatNipy('12010315295'), '12 010315 295');
+  assert.equal(formatNipy('11 011004 022'), '11 011004 022');
+  assert.equal(formatNipy(' 14010898001 '), '14 010898 001');
+  assert.equal(formatNipy('11 01 0209 035'), '11 010209 035');
+  assert.equal(formatNipy('PK-07'), 'PK-07');
+  assert.equal(formatNipy(''), '');
 });
 
 test('the record fields are read back from the letter as written', () => {
@@ -294,4 +395,31 @@ test('a saved draft keeps its letter, and a bad letter rejects the draft', () =>
   assert.deepEqual(parseLetterDraft({ ...draft, letterDoc })?.letterDoc, letterDoc);
   assert.equal(parseLetterDraft({ ...draft, letterDoc: doc({ type: 'script' }) }), null);
   assert.equal(parseLetterDraft(draft)?.letterDoc, undefined);
+});
+
+test('outside the editor, an empty paragraph and a closing line break still take a line', () => {
+  const br: LetterNode = { type: 'hardBreak' };
+  const date: LetterNode = { type: 'letterDate', attrs: { value: '2026-11-26' } };
+  const text = (value: string): LetterNode => ({ type: 'text', text: value });
+  const input: LetterDoc = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph' },
+      { type: 'paragraph', content: [text('a'), br] },
+      { type: 'paragraph', content: [text('Jombang, '), date] },
+      { type: 'paragraph', content: [text('b\n')] },
+      { type: 'labelRow', content: [{ type: 'rowLabel', content: [text('Hal')] }, { type: 'rowSep', content: [text(':')] }, { type: 'rowValue' }] },
+      { type: 'closing', content: [{ type: 'signatureBlock', content: [{ type: 'paragraph', content: [text('c')] }, { type: 'signSpace' }] }] },
+    ],
+  };
+  const before = JSON.stringify(input);
+  const [empty, trailing, dated, newline, row, closing] = withEditorLineEnds(input).content;
+  assert.deepEqual(empty.content, [br]);
+  assert.deepEqual(trailing.content, [text('a'), br, br]);
+  // A date at the end is not an open line: the editor shows nothing after it.
+  assert.deepEqual(dated.content, [text('Jombang, '), date]);
+  assert.deepEqual(newline.content, [text('b\n'), br]);
+  assert.deepEqual(row.content?.[2].content, [br]);
+  assert.deepEqual(closing, input.content[5]);
+  assert.equal(JSON.stringify(input), before);
 });

@@ -3,7 +3,7 @@
 import { createContext, useContext, useState } from 'react';
 import { Extension, Node, type CommandProps, type Editor } from '@tiptap/core';
 import type { Mark as PmMark, Node as PmNode } from '@tiptap/pm/model';
-import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { CellSelection, TableMap } from '@tiptap/pm/tables';
 import type { EditorView } from '@tiptap/pm/view';
@@ -13,7 +13,7 @@ import TextAlign from '@tiptap/extension-text-align';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import Image from '@tiptap/extension-image';
-import { formatAssignedPerson, KOP_VARIANTS, LETTER_ALIGNMENTS, LETTER_BASE_PT, LETTER_CONTENT_WIDTH_U, LETTER_MAX_INDENT, LETTER_MAX_ROW_HEIGHT_PT, PARAGRAPH_DEFAULTS, sanitizeRowHeight, SIGNATURE_PLACES } from '@/lib/surat-menyurat/letterDoc';
+import { formatAssignedPerson, formatNipy, KOP_VARIANTS, LETTER_ALIGNMENTS, LETTER_BASE_PT, LETTER_CONTENT_WIDTH_U, LETTER_MAX_INDENT, LETTER_MAX_ROW_HEIGHT_PT, PARAGRAPH_DEFAULTS, sanitizeRowHeight, SIGNATURE_PLACES } from '@/lib/surat-menyurat/letterDoc';
 import { formatLetterDate } from '@/lib/surat-menyurat/date';
 import type { AssignedPerson } from '@/lib/surat-menyurat/templates';
 import IndonesianDatePicker from './IndonesianDatePicker';
@@ -61,6 +61,12 @@ declare module '@tiptap/core' {
       toggleFirstLine: () => ReturnType;
       /** Replace the text of a part of the letter that the record reads back (nomor, signer name, and so on). */
       setLetterField: (field: string, text: string) => ReturnType;
+      /** Start a new, empty "Label : value" row below the one being written in. */
+      insertDetailRow: () => ReturnType;
+      /** Remove the "Label : value" row being written in, if it is empty. */
+      removeEmptyDetailRow: () => ReturnType;
+      /** Write an employee into the first person's rows that are still empty, or add rows for them after the last person. */
+      addTaskPerson: (person: { name: string; role: string; nipy?: string }) => ReturnType;
       /** Where the signature block sits on the page: at the left, in the middle, at the right, or the full width. */
       setSignaturePlace: (place: SignaturePlace) => ReturnType;
       /** Change how a picture sits: its width as a share of the page, and its alignment. */
@@ -237,9 +243,17 @@ const LabelRow = Node.create({
   content: 'rowLabel rowSep rowValue',
   defining: true,
   isolating: true,
-  addAttributes: () => ({ field: { default: 'nomorSurat' } }),
+  addAttributes: () => ({
+    field: { default: 'nomorSurat' },
+    // A centred row is written as one line, "No: ...", under a centred title.
+    align: {
+      default: null,
+      parseHTML: (element) => (element.getAttribute('data-align') === 'center' ? 'center' : null),
+      renderHTML: () => ({}),
+    },
+  }),
   parseHTML: () => [{ tag: 'div.meta-row' }],
-  renderHTML: ({ node }) => ['div', { class: 'meta-row', 'data-field': node.attrs.field }, 0],
+  renderHTML: ({ node }) => ['div', { class: 'meta-row', 'data-field': node.attrs.field, ...(node.attrs.align === 'center' && { 'data-align': 'center' }) }, 0],
 });
 
 const rowPart = (name: string, className: string) =>
@@ -251,12 +265,22 @@ const rowPart = (name: string, className: string) =>
     renderHTML: () => ['div', { class: className }, 0],
     addKeyboardShortcuts() {
       const inPart = () => this.editor.state.selection.$from.parent.type.name === name;
-      const parentField = () => this.editor.state.selection.$from.node(this.editor.state.selection.$from.depth - 1).attrs.field;
+      const row = () => this.editor.state.selection.$from.node(this.editor.state.selection.$from.depth - 1);
+      const parentField = () => row().attrs.field;
+      const inDetailRow = () => row().type.name === 'detailRow';
       return {
-        // One line per part: Enter adds a line only to the subject's value.
-        Enter: () => (inPart() ? (name === 'rowValue' && parentField() === 'perihal' ? this.editor.commands.setHardBreak() : true) : false),
-        // Keep the three parts of a row apart: nothing joins them or deletes across them.
-        Backspace: () => inPart() && this.editor.state.selection.empty && this.editor.state.selection.$from.parentOffset === 0,
+        // One line per part: Enter adds a line only to the subject's value. In a body row, it starts the next row.
+        Enter: () => {
+          if (!inPart()) return false;
+          if (inDetailRow()) return this.editor.commands.insertDetailRow();
+          return name === 'rowValue' && parentField() === 'perihal' ? this.editor.commands.setHardBreak() : true;
+        },
+        // Keep the three parts of a row apart: nothing joins them or deletes across them. An empty body row goes away.
+        Backspace: () => {
+          if (!(inPart() && this.editor.state.selection.empty && this.editor.state.selection.$from.parentOffset === 0)) return false;
+          if (name === 'rowLabel' && inDetailRow()) this.editor.commands.removeEmptyDetailRow();
+          return true;
+        },
         Delete: () => {
           const { $from, empty } = this.editor.state.selection;
           return inPart() && empty && $from.parentOffset === $from.parent.content.size;
@@ -264,6 +288,103 @@ const rowPart = (name: string, className: string) =>
       };
     },
   });
+/** Rows of one assigned person: from a Nama row up to the next one. */
+function taskPersonGroups(doc: PmNode): { pos: number; node: PmNode }[][] {
+  const groups: { pos: number; node: PmNode }[][] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'detailRow') return true;
+    const field = String(node.attrs.field ?? '');
+    if (field.startsWith('pegawai')) {
+      if (field === 'pegawaiNama' || !groups.length) groups.push([]);
+      groups[groups.length - 1].push({ pos, node });
+    }
+    return false;
+  });
+  return groups;
+}
+
+/**
+ * A "Label : value" line in the body, such as "Nama : ..." in a Surat Tugas. The label column is wider than the
+ * Nomor/Hal rows' so longer labels fit. Enter starts the next row; Backspace at the start of an empty row removes it.
+ */
+const DetailRow = Node.create({
+  name: 'detailRow',
+  group: 'block',
+  content: 'rowLabel rowSep rowValue',
+  defining: true,
+  isolating: true,
+  addAttributes: () => ({
+    field: {
+      default: null,
+      parseHTML: (element) => element.getAttribute('data-field'),
+      renderHTML: (attributes) => (attributes.field ? { 'data-field': attributes.field } : {}),
+    },
+  }),
+  // Ahead of the Nomor/Hal rows, which share the `meta-row` class.
+  parseHTML: () => [{ tag: 'div.detail-row', priority: 60 }],
+  renderHTML: ({ HTMLAttributes }) => ['div', { ...HTMLAttributes, class: 'meta-row detail-row' }, 0],
+  addCommands() {
+    const rowAt = (state: CommandProps['state']) => {
+      const { $from } = state.selection;
+      const depth = $from.depth - 1;
+      return depth > 0 && $from.node(depth).type.name === 'detailRow' ? { node: $from.node(depth), pos: $from.before(depth) } : null;
+    };
+    return {
+      insertDetailRow:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const current = rowAt(state);
+          if (!current) return false;
+          const { schema } = state;
+          const after = current.pos + current.node.nodeSize;
+          tr.insert(after, schema.nodes.detailRow.create(null, [schema.nodes.rowLabel.create(), schema.nodes.rowSep.create(null, schema.text(':')), schema.nodes.rowValue.create()]));
+          // Into the new row's label.
+          tr.setSelection(TextSelection.create(tr.doc, after + 2));
+          if (dispatch) dispatch(tr.scrollIntoView());
+          return true;
+        },
+      removeEmptyDetailRow:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const current = rowAt(state);
+          if (!current || current.node.child(0).textContent.trim() || current.node.child(2).textContent.trim()) return false;
+          tr.delete(current.pos, current.pos + current.node.nodeSize);
+          tr.setSelection(Selection.near(tr.doc.resolve(Math.max(0, current.pos - 1)), -1));
+          if (dispatch) dispatch(tr.scrollIntoView());
+          return true;
+        },
+      addTaskPerson:
+        (person) =>
+        ({ state, tr, dispatch }) => {
+          const groups = taskPersonGroups(state.doc);
+          if (!groups.length) return false;
+          const { schema } = state;
+          const values: Record<string, string> = { pegawaiNama: person.name, pegawaiNipy: formatNipy(person.nipy ?? ''), pegawaiJabatan: person.role };
+          const text = (value: string) => (value ? [schema.text(value)] : []);
+          const empty = groups.find((group) => group.every(({ node }) => !node.child(2).textContent.trim()));
+          if (empty) {
+            // Last row first, so the earlier rows' places do not move.
+            [...empty].reverse().forEach(({ pos, node }) => {
+              const value = values[String(node.attrs.field)];
+              if (value === undefined) return;
+              const valuePos = pos + 1 + node.child(0).nodeSize + node.child(1).nodeSize;
+              tr.replaceWith(valuePos + 1, valuePos + node.child(2).nodeSize - 1, text(value));
+            });
+          } else {
+            // The new person's rows copy the labels of the first person's, which the writer may have changed.
+            const rows = groups[0].map(({ node }) =>
+              schema.nodes.detailRow.create(node.attrs, [node.child(0), node.child(1), schema.nodes.rowValue.create(null, text(values[String(node.attrs.field)] ?? ''))]),
+            );
+            const last = groups[groups.length - 1][groups[groups.length - 1].length - 1];
+            tr.insert(last.pos + last.node.nodeSize, rows);
+          }
+          if (dispatch) dispatch(tr);
+          return true;
+        },
+    };
+  },
+});
+
 const RowLabel = rowPart('rowLabel', 'meta-label');
 const RowSep = rowPart('rowSep', 'meta-sep');
 const RowValue = rowPart('rowValue', 'meta-value');
@@ -1294,8 +1415,8 @@ const SetLetterField = Extension.create({
               target = { pos, size: node.nodeSize, marks: node.firstChild?.marks ?? [] };
               return false;
             }
-            // A numbered row's value is the third part of the row.
-            if (node.type.name === 'labelRow' && node.attrs.field === field) {
+            // A numbered or body row's value is the third part of the row.
+            if ((node.type.name === 'labelRow' || node.type.name === 'detailRow') && node.attrs.field === field) {
               node.forEach((child, offset) => {
                 if (child.type.name === 'rowValue') target = { pos: pos + 1 + offset, size: child.nodeSize, marks: child.firstChild?.marks ?? [] };
               });
@@ -1346,6 +1467,7 @@ const base = [
   LetterImage.configure({ inline: false, allowBase64: true }),
   Kop,
   LabelRow,
+  DetailRow,
   RowLabel,
   RowSep,
   RowValue,

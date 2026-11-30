@@ -48,6 +48,12 @@ export const LETTER_CONTENT_WIDTH_U = (170 * 72) / 25.4 / 12;
 /** Paragraph tags that let the letter's record (number, subject, recipient, signer) be read back from the document. */
 export const PARAGRAPH_FIELDS = ['tujuanLabel', 'tujuanNama', 'tujuanAlamatKota', 'penandatanganNama', 'penandatanganJabatan', 'penandatanganNipy'] as const;
 export const ROW_FIELDS = ['nomorSurat', 'lampiranKeterangan', 'perihal'] as const;
+/**
+ * The "Label : value" rows of a Surat Tugas that something reads or fills: the task giver's and each assigned
+ * person's, which the employee pickers fill (a person's rows start at their Nama row), and the event, which is
+ * the record's subject. The people's names are its recipient.
+ */
+export const DETAIL_ROW_FIELDS = ['pemberiNama', 'pemberiNipy', 'pemberiJabatan', 'pegawaiNama', 'pegawaiNipy', 'pegawaiJabatan', 'pegawaiUnit', 'kegiatan'] as const;
 export type LetterRowField = (typeof ROW_FIELDS)[number];
 
 /** Limits on a letter's structure and on the size of its pictures. */
@@ -62,12 +68,13 @@ const LEAF = new Set(['text', 'hardBreak', 'letterDate', 'signSpace', 'image', '
  * Everything the editor treats as a block. Where the editor allows any block (the page, the closing, table
  * cells), so does this check: a letter the editor can make must never be refused when it is saved.
  */
-const ALL_BLOCKS = ['paragraph', 'bulletList', 'orderedList', 'table', 'image', 'kop', 'labelRow', 'closing', 'signatureBlock', 'signSpace', 'taskAssigner', 'taskPeople'];
+const ALL_BLOCKS = ['paragraph', 'bulletList', 'orderedList', 'table', 'image', 'kop', 'labelRow', 'detailRow', 'closing', 'signatureBlock', 'signSpace', 'taskAssigner', 'taskPeople'];
 /** Which nodes may sit inside which; an unknown node makes the whole letter invalid rather than losing text. */
 const CHILDREN: Record<string, ReadonlySet<string>> = {
   doc: new Set(ALL_BLOCKS),
   paragraph: new Set(['text', 'hardBreak', 'letterDate']),
   labelRow: new Set(['rowLabel', 'rowSep', 'rowValue']),
+  detailRow: new Set(['rowLabel', 'rowSep', 'rowValue']),
   rowLabel: new Set(['text', 'hardBreak']),
   rowSep: new Set(['text', 'hardBreak']),
   rowValue: new Set(['text', 'hardBreak']),
@@ -125,6 +132,10 @@ function sanitizeAttrs(type: string, value: unknown): Record<string, unknown> | 
     case 'labelRow':
       if (typeof raw.field !== 'string' || !(ROW_FIELDS as readonly string[]).includes(raw.field)) return null;
       result.field = raw.field;
+      if (raw.align === 'center') result.align = 'center';
+      break;
+    case 'detailRow':
+      if (typeof raw.field === 'string' && (DETAIL_ROW_FIELDS as readonly string[]).includes(raw.field)) result.field = raw.field;
       break;
     case 'signatureBlock':
       if (typeof raw.place === 'string' && raw.place !== 'right' && (SIGNATURE_PLACES as readonly string[]).includes(raw.place)) result.place = raw.place;
@@ -249,7 +260,7 @@ export function sanitizeLetterDoc(value: unknown): LetterDoc | null {
     // Containers the editor cannot open when empty or when they start with the wrong thing.
     if (type === 'listItem' && result.content?.[0]?.type !== 'paragraph') return null;
     // A numbered row is always its label, its colon and its value, in that order.
-    if (type === 'labelRow' && result.content?.map((child) => child.type).join() !== 'rowLabel,rowSep,rowValue') return null;
+    if ((type === 'labelRow' || type === 'detailRow') && result.content?.map((child) => child.type).join() !== 'rowLabel,rowSep,rowValue') return null;
     if (['bulletList', 'orderedList', 'table', 'tableRow', 'kop', 'closing', 'signatureBlock'].includes(type) && !result.content?.length) return null;
     if ((type === 'tableCell' || type === 'tableHeader') && !result.content?.length) return null;
     return result;
@@ -287,12 +298,16 @@ function inlineText(node: LetterNode): string {
 export function extractLetterFields(doc: LetterDoc): LetterFields {
   const rows: Partial<Record<LetterRowField, string>> = {};
   const lines: Partial<Record<(typeof PARAGRAPH_FIELDS)[number], string[]>> = {};
+  const details: Partial<Record<(typeof DETAIL_ROW_FIELDS)[number], string[]>> = {};
   let tanggalSurat = '';
 
   const visit = (node: LetterNode) => {
     if (node.type === 'labelRow' && typeof node.attrs?.field === 'string' && !(node.attrs.field in rows)) {
       const value = node.content?.find((child) => child.type === 'rowValue');
       rows[node.attrs.field as LetterRowField] = value ? inlineText(value).trim() : '';
+    } else if (node.type === 'detailRow' && typeof node.attrs?.field === 'string') {
+      const value = node.content?.find((child) => child.type === 'rowValue');
+      (details[node.attrs.field as (typeof DETAIL_ROW_FIELDS)[number]] ||= []).push(value ? inlineText(value).trim() : '');
     } else if (node.type === 'paragraph' && typeof node.attrs?.field === 'string') {
       const field = node.attrs.field as (typeof PARAGRAPH_FIELDS)[number];
       (lines[field] ||= []).push(inlineText(node).trim());
@@ -304,12 +319,15 @@ export function extractLetterFields(doc: LetterDoc): LetterFields {
   doc.content.forEach(visit);
 
   const joined = (field: (typeof PARAGRAPH_FIELDS)[number]) => (lines[field] || []).filter(Boolean).join('\n');
+  // A Surat Tugas in rows has no Hal row or recipient lines: its subject is the event, its recipients the people assigned.
+  const perihal = 'perihal' in rows ? rows.perihal || '' : details.kegiatan ? details.kegiatan.find(Boolean) || 'Surat Tugas' : '';
+  const tujuanNama = lines.tujuanNama ? joined('tujuanNama') : (details.pegawaiNama || []).filter(Boolean).join('\n');
   return {
     nomorSurat: rows.nomorSurat || '',
     lampiranKeterangan: rows.lampiranKeterangan || '',
-    perihal: rows.perihal || '',
+    perihal,
     tanggalSurat,
-    tujuanNama: joined('tujuanNama'),
+    tujuanNama,
     tujuanAlamatKota: joined('tujuanAlamatKota'),
     penandatanganNama: joined('penandatanganNama'),
     // The title line ends with a comma on the paper, which is not part of the title.
@@ -322,6 +340,23 @@ export function formatAssignedPerson(person: AssignedPerson): string {
   return `${person.name}${person.role ? ` — ${person.role}` : ''}`;
 }
 
+/** A Loyalis NIPY as letters write it: "12010315295" becomes "12 010315 295". Any other form is kept as it is. */
+export function formatNipy(value: string): string {
+  const digits = value.replace(/\s+/g, '');
+  return /^\d{11}$/.test(digits) ? `${digits.slice(0, 2)} ${digits.slice(2, 8)} ${digits.slice(8)}` : value.trim();
+}
+
+/** Which picker-filled rows the letter has, so the composer offers only the pickers that have rows to fill. */
+export function detailRowFields(doc: LetterDoc | undefined): Set<string> {
+  const fields = new Set<string>();
+  const visit = (node: LetterNode) => {
+    if (node.type === 'detailRow' && typeof node.attrs?.field === 'string') fields.add(node.attrs.field);
+    node.content?.forEach(visit);
+  };
+  doc?.content.forEach(visit);
+  return fields;
+}
+
 /**
  * The words of the letter as plain text, for its summary and search. Skips the letterhead, the numbered rows,
  * the recipient and the signature, which the record already holds on their own.
@@ -329,13 +364,26 @@ export function formatAssignedPerson(person: AssignedPerson): string {
 export function letterDocText(doc: LetterDoc | undefined, people: AssignedPerson[] = []): string {
   if (!doc) return '';
   const lines: string[] = [];
+  // Rows that follow one another are one entry, a line each.
+  let afterRow = false;
   const block = (node: LetterNode, prefix = ''): void => {
+    const joinsRows = afterRow;
+    afterRow = node.type === 'detailRow';
     switch (node.type) {
       case 'paragraph': {
         // Paragraphs tagged as the recipient or signer belong to the record's own fields.
         if (typeof node.attrs?.field === 'string') return;
         const text = inlineText(node).trim();
         if (text) lines.push(prefix + text);
+        return;
+      }
+      case 'detailRow': {
+        const [label, , value] = node.content || [];
+        const text = value ? inlineText(value).trim() : '';
+        if (!text) return;
+        const row = `${label ? inlineText(label).trim() : ''} : ${text}`;
+        if (joinsRows && lines.length) lines[lines.length - 1] += `\n${row}`;
+        else lines.push(prefix + row);
         return;
       }
       case 'taskPeople':
@@ -365,4 +413,24 @@ export function letterDocText(doc: LetterDoc | undefined, people: AssignedPerson
   };
   doc.content.forEach((node) => block(node));
   return lines.join('\n\n');
+}
+
+/** The nodes that hold one run of text. */
+const TEXTBLOCKS = new Set(['paragraph', 'rowLabel', 'rowSep', 'rowValue']);
+
+/**
+ * The editor shows an empty paragraph as a blank line, and a line break at the end of a paragraph as one more
+ * (empty) line. Plain HTML shows neither, so this adds the line break that makes it do so. The preview and the
+ * printout then lay the letter out line for line as the editor does.
+ */
+export function withEditorLineEnds(doc: LetterDoc): LetterDoc {
+  const visit = (node: LetterNode): LetterNode => {
+    if (TEXTBLOCKS.has(node.type)) {
+      const last = node.content?.[node.content.length - 1];
+      const openLine = !last || last.type === 'hardBreak' || (last.type === 'text' && /\n$/.test(last.text ?? ''));
+      return openLine ? { ...node, content: [...(node.content ?? []), { type: 'hardBreak' }] } : node;
+    }
+    return node.content ? { ...node, content: node.content.map(visit) } : node;
+  };
+  return { ...doc, content: doc.content.map(visit) };
 }

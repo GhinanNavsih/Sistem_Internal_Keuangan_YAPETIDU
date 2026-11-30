@@ -124,8 +124,10 @@ test('applyTemplateDefaults populates appropriate text for each template type', 
   const base = getDefaultDraft('Fakultas Agama Islam', 'Dekan FAI', 'Dekan');
 
   const tugas = applyTemplateDefaults(base, 'tugas', 'Fakultas Agama Islam', 'Dekan FAI', 'Dekan');
-  assert.equal(tugas.perihal, 'Surat Tugas Pelaksanaan Kegiatan');
-  assert.match(tugas.isiParagraf1, /memberikan tugas kepada/);
+  assert.equal(tugas.perihal, 'Surat Tugas');
+  assert.equal(tugas.salamPembuka, '');
+  assert.equal(tugas.salamPenutup, '');
+  assert.match(tugas.isiParagraf1, /bertanda tangan di bawah ini/);
 
   const undangan = applyTemplateDefaults(base, 'undangan', 'Fakultas Agama Islam', 'Dekan FAI', 'Dekan');
   assert.equal(undangan.perihal, 'Undangan Rapat Koordinasi SatKer');
@@ -133,7 +135,7 @@ test('applyTemplateDefaults populates appropriate text for each template type', 
 
   const pengantar = applyTemplateDefaults(base, 'pengantar', 'Fakultas Agama Islam', 'Dekan FAI', 'Dekan');
   assert.equal(pengantar.perihal, 'Surat Pengantar Dokumen / Laporan');
-  assert.match(tugas.isiParagraf3, /dipergunakan sebagaimana mestinya/);
+  assert.match(tugas.isiParagraf3, /dilaksanakan sebagaimana mestinya/);
 });
 
 test('each outgoing letter category has a distinct template that survives draft validation', () => {
@@ -143,7 +145,9 @@ test('each outgoing letter category has a distinct template that survives draft 
   const openings = new Set<string>();
   for (const option of options) {
     const draft = applyTemplateDefaults(base, option.id, 'BAK', 'Kepala BAK', 'Kepala');
-    assert.ok(draft.salamPembuka && draft.isiParagraf1 && draft.isiParagraf2 && draft.isiParagraf3 && draft.salamPenutup, option.title);
+    // A Surat Tugas has no greetings.
+    assert.ok(draft.isiParagraf1 && draft.isiParagraf2 && draft.isiParagraf3, option.title);
+    assert.equal(Boolean(draft.salamPembuka && draft.salamPenutup), option.id !== 'tugas', option.title);
     assert.deepEqual(parseLetterDraft(draft), draft);
     assert.equal(draftFromSurat({ nomorSurat: draft.nomorSurat, tanggalSurat: draft.tanggalSurat, tujuan: draftRecipient(draft), perihal: draft.perihal, satkerName: 'BAK', penandatanganNama: draft.penandatanganNama, penandatanganJabatan: draft.penandatanganJabatan, letterDraft: draft } as SuratKeluar, 'BAK').templateType, option.id);
     openings.add(draft.isiParagraf1);

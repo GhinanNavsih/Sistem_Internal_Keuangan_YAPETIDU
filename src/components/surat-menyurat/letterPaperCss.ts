@@ -2,6 +2,9 @@
  * One stylesheet for the official letter. The on-screen preview and the print window both use it,
  * so a line, a page break or the signature lands in the same place in each.
  *
+ * The text settings the editor brings with it (kept spaces, no ligatures) are written here too, so the letter
+ * wraps at the same words outside the editor.
+ *
  * Every length is a multiple of `--u`, the body font size: `12pt` when printing, and a share of the
  * sheet width on screen. The sheet therefore scales as a whole and keeps the proportions of an A4 page.
  */
@@ -33,7 +36,7 @@ export const LETTER_SHEET_WIDTH_U = LETTER_PAGE_MM.width * U_PER_MM;
 
 export const LETTER_CSS = `
 ${S}{font-family:'Times New Roman',Times,serif;color:#111;font-size:var(--u);line-height:1.5;text-align:left;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-${D}{position:relative;isolation:isolate;font-size:${u(LETTER_BASE_PT / BODY_PT)};tab-size:${u(3)}}
+${D}{position:relative;isolation:isolate;font-size:${u(LETTER_BASE_PT / BODY_PT)};tab-size:${u(3)};white-space:pre-wrap;overflow-wrap:break-word;font-variant-ligatures:none;font-feature-settings:"liga" 0}
 
 ${D} p{margin:0 0 ${u(0.75)};text-indent:${u(1.75)};white-space:pre-wrap}
 ${D} p[data-first-line="false"]{text-indent:0}
@@ -67,9 +70,15 @@ ${D} .meta-label{flex:none;width:${u(4.0625)}}
 ${D} .meta-sep{flex:none;width:${u(0.75)}}
 ${D} .meta-value{min-width:0;flex:1;white-space:pre-wrap}
 ${D} .meta-row + :not(.meta-row){margin-top:${u(1)}}
+${D} .meta-row[data-align="center"]{justify-content:center}
+${D} .meta-row[data-align="center"] > :is(.meta-label,.meta-sep){width:auto}
+${D} .meta-row[data-align="center"] > .meta-sep{margin-right:0.25em}
+${D} .meta-row[data-align="center"] > .meta-value{flex:none}
+${D} .detail-row .meta-label{width:${u(12)}}
+${D} .detail-row + .detail-row[data-field="pegawaiNama"]{margin-top:${u(1)}}
 
 ${D} .task-giver{margin-bottom:${u(0.75)};white-space:pre-line}
-${D} .task-people{margin:0 0 ${u(0.75)};padding-left:${u(2.5)};list-style:decimal}
+${D} .task-people{margin:0 0 ${u(0.75)};padding-left:${u(2.5)};list-style:decimal;white-space:normal}
 
 ${D} table{width:100%;margin:0 0 ${u(0.75)};border-collapse:collapse;table-layout:fixed}
 ${D} td,${D} th{min-width:1em;padding:${u(0.25)} ${u(0.5)};border:1px solid #111;vertical-align:top}

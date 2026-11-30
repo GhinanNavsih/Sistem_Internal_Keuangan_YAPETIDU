@@ -4,7 +4,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, type Editor } from '@tiptap/react';
 import { generateHTML } from '@tiptap/html';
 import type { JSONContent } from '@tiptap/core';
-import type { LetterDoc } from '@/lib/surat-menyurat/letterDoc';
+import { withEditorLineEnds, type LetterDoc } from '@/lib/surat-menyurat/letterDoc';
 import type { LetterDraftPayload } from '@/lib/surat-menyurat/templates';
 import { buildLetterDoc, type LetterDocOptions } from '@/lib/surat-menyurat/letterDocBuild';
 import { letterDocExtensions, setPageBreakSpacer } from './letterDocExtensions';
@@ -27,14 +27,23 @@ interface Props extends LetterDocOptions {
   editor?: Editor | null;
 }
 
+/**
+ * The letter as plain HTML, laid out line for line as in the editor. The preview shows it and the printer prints
+ * it, so the two match. The editor's own page is not printed: it carries the editor's working parts (cursor
+ * helpers, controls), which only the editor's styles keep out of sight.
+ */
+export function letterHtml(doc: LetterDoc, draft: LetterDraftPayload): string {
+  return generateHTML(withEditorLineEnds(doc) as JSONContent, letterDocExtensions({
+    people: draft.assignedPeople ?? [],
+    signerName: draft.taskAssigner ? draft.penandatanganNama : '',
+    signerTitle: draft.penandatanganJabatan,
+  }));
+}
+
 /** The letter shown without the editor. */
 function LetterDocHtml({ doc, draft, spacer }: { doc: LetterDoc; draft: LetterDraftPayload; spacer: number }) {
   const html = useMemo(() => {
-    const out = generateHTML(doc as JSONContent, letterDocExtensions({
-      people: draft.assignedPeople ?? [],
-      signerName: draft.taskAssigner ? draft.penandatanganNama : '',
-      signerTitle: draft.penandatanganJabatan,
-    }));
+    const out = letterHtml(doc, draft);
     // Printing keeps the closing block whole; when it would be split, it starts the next page.
     return spacer > 0 ? out.replace('class="letter-closing"', `class="letter-closing" style="margin-top: calc(var(--u) * ${spacer + 1})"`) : out;
   }, [doc, draft, spacer]);

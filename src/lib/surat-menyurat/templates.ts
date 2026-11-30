@@ -1,7 +1,14 @@
 import type { SuratKeluar, TemplateType } from './types';
 import { sanitizeLetterDoc, type LetterDoc } from './letterDoc';
 
-export interface AssignedPerson { id: string; collection: 'Employees_Loyalis' | 'Employees_BlueCollar'; name: string; role: string }
+export interface AssignedPerson {
+  id: string;
+  collection: 'Employees_Loyalis' | 'Employees_BlueCollar';
+  name: string;
+  role: string;
+  /** From the employee list, to write into the letter; not kept with the letter's draft. */
+  nipy?: string;
+}
 export interface LetterDraftPayload {
   templateType: TemplateType;
   nomorSurat: string;
@@ -27,6 +34,30 @@ export interface LetterDraftPayload {
   assignedPeople?: AssignedPerson[];
   taskAssigner?: AssignedPerson;
 }
+
+/**
+ * The lines of a Surat Tugas body. Between them the letter lists the task giver, each assigned person and the
+ * event as "Label : value" rows (see `buildLetterDoc`).
+ */
+export const TUGAS_TEXT = {
+  pemberi: 'Yang bertanda tangan di bawah ini:',
+  penerima: 'dengan ini menugaskan kepada:',
+  kegiatan: 'Untuk menghadiri undangan kegiatan:',
+  penutup: 'Demikian surat tugas ini dibuat untuk dilaksanakan sebagaimana mestinya.',
+} as const;
+/**
+ * The fields of a new Surat Tugas. It has no greetings: the title and number lead straight into the rows. Its
+ * opening is how `buildLetterDoc` tells it from one written before the rows layout.
+ */
+const TUGAS_FIELDS = {
+  perihal: 'Surat Tugas',
+  lampiranKeterangan: '-',
+  salamPembuka: '',
+  salamPenutup: '',
+  isiParagraf1: TUGAS_TEXT.pemberi,
+  isiParagraf2: `${TUGAS_TEXT.penerima}\n${TUGAS_TEXT.kegiatan}`,
+  isiParagraf3: TUGAS_TEXT.penutup,
+};
 
 const templateTypes: TemplateType[] = ['tugas', 'keterangan', 'undangan', 'pengantar', 'permohonan', 'edaran', 'rekomendasi', 'balasan', 'custom'];
 /** The text fields a draft must carry as strings. Letters have no length limit. */
@@ -102,7 +133,7 @@ export function formatPenandatanganJabatan(jabatan?: string, satkerName?: string
 }
 
 /** Title with the SatKer name appended, for sentences in the letter body ("Yang bertanda tangan di bawah ini, ..."). */
-function jabatanWithSatker(jabatan?: string, satkerName?: string): string {
+export function jabatanWithSatker(jabatan?: string, satkerName?: string): string {
   const cleanSatker = (satkerName || '').trim();
   let title = (jabatan || 'Kepala').trim();
 
@@ -163,16 +194,10 @@ export function getDefaultDraft(
   return {
     templateType: 'tugas',
     nomorSurat: '',
-    lampiranKeterangan: '-',
-    perihal: 'Surat Tugas Pelaksanaan Kegiatan',
     tanggalSurat: today,
     tujuanNama: `Bapak / Ibu Dosen & Tenaga Kependidikan\n${satkerName || 'Universitas Pesantren Tinggi Darul \'Ulum'}`,
     tujuanAlamatKota: 'di Tempat',
-    salamPembuka: 'Assalamu\'alaikum Wr. Wb.',
-    isiParagraf1: 'Dengan ini memberikan tugas kepada:',
-    isiParagraf2: 'Untuk melaksanakan tugas:\nPada tanggal/tempat:',
-    isiParagraf3: 'Demikian surat tugas ini diterbitkan untuk dipergunakan sebagaimana mestinya dan setelah melaksanakan tugas segera menyampaikan laporan.',
-    salamPenutup: 'Wassalamu\'alaikum Wr. Wb.',
+    ...TUGAS_FIELDS,
     penandatanganNama: kepalaName || 'Kepala SatKer',
     penandatanganJabatan: resolvedJabatan,
     penandatanganNipy: '',
@@ -204,13 +229,7 @@ export function applyTemplateDefaults(
     case 'tugas':
       return {
         ...base,
-        perihal: 'Surat Tugas Pelaksanaan Kegiatan',
-        lampiranKeterangan: '-',
-        salamPembuka: 'Assalamu\'alaikum Wr. Wb.',
-        isiParagraf1: 'Dengan ini memberikan tugas kepada:',
-        isiParagraf2: 'Untuk melaksanakan tugas:\nPada tanggal/tempat:',
-        isiParagraf3: 'Demikian surat tugas ini diterbitkan untuk dipergunakan sebagaimana mestinya dan setelah melaksanakan tugas segera menyampaikan laporan.',
-        salamPenutup: 'Wassalamu\'alaikum Wr. Wb.',
+        ...TUGAS_FIELDS,
       };
 
     case 'keterangan':
