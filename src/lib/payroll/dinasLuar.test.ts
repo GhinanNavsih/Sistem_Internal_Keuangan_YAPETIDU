@@ -7,6 +7,7 @@ import {
   isFullDayRequestType,
   isImageProofUrl,
   isPresenceCorrectionType,
+  proofUrlMetadata,
   type PresenceCorrectionRequest,
 } from './presenceCorrections';
 import { assertValidProofFile } from '../server/storageUpload';
@@ -104,12 +105,31 @@ test('DINAS LUAR daily logs count toward summary on working days and payable att
   );
 });
 
-test('isImageProofUrl distinguishes renderable images from other proof attachments', () => {
+test('isImageProofUrl and proofUrlMetadata classify images, PDFs, text, and other proof attachments', () => {
   assert.equal(isImageProofUrl('https://firebasestorage.googleapis.com/v0/b/app/o/presence_corrections%2Fe1%2F1_surat.png?alt=media&token=abc'), true);
   assert.equal(isImageProofUrl('https://firebasestorage.googleapis.com/v0/b/app/o/presence_corrections%2Fe1%2F1_surat.WEBP?alt=media&token=abc'), true);
   assert.equal(isImageProofUrl('https://firebasestorage.googleapis.com/v0/b/app/o/presence_corrections%2Fe1%2F1_surat.pdf?alt=media&token=abc'), false);
   assert.equal(isImageProofUrl('https://firebasestorage.googleapis.com/v0/b/app/o/presence_corrections%2Fe1%2F1_surat.docx?alt=media&token=abc'), false);
   assert.equal(isImageProofUrl('https://firebasestorage.googleapis.com/v0/b/app/o/presence_corrections%2Fe1%2F1_laporan.xlsx?alt=media&token=abc'), false);
+
+  assert.deepEqual(
+    proofUrlMetadata(
+      'https://firebasestorage.googleapis.com/v0/b/app/o/presence_corrections%2Fe1%2F1796196000000_Surat_Tugas_Bandung.pdf?alt=media&token=abc',
+    ),
+    { kind: 'pdf', fileName: 'Surat_Tugas_Bandung.pdf', extension: 'pdf' },
+  );
+  assert.deepEqual(
+    proofUrlMetadata(
+      'https://firebasestorage.googleapis.com/v0/b/app/o/presence_corrections%2Fe1%2F1796196000000_Surat_Tugas.docx?alt=media&token=abc',
+    ),
+    { kind: 'other', fileName: 'Surat_Tugas.docx', extension: 'docx' },
+  );
+  assert.deepEqual(
+    proofUrlMetadata(
+      'https://firebasestorage.googleapis.com/v0/b/app/o/presence_corrections%2Fe1%2F1796196000000_catatan.txt?alt=media&token=abc',
+    ),
+    { kind: 'text', fileName: 'catatan.txt', extension: 'txt' },
+  );
 });
 
 test('assertValidProofFile allows all file types when allowAnyFile is enabled while keeping defaults strict', () => {

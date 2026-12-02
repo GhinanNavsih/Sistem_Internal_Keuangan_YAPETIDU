@@ -244,14 +244,84 @@ export function correctionTimeLabel(request: PresenceCorrectionRequest): string 
   return `${request.checkInTime || '--:--'} — ${request.checkOutTime || '--:--'}`;
 }
 
+export type ProofPreviewKind = 'image' | 'pdf' | 'text' | 'other';
+
+export interface ProofUrlMetadata {
+  kind: ProofPreviewKind;
+  fileName: string;
+  extension: string;
+}
+
+const IMAGE_PROOF_EXTENSIONS = new Set([
+  'jpg',
+  'jpeg',
+  'jpe',
+  'jfif',
+  'png',
+  'gif',
+  'webp',
+  'bmp',
+  'avif',
+  'svg',
+]);
+const TEXT_PROOF_EXTENSIONS = new Set(['txt', 'csv', 'log', 'md']);
+
+/**
+ * Classifies a proof URL (including encoded Firebase Storage paths) into an
+ * inline-preview category along with a readable filename and extension.
+ */
+export function proofUrlMetadata(value: string): ProofUrlMetadata {
+  const trimmed = value.trim();
+  const normalized = trimmed.toLowerCase();
+
+  let decodedPath = normalized;
+  let originalDecodedPath = trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    decodedPath = decodeURIComponent(parsed.pathname).toLowerCase();
+    originalDecodedPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    const pathOnly = trimmed.split(/[?#]/)[0];
+    try {
+      decodedPath = decodeURIComponent(pathOnly).toLowerCase();
+      originalDecodedPath = decodeURIComponent(pathOnly);
+    } catch {
+      decodedPath = pathOnly.toLowerCase();
+      originalDecodedPath = pathOnly;
+    }
+  }
+
+  const rawSegment = (originalDecodedPath.split('/').filter(Boolean).pop() || '').trim();
+  const fileName = rawSegment.replace(/^\d{10,15}_/, '') || rawSegment;
+  const dotIndex = fileName.lastIndexOf('.');
+  const extension = dotIndex > 0 ? fileName.slice(dotIndex + 1).toLowerCase() : '';
+
+  if (
+    IMAGE_PROOF_EXTENSIONS.has(extension) ||
+    normalized.startsWith('data:image/') ||
+    normalized.includes('image%2f') ||
+    normalized.includes('image/')
+  ) {
+    return { kind: 'image', fileName, extension };
+  }
+  if (
+    extension === 'pdf' ||
+    normalized.startsWith('data:application/pdf') ||
+    decodedPath.endsWith('.pdf') ||
+    normalized.includes('application%2fpdf') ||
+    normalized.includes('application/pdf')
+  ) {
+    return { kind: 'pdf', fileName, extension: extension || 'pdf' };
+  }
+  if (TEXT_PROOF_EXTENSIONS.has(extension)) {
+    return { kind: 'text', fileName, extension };
+  }
+  return { kind: 'other', fileName, extension };
+}
+
 /**
  * Returns whether a proof URL appears to reference a browser-renderable image.
  */
 export function isImageProofUrl(value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  return (
-    /\.(?:jpe?g|png|gif|webp|bmp|avif|svg)(?:[?#]|$)/.test(normalized) ||
-    normalized.includes('image%2f') ||
-    normalized.includes('image/')
-  );
+  return proofUrlMetadata(value).kind === 'image';
 }
