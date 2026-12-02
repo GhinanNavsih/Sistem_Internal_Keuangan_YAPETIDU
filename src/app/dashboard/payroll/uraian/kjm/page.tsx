@@ -16,6 +16,7 @@ interface Draft extends ImportSummary { period: string; revision: number; course
 interface Master { employees: KjmEmployee[]; rates: KjmRate[]; version: string }
 type DraftResponse = Master & { draft: Draft };
 type AutosaveState = 'idle' | 'scheduled' | 'saving' | 'saved' | 'error';
+type BusyAction = '' | 'upload' | 'load' | 'save' | 'approve' | 'revoke' | 'delete';
 type KjmSection = 'classification' | 'lecturers' | 'calculation';
 const KJM_SECTION_OPTIONS: Array<{ key: KjmSection; label: string }> = [
   { key: 'classification', label: '1. Bedakan Mata Kuliah' },
@@ -350,6 +351,38 @@ function KjmPageSkeleton() {
   );
 }
 
+function KjmDraftSkeleton() {
+  return (
+    <div role="status" aria-live="polite" className="space-y-6 motion-safe:animate-pulse">
+      <span className="sr-only">Memuat rincian draft KJM…</span>
+      <div aria-hidden="true" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-100 bg-white p-2 shadow-sm">
+        <div className="flex flex-wrap gap-2">
+          <div className="h-9 w-44 rounded-sm bg-indigo-100" />
+          <div className="h-9 w-48 rounded-sm bg-slate-100" />
+          <div className="h-9 w-52 rounded-sm bg-slate-100" />
+        </div>
+        <div className="h-9 w-28 rounded-sm bg-slate-200" />
+      </div>
+      <div aria-hidden="true" className="space-y-4 rounded-md border bg-white p-5">
+        <div className="h-6 w-52 max-w-full rounded bg-slate-200" />
+        <div className="h-4 w-full max-w-2xl rounded bg-slate-100" />
+        <div className="overflow-hidden rounded-sm border border-slate-100">
+          <div className="h-10 bg-indigo-50/70" />
+          {Array.from({ length: 5 }).map((_, idx) => (
+            <div key={idx} className="flex items-center gap-4 border-t border-slate-100 px-3 py-3">
+              <div className="h-4 w-28 rounded bg-slate-100" />
+              <div className="h-4 w-20 rounded bg-slate-100" />
+              <div className="h-4 flex-1 rounded bg-slate-100" />
+              <div className="h-4 w-16 rounded bg-slate-100" />
+              <div className="h-4 w-12 rounded bg-slate-100" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function KjmContent() {
   const { profile } = useAuth();
   const params = useSearchParams();
@@ -362,7 +395,8 @@ function KjmContent() {
   const [semester, setSemester] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [loadedPeriod, setLoadedPeriod] = useState<string | null>(null);
-  const [busy, setBusy] = useState('');
+  const [busy, setBusy] = useState<BusyAction>('');
+  const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
@@ -513,12 +547,12 @@ function KjmContent() {
     }
   }, [busy, scheduleAutosave]);
   useEffect(() => clearAutosaveTimer, [clearAutosaveTimer]);
-  const run = async (label: string, action: () => Promise<void>) => {
+  const run = async (actionType: BusyAction, action: () => Promise<void>, itemId: string | null = null) => {
     if (busy || autosaveInFlightRef.current) return;
     clearAutosaveTimer();
-    setBusy(label); setError(''); setMessage('');
+    setBusy(actionType); setBusyItemId(itemId); setError(''); setMessage('');
     try { await action(); } catch (e) { setError((e as Error).message); }
-    finally { setBusy(''); }
+    finally { setBusy(''); setBusyItemId(null); }
   };
   const visibleCourses = useMemo(() => filterKjmCourses(draft?.courses || []), [draft]);
   const excludedCourseCount = (draft?.courses.length || 0) - visibleCourses.length;
@@ -644,12 +678,12 @@ function KjmContent() {
     const selected = draft?.id === item.id;
     if (!window.confirm(`Hapus impor "${item.fileName}"? Data mentah hasil ekstraksi, koreksi, dan perhitungan draft akan dihapus. Tindakan ini tidak dapat dibatalkan.`)) return;
     clearAutosaveTimer();
-    await run('Menghapus data impor KJM…', async () => {
+    await run('delete', async () => {
       await authenticatedJson('/api/payroll/kjm', { method: 'POST', body: JSON.stringify({ action: 'delete', id: item.id, revision: selected && draft ? draft.revision : item.revision }) });
       if (selected) { draftRef.current = null; editsRef.current = emptyKjmEdits(); setDraft(null); setEdits(emptyKjmEdits()); setAutosaveState('idle'); }
       await refresh();
       setMessage('Data impor KJM berhasil dihapus. Riwayat audit tetap disimpan.');
-    });
+    }, item.id);
   };
   if (!profile) return <KjmPageSkeleton />;
   if (!canVerifyPayroll(profile.role)) return <p className="p-6">Halaman KJM tersedia untuk Badan Keuangan dan Super Admin.</p>;
@@ -679,9 +713,9 @@ function KjmContent() {
         <Button
           className="rounded-sm h-10 px-5 font-semibold"
           disabled={!!busy || closed || autosaveState === 'saving' || !file || !/^(20\d{2}\/[12]|20\d{2}[12])$/.test(semester)}
-          onClick={() => void run('Mengunggah dan menghitung draft…', upload)}
+          onClick={() => void run('upload', upload)}
         >
-          Upload & buat draft
+          {busy === 'upload' ? 'Mengunggah…' : 'Upload & buat draft'}
         </Button>
       </div>
       {closed && <p className="text-amber-700">Periode sudah ditutup. Data hanya dapat dilihat.</p>}
@@ -692,17 +726,17 @@ function KjmContent() {
     <section className="rounded-md border bg-white p-5 space-y-3">
       <h2 className="font-bold">Impor pada payroll {period}</h2>
       {!imports.length && <p className="text-sm text-slate-500">Belum ada impor.</p>}
-      {imports.map(item => <div key={item.id} className={`w-full flex flex-wrap items-center gap-3 border rounded-md p-3 ${draft?.id === item.id ? 'border-indigo-400 bg-indigo-50' : ''}`}>
+      {imports.map(item => <div key={item.id} className={`w-full flex flex-wrap items-center gap-3 border rounded-md p-3 ${draft?.id === item.id || busyItemId === item.id ? 'border-indigo-400 bg-indigo-50' : ''} ${busy === 'delete' && busyItemId === item.id ? 'opacity-60' : ''}`}>
         <button type="button" disabled={!!busy || autosaveState === 'saving'} onClick={() => {
           if (dirty && !window.confirm('Ada koreksi yang belum disimpan. Buka impor lain dan abaikan koreksi?')) return;
-          void run('Memuat impor…', () => openDraft(item.id));
+          void run('load', () => openDraft(item.id), item.id);
         }} className="flex min-w-0 flex-1 flex-wrap justify-between gap-2 text-left">
           <span className="truncate">{item.fileName} · Semester {item.semester}</span><span className="whitespace-nowrap">{item.status === 'approved' ? 'Disetujui' : 'Draft belum dibayar'} · {rupiah(item.total)}</span>
         </button>
-        {item.status === 'draft' ? <button type="button" aria-label={`Hapus impor ${item.fileName}`} disabled={!!busy || closed || autosaveState === 'saving'} onClick={() => void deleteImport(item)} className="shrink-0 rounded-sm px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">Hapus</button> : <span className="shrink-0 text-xs text-slate-500">Batalkan persetujuan dulu</span>}
+        {item.status === 'draft' ? <button type="button" aria-label={`Hapus impor ${item.fileName}`} disabled={!!busy || closed || autosaveState === 'saving'} onClick={() => void deleteImport(item)} className="shrink-0 rounded-sm px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">{busy === 'delete' && busyItemId === item.id ? 'Menghapus…' : 'Hapus'}</button> : <span className="shrink-0 text-xs text-slate-500">Batalkan persetujuan dulu</span>}
       </div>)}
     </section>
-    {draft && review && <>
+    {(busy === 'load' || busy === 'upload') ? <KjmDraftSkeleton /> : draft && review && <>
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-100 bg-white p-2 shadow-sm">
         <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tahapan KJM">
           {KJM_SECTION_OPTIONS.map(section => <button key={section.key} id={`kjm-tab-${section.key}`} type="button" role="tab" aria-selected={activeKjmSection === section.key} aria-controls={`kjm-panel-${section.key}`} onClick={() => setActiveKjmSection(section.key)} className={`flex items-center gap-2 rounded-sm px-3 py-2 text-sm font-semibold transition-colors ${activeKjmSection === section.key ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-700'}`}>
@@ -810,7 +844,7 @@ function KjmContent() {
         </div>
         <div className="flex flex-wrap items-center justify-between gap-4"><p className="font-bold text-lg">Total {rupiah(review.total)} <span className="text-sm font-normal">· {review.results.length} pegawai {review.issues.length ? '(belum lengkap)' : ''}</span></p>
           <div className="flex flex-wrap gap-3">{draft.status === 'draft' ? <>
-            <Button className="rounded-sm" variant="outline" disabled={!editable || autosaveState === 'saving'} onClick={() => void run('Menyimpan koreksi dan menghitung ulang…', () => command('save'))}>Simpan draft & hitung ulang</Button>
+            <Button className="rounded-sm" variant="outline" disabled={!editable || autosaveState === 'saving'} onClick={() => void run('save', () => command('save'))}>{busy === 'save' ? 'Menyimpan…' : 'Simpan draft & hitung ulang'}</Button>
             <Button className="rounded-sm" disabled={!editable || dirty || review.issues.length > 0} onClick={() => setConfirm('approve')}>Setujui ke payroll {draft.period}</Button>
           </> : <Button className="rounded-sm" variant="outline" disabled={!!busy || closed} onClick={() => setConfirm('revoke')}>Batalkan persetujuan</Button>}</div>
         </div>
@@ -820,12 +854,11 @@ function KjmContent() {
     {confirm && draft && review && <div role="dialog" aria-modal="true" aria-label="Konfirmasi KJM" className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-5"><div className="bg-white rounded-md p-6 max-w-lg space-y-4">
       <h3 className="font-bold text-lg">{confirm === 'approve' ? 'Setujui KJM ke payroll?' : 'Batalkan persetujuan KJM?'}</h3>
       <p>{confirm === 'approve' ? `Saya telah memeriksa perhitungan ${review.results.length} pegawai, total ${rupiah(review.total)}, untuk payroll ${draft.period} dan semester ${draft.semester}.` : 'Penghasilan dari impor ini akan dikeluarkan dari payroll. Slip yang dikunci/dibayar tidak dapat diubah.'}</p>
-      <div className="flex justify-end gap-3"><Button className="rounded-sm" variant="outline" disabled={!!busy || autosaveState === 'saving'} onClick={() => setConfirm(null)}>Kembali</Button><Button className="rounded-sm" disabled={!!busy || autosaveState === 'saving'} onClick={() => void run('Memproses persetujuan dan sinkronisasi payroll…', () => command(confirm))}>Konfirmasi</Button></div>
+      <div className="flex justify-end gap-3"><Button className="rounded-sm" variant="outline" disabled={!!busy || autosaveState === 'saving'} onClick={() => setConfirm(null)}>Kembali</Button><Button className="rounded-sm" disabled={!!busy || autosaveState === 'saving'} onClick={() => void run(confirm, () => command(confirm))}>{busy === 'approve' || busy === 'revoke' ? 'Memproses…' : 'Konfirmasi'}</Button></div>
     </div></div>}
     {autosaveState !== 'idle' && <div role="status" aria-live="polite" className={`pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-md border px-4 py-3 text-sm shadow-lg ${autosaveState === 'error' ? 'border-red-200 bg-red-50 text-red-800' : autosaveState === 'saved' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-indigo-200 bg-indigo-50 text-indigo-800'}`}>
       {autosaveState === 'scheduled' ? 'Perubahan dijadwalkan untuk disimpan…' : autosaveState === 'saving' ? 'Menyimpan draft di latar belakang…' : autosaveState === 'saved' ? 'Draft berhasil disimpan.' : 'Draft belum tersimpan. Ubah data untuk mencoba lagi.'}
     </div>}
-    {busy && <div role="status" aria-live="polite" className="fixed inset-0 z-[60] bg-white/75 backdrop-blur-sm flex items-center justify-center"><p className="rounded-md border bg-white p-6 shadow-lg">{busy}</p></div>}
   </div>;
 }
 export default function KjmPage() { return <Suspense fallback={<KjmPageSkeleton />}><KjmContent /></Suspense>; }
