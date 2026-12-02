@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import { calculateKjm, emptyKjmEdits, filterKjmCourses, groupKjmCourses, reviewKjm, type KjmCourse, type KjmEdits, type KjmEmployee } from './kjm';
+import { buildKjmWorkbook, KJM_EXPORT_SHEET_NAMES } from './kjmExport';
 import { parseKjmWorkbook } from './kjmWorkbook';
 import { isPayableVakasiTambahan, vakasiApprovedEarningsForEmployee } from './vakasiTambahan';
 
@@ -181,4 +182,108 @@ test('KJM projection is payable only after approval and creates an itemized earn
   const event = { sourceKind: 'kjm_import', status: 'approved', eventName: 'Kelebihan Jam Mengajar 20251', eventWorkers: { Loyalis_1: { payGiven: 560000 } } };
   assert.equal(isPayableVakasiTambahan(event), true);
   assert.deepEqual(vakasiApprovedEarningsForEmployee([event], 'Loyalis_1'), [{ label: event.eventName, amount: 560000 }]);
+});
+
+test('buildKjmWorkbook generates 3 sheets matching the 3 KJM sections', () => {
+  const mkCourse = (id: string, overrides: Partial<KjmCourse> = {}): KjmCourse => ({
+    ...course,
+    id,
+    ...overrides,
+  });
+  const courses: KjmCourse[] = [
+    mkCourse('tetap_6', { code: 'MK1', name: 'Matematika', kelas: 'A', sks: 3, attendance: 16 }),
+    mkCourse('tetap_7', { row: 7, code: 'MK1', name: 'Matematika', kelas: 'B', sks: 3, attendance: 12 }),
+    mkCourse('tetap_8', { row: 8, code: 'MK2', name: 'Konsorsium Etika', kelas: 'A', sks: 2, attendance: 10 }),
+    mkCourse('tetap_9', { row: 9, program: 'NERS', code: 'MK3', name: 'Keperawatan', kelas: 'A', sks: 2, attendance: 14 }),
+    mkCourse('tetap_10', {
+      row: 10,
+      lecturer: '99999-NonAktif',
+      nipy: '99999',
+      code: 'MK4',
+      name: 'Arsip',
+      kelas: 'A',
+      sks: 2,
+      attendance: 10,
+    }),
+  ];
+  const inactiveEmployee: KjmEmployee = {
+    ...employee,
+    id: 'Loyalis_Inactive',
+    name: 'NonAktif',
+    nipy: '99999',
+    active: false,
+  };
+  const edits: KjmEdits = {
+    consortiumReviewed: true,
+    lecturers: {
+      [course.lecturer]: { reason: 'Sesuai SK' },
+    },
+    courses: {
+      tetap_6: { consortium: false, attendance: 15 },
+      tetap_7: { consortium: false, exclude: true },
+      tetap_8: { consortium: true },
+    },
+  };
+  const employees = [employee, inactiveEmployee];
+  const rev = reviewKjm(courses, edits, employees, [rate], '2026-09');
+  const { workbook, filename } = buildKjmWorkbook({
+    draft: {
+      fileName: 'KJM 20252 REVISI JANUARI (1).xlsx',
+      period: '2026-09',
+      semester: '2025/2',
+      status: 'draft',
+      courses,
+      rateVersion: 'v1',
+    },
+    edits,
+    review: rev,
+    employees,
+    rateVersion: 'v2',
+  });
+
+  assert.equal(filename, 'KJM_2026-09_Sem_2025-2_KJM_20252_REVISI_JANUARI_1.xlsx');
+  assert.deepEqual(workbook.SheetNames, [...KJM_EXPORT_SHEET_NAMES]);
+  assert.ok(workbook.SheetNames.every(name => name.length <= 31));
+
+  // Verify round-trip XLSX write/read
+  const parsed = XLSX.read(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer' });
+  assert.deepEqual(parsed.SheetNames, [...KJM_EXPORT_SHEET_NAMES]);
+
+  const sheet1 = XLSX.utils.sheet_to_json<unknown[]>(parsed.Sheets[KJM_EXPORT_SHEET_NAMES[0]], { header: 1, defval: '' });
+  assert.equal(sheet1[2][0], 'Konfirmasi pemeriksaan Reguler/Konsorsium: Sudah dikonfirmasi');
+  // 3 visible groups: MK1 (tetap_6+tetap_7), MK2 (tetap_8), MK4 (tetap_10); NERS (tetap_9) is filtered out
+  assert.equal(sheet1[4][1], 'Program Studi');
+  assert.equal(sheet1[5][2], 'MK1');
+  assert.equal(sheet1[5][4], 'A, B');
+  assert.equal(sheet1[5][6], 2);
+  assert.equal(sheet1[5][8], 'Tidak');
+  assert.equal(sheet1[5][9], 'Sebagian');
+  assert.equal(sheet1[6][2], 'MK2');
+  assert.equal(sheet1[6][7], 'Konsorsium');
+  assert.equal(sheet1[6][8], 'Ya');
+
+  const sheet2 = XLSX.utils.sheet_to_json<unknown[]>(parsed.Sheets[KJM_EXPORT_SHEET_NAMES[1]], { header: 1, defval: '' });
+  assert.match(String(sheet2[2][0]), /4 baris · 2 identitas sumber · 1 baris dikecualikan otomatis dari Tetap Asli/);
+  assert.equal(sheet2[5][2], '01123');
+  assert.equal(sheet2[5][19], 16); // Hadir Asli
+  assert.equal(sheet2[5][20], 15); // Hadir Dikoreksi
+  assert.equal(sheet2[5][21], 42); // SKS * min(15, 14)
+  assert.equal(sheet2[6][21], 0);  // Excluded course -> 0
+  assert.equal(sheet2[6][23], 'Ya');
+  assert.equal(sheet2[7][22], 'Konsorsium');
+  assert.equal(sheet2[8][3], 'Diabaikan: Non-Aktif');
+  assert.equal(sheet2[9][1], 'TOTAL SKS × DIAKUI');
+  assert.equal(sheet2[9][21], 62); // 42 + 0 + 20 + 0
+
+  const sheet3 = XLSX.utils.sheet_to_json<unknown[]>(parsed.Sheets[KJM_EXPORT_SHEET_NAMES[2]], { header: 1, defval: '' });
+  assert.match(String(sheet3[2][0]), /Matrix: v2/);
+  assert.equal(sheet3[5][1], '01123');
+  assert.equal(sheet3[5][6], 42); // Jam Reguler
+  assert.equal(sheet3[5][7], 20); // Jam Konsorsium
+  assert.equal(sheet3[5][8], 62); // Total Jam Dihitung
+  assert.equal(sheet3[5][20], rev.total);
+  assert.equal(sheet3[6][2], 'TOTAL');
+  assert.equal(sheet3[6][20], rev.total);
+  assert.equal(sheet3[8][0], 'IDENTITAS DIABAIKAN (1)');
+  assert.equal(sheet3[9][1], '99999-NonAktif: Non-Aktif');
 });

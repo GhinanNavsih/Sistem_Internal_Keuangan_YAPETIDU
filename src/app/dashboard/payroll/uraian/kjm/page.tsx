@@ -7,6 +7,7 @@ import { canVerifyPayroll } from '@/lib/payroll/roles';
 import { auth } from '@/lib/firebase';
 import { authenticatedJson } from '@/lib/payroll/client';
 import { emptyKjmEdits, filterKjmCourses, groupKjmCourses, reviewKjm, type KjmCourse, type KjmEdits, type KjmEmployee, type KjmRate, type KjmReview } from '@/lib/payroll/kjm';
+import { exportKjmDraftXlsx } from '@/lib/payroll/kjmExport';
 import { Button } from '@/components/ui/button';
 import { ChevronDown, FileSpreadsheet, Upload, X } from 'lucide-react';
 
@@ -580,6 +581,22 @@ function KjmContent() {
     setConfirm(null); await refresh(); await openDraft(draft.id);
     setMessage(result.warning || (action === 'approve' ? `KJM disetujui dan ditambahkan ke payroll ${draft.period}.` : action === 'revoke' ? 'Persetujuan dibatalkan. KJM ini tidak lagi menjadi penghasilan payroll.' : 'Draft dan perhitungan tersimpan. Periksa hasil sebelum menyetujui.'));
   };
+  const exportXlsx = () => {
+    if (!draft || !review) return;
+    setError('');
+    try {
+      const filename = exportKjmDraftXlsx({
+        draft,
+        edits,
+        review,
+        employees: master.employees,
+        rateVersion: draft.status === 'approved' ? draft.rateVersion : master.version,
+      });
+      setMessage(`Berhasil mengunduh ${filename}`);
+    } catch (e) {
+      setError((e as Error).message || 'Gagal mengekspor XLSX.');
+    }
+  };
   const flashElement = (id: string) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -686,14 +703,23 @@ function KjmContent() {
       </div>)}
     </section>
     {draft && review && <>
-      <div className="rounded-md border border-indigo-100 bg-white p-2 shadow-sm" role="tablist" aria-label="Tahapan KJM">
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-100 bg-white p-2 shadow-sm">
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tahapan KJM">
           {KJM_SECTION_OPTIONS.map(section => <button key={section.key} id={`kjm-tab-${section.key}`} type="button" role="tab" aria-selected={activeKjmSection === section.key} aria-controls={`kjm-panel-${section.key}`} onClick={() => setActiveKjmSection(section.key)} className={`flex items-center gap-2 rounded-sm px-3 py-2 text-sm font-semibold transition-colors ${activeKjmSection === section.key ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-700'}`}>
             <span className={`flex h-6 w-6 items-center justify-center rounded-sm text-xs ${activeKjmSection === section.key ? 'bg-white/20' : 'bg-slate-100 text-slate-500'}`}>{section.label.slice(0, 1)}</span>
             {section.label}
             {section.key === 'lecturers' && review.issues.length > 0 && <span className={`rounded-sm px-1.5 py-0.5 text-xs ${activeKjmSection === section.key ? 'bg-white/20' : 'bg-amber-100 text-amber-700'}`}>{review.issues.length}</span>}
           </button>)}
         </div>
+        <Button
+          type="button"
+          disabled={!!busy}
+          onClick={exportXlsx}
+          className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-sm text-xs h-9 px-3.5 flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer shrink-0"
+        >
+          <FileSpreadsheet className="w-4 h-4" />
+          <span>Export XLSX</span>
+        </Button>
       </div>
       {activeKjmSection === 'classification' && <section id="kjm-panel-classification" role="tabpanel" aria-labelledby="kjm-tab-classification" className="rounded-md border bg-white p-5 space-y-4">
         <h2 className="font-bold text-lg">1. Bedakan Mata Kuliah</h2>
