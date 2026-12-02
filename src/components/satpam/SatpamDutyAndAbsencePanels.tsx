@@ -47,6 +47,7 @@ import {
   leaveRangeErrorMessage,
   submitLeaveRange,
 } from '@/lib/leaveDateRange';
+import { filterOpenPeriodsFromPrevious } from '@/lib/payroll/leavePeriodWindow';
 import {
   SwapLiburConfirmModal,
   type SwapLiburPrompt,
@@ -1355,17 +1356,23 @@ export function SatpamAbsencePanel(props: {
     autoSaveDraft && employeeId ? readSatpamLeaveDraft(employeeId) : null,
   );
   const [selectedPeriod, setPeriod] = useState(initialDraft?.period || '');
+  const availablePeriods = useMemo(() => {
+    const today = jakartaToday();
+    return filterOpenPeriodsFromPrevious(openPeriods, pekaryaPayrollPeriodForDate(today));
+  }, [openPeriods]);
   const defaultPeriod = useMemo(() => {
     const today = jakartaToday();
     const currentPeriod = pekaryaPayrollPeriodForDate(today);
     return (
-      openPeriods.find((item) => item.period === currentPeriod)?.period ||
-      openPeriods.filter((item) => item.startDate <= today).at(-1)?.period ||
-      openPeriods[0]?.period ||
+      availablePeriods.find((item) => item.period === currentPeriod)?.period ||
+      availablePeriods.filter((item) => item.startDate <= today).at(-1)?.period ||
+      availablePeriods[0]?.period ||
       ''
     );
-  }, [openPeriods]);
-  const period = selectedPeriod || defaultPeriod;
+  }, [availablePeriods]);
+  const period = (
+    availablePeriods.some((item) => item.period === selectedPeriod) ? selectedPeriod : ''
+  ) || defaultPeriod;
   const [requests, setRequests] = useState<AbsenceRequest[]>([]);
   const [scheduledDuties, setScheduledDuties] = useState<ScheduledDuty[]>([]);
   const [teamAssigned, setTeamAssigned] = useState<boolean | null>(null);
@@ -1445,8 +1452,8 @@ export function SatpamAbsencePanel(props: {
 
   const isUnassignedSatpam = teamAssigned === false;
   const selectedPeriodWindow = useMemo(
-    () => openPeriods.find((item) => item.period === period) || null,
-    [openPeriods, period],
+    () => availablePeriods.find((item) => item.period === period) || null,
+    [availablePeriods, period],
   );
   const selectedDuty = useMemo(
     () => scheduledDuties.find((duty) => duty.dutyDate === dutyDate) || null,
@@ -1810,7 +1817,7 @@ export function SatpamAbsencePanel(props: {
               setPeriod(value);
               setEndDate('');
             }}
-            options={openPeriods.map((item) => ({
+            options={availablePeriods.map((item) => ({
               value: item.period,
               label: payrollPeriodLabel(item.period),
             }))}

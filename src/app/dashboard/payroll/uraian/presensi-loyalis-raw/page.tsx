@@ -57,7 +57,12 @@ import {
   loyalisCorrectionOverlayApplies,
   type ApprovedLoyalisCorrection,
 } from '@/lib/payroll/loyalisCorrectionOverlay';
-import { timestampToMillis } from '@/lib/payroll/presenceCorrections';
+import {
+  correctionTimeLabel,
+  correctionTypeLabel,
+  isFullDayCorrectionType,
+  timestampToMillis,
+} from '@/lib/payroll/presenceCorrections';
 import {
   AUTO_ABSENCE_LEAVE_SOURCE,
   describeAutoLeaveSummary,
@@ -93,6 +98,7 @@ interface LoyalisDailyLogRow {
   'Scan pulang': string;
   scanMasukAuto?: boolean;
   scanPulangAuto?: boolean;
+  appliedCorrectionId?: string;
   duration?: number;
 }
 
@@ -1342,47 +1348,37 @@ export default function PresensiLoyalisRawPage() {
   }, [loyalisEmployees]);
 
   const handleAcceptCorrection = useCallback((employeeId: string, req: any) => {
+    if (req.type === 'cuti_tahunan' || req.type === 'ganti_libur') {
+      setMessage({
+        type: 'error',
+        text: 'Gunakan Ubah Jenis Pengajuan pada kartu review di atas untuk memproses Cuti Tahunan atau Ganti Libur.',
+      });
+      return;
+    }
+
     setUploadedData(prev => {
       if (!prev) return null;
       return prev.map(emp => {
         if (emp.employeeId !== employeeId) return emp;
 
-        const dateKey = parseDateToDDMMYYYY(req.date);
-        const dailyLogs = [...(emp.dailyLogs || [])];
-        const dayIdx = dailyLogs.findIndex(log => log.Tanggal === dateKey);
-
-        if (dayIdx > -1) {
-          dailyLogs[dayIdx] = {
-            ...dailyLogs[dayIdx],
-            'Jam kerja': 'MASUK',
-            'Scan masuk': req.type === 'izin_resmi' ? '07:30' : (req.type !== 'tap_out' ? req.checkInTime : (dailyLogs[dayIdx]['Scan masuk'] || '')),
-            'Scan pulang': req.type === 'izin_resmi' ? '14:00' : (req.type !== 'tap_in' ? req.checkOutTime : (dailyLogs[dayIdx]['Scan pulang'] || '')),
-            scanMasukAuto: (req.type === 'izin_resmi' || req.type !== 'tap_out') ? false : (dailyLogs[dayIdx].scanMasukAuto || false),
-            scanPulangAuto: (req.type === 'izin_resmi' || req.type !== 'tap_in') ? false : (dailyLogs[dayIdx].scanPulangAuto || false),
-          };
-        } else {
-          dailyLogs.push({
-            Tanggal: dateKey,
-            'Jam kerja': 'MASUK',
-            'Scan masuk': req.type === 'izin_resmi' ? '07:30' : (req.type !== 'tap_out' ? req.checkInTime : ''),
-            'Scan pulang': req.type === 'izin_resmi' ? '14:00' : (req.type !== 'tap_in' ? req.checkOutTime : ''),
-            scanMasukAuto: false,
-            scanPulangAuto: false,
-          });
-        }
-
-        dailyLogs.sort((a, b) => {
-          const [d1, m1, y1] = a.Tanggal.split('-').map(Number);
-          const [d2, m2, y2] = b.Tanggal.split('-').map(Number);
-          return (y1 * 365 + m1 * 31 + d1) - (y2 * 365 + m2 * 31 + d2);
-        });
-
-        const summary = recalculateSummary(dailyLogs, expectedHours, isOffDayTanggal);
+        const applied = applyApprovedCorrectionsToDailyLogs(
+          (emp.dailyLogs || []) as LoyalisPaidLeaveDailyLog[],
+          [{
+            id: req.id,
+            employeeId,
+            date: req.date,
+            type: req.type,
+            status: 'approved',
+            checkInTime: req.checkInTime || null,
+            checkOutTime: req.checkOutTime || null,
+          }],
+        );
+        const summary = recalculateSummary(applied.dailyLogs, expectedHours, isOffDayTanggal);
 
         return {
           ...emp,
           ...summary,
-          dailyLogs
+          dailyLogs: applied.dailyLogs,
         };
       });
     });
@@ -3067,12 +3063,30 @@ export default function PresensiLoyalisRawPage() {
                                               {currentStatus === 'approved' ? 'Disetujui' : currentStatus === 'rejected' ? 'Ditolak' : 'Tertunda'} {resolution && '(Belum Disimpan)'}
                                             </span>
                                             <span className="text-[10px] font-bold text-indigo-750 bg-indigo-50 border border-indigo-100 px-2.5 py-0.5 rounded-sm">
-                                              {c.type === 'izin_resmi' ? 'Izin Resmi (Hari Penuh)' : c.type === 'both' ? 'Masuk & Pulang' : c.type === 'tap_in' ? 'Masuk Saja' : 'Pulang Saja'}
+                                              {correctionTypeLabel(c.type)}
                                             </span>
                                           </div>
                                           <div className="text-[11px] text-slate-650 font-semibold space-y-0.5 mt-1">
-                                            {c.type === 'izin_resmi' ? (
-                                              <div>Izin Resmi: <span className="font-mono font-bold text-emerald-600 bg-emerald-50/50 px-1.5 py-0.5 rounded-sm">07:30 — 14:00 (Hari Penuh)</span></div>
+                                            {isFullDayCorrectionType(c.type) ? (
+                                              <div>
+                                                {c.type === 'dinas_luar' ? 'Dinas Luar' : 'Izin Resmi'}:{' '}
+                                                <span
+                                                  className={`font-mono font-bold px-1.5 py-0.5 rounded-sm ${
+                                                    c.type === 'dinas_luar'
+                                                      ? 'text-sky-700 bg-sky-50/70'
+                                                      : 'text-emerald-600 bg-emerald-50/50'
+                                                  }`}
+                                                >
+                                                  {correctionTimeLabel(c)}
+                                                </span>
+                                              </div>
+                                            ) : c.type === 'cuti_tahunan' || c.type === 'ganti_libur' ? (
+                                              <div>
+                                                {correctionTypeLabel(c.type)}:{' '}
+                                                <span className="font-mono font-bold text-indigo-600 bg-indigo-50/50 px-1.5 py-0.5 rounded-sm">
+                                                  {correctionTimeLabel(c)}
+                                                </span>
+                                              </div>
                                             ) : (
                                               <>
                                                 {c.type !== 'tap_out' && <div>Koreksi Masuk: <span className="font-mono font-bold text-indigo-600 bg-indigo-50/50 px-1.5 py-0.5 rounded-sm">{c.checkInTime || '--:--'}</span></div>}
@@ -3140,13 +3154,19 @@ export default function PresensiLoyalisRawPage() {
                                                 >
                                                   Tolak
                                                 </Button>
-                                                <Button
-                                                  size="sm"
-                                                  onClick={() => handleAcceptCorrection(row.employeeId, c)}
-                                                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-sm text-xs h-8 px-4"
-                                                >
-                                                  Setujui & Terapkan
-                                                </Button>
+                                                {c.type !== 'cuti_tahunan' && c.type !== 'ganti_libur' ? (
+                                                  <Button
+                                                    size="sm"
+                                                    onClick={() => handleAcceptCorrection(row.employeeId, c)}
+                                                    className="bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-sm text-xs h-8 px-4"
+                                                  >
+                                                    Setujui & Terapkan
+                                                  </Button>
+                                                ) : (
+                                                  <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-sm px-2.5 py-1">
+                                                    Proses lewat Ubah Jenis di kartu atas
+                                                  </span>
+                                                )}
                                               </>
                                             )}
                                           </div>
@@ -3277,15 +3297,26 @@ export default function PresensiLoyalisRawPage() {
                                                   </SelectTrigger>
                                                   <SelectContent className="bg-white rounded-md border border-slate-100 shadow-lg">
                                                     <SelectItem value="MASUK">MASUK</SelectItem>
+                                                    <SelectItem value="DINAS LUAR">DINAS LUAR</SelectItem>
                                                     <SelectItem value="Tidak Hadir">Tidak Hadir</SelectItem>
                                                     <SelectItem value="Libur Rutin">Libur Rutin</SelectItem>
                                                   </SelectContent>
                                                 </Select>
                                               ) : (
-                                                <span title={log.automaticAnnualPaidLeave ? 'Menggunakan 1 hari saldo cuti, dibayar penuh dengan presensi 07:30–14:00.' : undefined} className={`inline-flex px-2 py-0.5 rounded-sm text-[10px] font-bold ${log['Jam kerja'] === 'MASUK' ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' :
-                                                    log['Jam kerja'] === 'Tidak Hadir' ? 'bg-rose-50 text-rose-600 border border-rose-100' :
-                                                      'bg-slate-50 text-slate-600 border border-slate-100'
-                                                  }`}>
+                                                <span
+                                                  title={
+                                                    log.automaticAnnualPaidLeave
+                                                      ? 'Menggunakan 1 hari saldo cuti, dibayar penuh dengan presensi 07:30–14:00.'
+                                                      : log['Jam kerja'] === 'DINAS LUAR'
+                                                        ? 'Surat Tugas / Dinas Luar, dihitung sebagai kehadiran penuh (07:30–14:00).'
+                                                        : undefined
+                                                  }
+                                                  className={`inline-flex px-2 py-0.5 rounded-sm text-[10px] font-bold ${log['Jam kerja'] === 'MASUK' ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' :
+                                                      log['Jam kerja'] === 'DINAS LUAR' ? 'bg-sky-50 text-sky-700 border border-sky-100' :
+                                                      log['Jam kerja'] === 'Tidak Hadir' ? 'bg-rose-50 text-rose-600 border border-rose-100' :
+                                                        'bg-slate-50 text-slate-600 border border-slate-100'
+                                                    }`}
+                                                >
                                                   {log['Jam kerja']}
                                                   {log.automaticAnnualPaidLeave ? ' · Otomatis' : ''}
                                                 </span>

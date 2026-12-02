@@ -2,6 +2,7 @@ import { EMPLOYEE_PROFILE_EDITOR_ROLES } from '@/lib/payroll/roles';
 import { NextRequest, NextResponse } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import {
+  isFullDayRequestType,
   isPresenceCorrectionType,
   parseDateToDDMMYYYY,
   type PresenceCorrectionType,
@@ -94,7 +95,7 @@ export async function POST(request: NextRequest) {
       let nextCheckIn: string | null = null;
       let nextCheckOut: string | null = null;
 
-      if (nextType === 'izin_resmi' || nextType === 'cuti_tahunan' || nextType === 'ganti_libur') {
+      if (isFullDayRequestType(nextType)) {
         nextCheckIn = '07:30';
         nextCheckOut = '14:00';
       } else if (nextType === 'tap_in') {

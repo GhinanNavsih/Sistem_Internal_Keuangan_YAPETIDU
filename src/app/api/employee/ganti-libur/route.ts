@@ -42,6 +42,7 @@ import {
 } from '@/lib/server/gantiLibur';
 import {
   assertPeriodAcceptsInput,
+  isPeriodClosed,
   jakartaToday,
   shiftPeriod,
 } from '@/lib/server/payrollPeriod';
@@ -90,10 +91,15 @@ export async function GET(request: NextRequest) {
       { length: OFF_DAY_MONTHS_BEFORE + OFF_DAY_MONTHS_AFTER + 1 },
       (_, index) => shiftPeriod(currentMonth, index - OFF_DAY_MONTHS_BEFORE),
     );
-    const [requests, offDayDates] = await Promise.all([
+    const [requests, offDayDates, periodSnapshot] = await Promise.all([
       loadEmployeeGantiLiburRequests(employee.id, employee.kind),
       loadLoyalisOffDayDates(offDayMonths),
+      adminDb.collection('PayrollPeriods').get(),
     ]);
+    const closedPeriods = periodSnapshot.docs
+      .filter((document) => /^\d{4}-\d{2}$/.test(document.id) && isPeriodClosed(document.data()))
+      .map((document) => document.id)
+      .sort();
     return Response.json(
       {
         employee,
@@ -107,6 +113,7 @@ export async function GET(request: NextRequest) {
         offDayDates: Array.from(offDayDates)
           .filter((date) => offDayMonths.includes(date.slice(0, 7)))
           .sort(),
+        closedPeriods,
         requests,
       },
       { headers: { 'Cache-Control': 'no-store' } },

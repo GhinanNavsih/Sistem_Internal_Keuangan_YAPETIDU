@@ -14,6 +14,7 @@ import {
   type GantiLiburRequest,
 } from '@/lib/payroll/gantiLibur';
 import type { AnnualPaidLeaveRequest } from '@/lib/payroll/annualPaidLeave';
+import { BONUS_TRIWULAN_START_PERIOD } from '@/lib/payroll/bonusTriwulan';
 import { isLoyalisLeaveType, loyalisLeaveTypeLabel } from '@/lib/payroll/loyalisLeaveTypes';
 import { useAuth } from '@/lib/AuthContext';
 import { db } from '@/lib/firebase';
@@ -83,6 +84,8 @@ import {
   correctionTypeLabel,
   formatCreatedAt,
   formatPresenceDate,
+  isFullDayCorrectionType,
+  isImageProofUrl,
   isPresenceCorrectionType,
   parseDateOnly,
   parseDateToDDMMYYYY,
@@ -203,15 +206,6 @@ const REVIEW_SORT_COLUMNS: ReadonlyArray<{ key: ReviewSortKey; label: string }> 
   { key: 'kind', label: 'Koreksi' },
   { key: 'status', label: 'Status' },
 ];
-
-function isImageProofUrl(value: string): boolean {
-  const normalized = value.toLowerCase();
-  return (
-    /\.(?:jpe?g|png|gif|webp)(?:[?#]|$)/.test(normalized) ||
-    normalized.includes('image%2f') ||
-    normalized.includes('image/')
-  );
-}
 
 function AnnualLeaveProofPreview({
   request,
@@ -736,6 +730,26 @@ export function LoyalisPresenceCorrectionsCard({
     };
   };
 
+  const propagateLoyalisApprovalEffects = async (targetPeriod: string): Promise<string> => {
+    let slipMessage = '';
+    try {
+      slipMessage = await propagateUraianToSlips({ scope: 'loyalis', period: targetPeriod });
+    } catch (propagateError) {
+      console.error('Loyalis slip propagation failed:', propagateError);
+    }
+    if (targetPeriod >= BONUS_TRIWULAN_START_PERIOD) {
+      try {
+        await authenticatedJson('/api/payroll/bonus-triwulan', {
+          method: 'POST',
+          body: JSON.stringify({ period: targetPeriod }),
+        });
+      } catch (bonusError) {
+        console.error('Bonus triwulan sync after approval failed:', bonusError);
+      }
+    }
+    return slipMessage;
+  };
+
   const approvePaidLeaveItem = async (item: AnnualPaidLeaveRequest) => {
     await authenticatedJson('/api/payroll/paid-leave/review', {
       method: 'POST',
@@ -747,12 +761,8 @@ export function LoyalisPresenceCorrectionsCard({
         reason: '',
       }),
     });
-    try {
-      if (item.employeeKind === 'loyalis') {
-        await propagateUraianToSlips({ scope: 'loyalis', period: item.period });
-      }
-    } catch (propagateError) {
-      console.error('Annual paid leave propagation failed:', propagateError);
+    if (item.employeeKind === 'loyalis') {
+      await propagateLoyalisApprovalEffects(item.period);
     }
   };
 
@@ -832,17 +842,16 @@ export function LoyalisPresenceCorrectionsCard({
       let successText = '';
       if (item.kind === 'correction') {
         const result = await applyLoyalisApproval(item.request);
+        const slipMessage = await propagateLoyalisApprovalEffects(item.request.date.slice(0, 7));
         await invalidateLoyalisPresenceCorrections();
-        successText = result.successText;
+        successText = `${result.successText}${slipMessage}`;
       } else if (item.kind === 'paid_leave') {
         await approvePaidLeaveItem(item.request);
         await fetchExtraRequests();
         successText = `Cuti tahunan ${loyalisItemEmployeeName(item)} berhasil disetujui.`;
       } else if (item.kind === 'ganti_libur') {
         await approveGantiLiburItem(item.request, attendanceConfirmation);
-        const slipMessage = await propagateUraianToSlips({
-          scope: 'loyalis', period: item.request.dayOffPeriod,
-        });
+        const slipMessage = await propagateLoyalisApprovalEffects(item.request.dayOffPeriod);
         await fetchExtraRequests();
         successText = `Ganti libur ${loyalisItemEmployeeName(item)} berhasil disetujui.${slipMessage}`;
       }
@@ -930,7 +939,7 @@ export function LoyalisPresenceCorrectionsCard({
 
     let succeeded = 0;
     const errors: string[] = [];
-    const gantiLiburPeriods = new Set<string>();
+    const propagatedPeriods = new Set<string>();
     try {
       for (let index = 0; index < selectedItems.length; index += 1) {
         const item = selectedItems[index];
@@ -946,11 +955,12 @@ export function LoyalisPresenceCorrectionsCard({
         try {
           if (item.kind === 'correction') {
             await applyLoyalisApproval(item.request);
+            propagatedPeriods.add(item.request.date.slice(0, 7));
           } else if (item.kind === 'paid_leave') {
             await approvePaidLeaveItem(item.request);
           } else if (item.kind === 'ganti_libur') {
             await approveGantiLiburItem(item.request, attendanceConfirmations?.get(item.request.id));
-            gantiLiburPeriods.add(item.request.dayOffPeriod);
+            propagatedPeriods.add(item.request.dayOffPeriod);
           }
           succeeded += 1;
         } catch (err: unknown) {
@@ -976,8 +986,8 @@ export function LoyalisPresenceCorrectionsCard({
       if (onResolved) await onResolved();
 
       let slipMessage = '';
-      for (const dayOffPeriod of gantiLiburPeriods) {
-        slipMessage += await propagateUraianToSlips({ scope: 'loyalis', period: dayOffPeriod });
+      for (const targetPeriod of propagatedPeriods) {
+        slipMessage += await propagateLoyalisApprovalEffects(targetPeriod);
       }
       const failed = errors.length;
       const summaryMessage = (
@@ -1531,7 +1541,6 @@ export function LoyalisPresenceCorrectionsCard({
                                             className="inline-flex items-center gap-1.5 text-xs text-indigo-500 font-bold hover:underline cursor-pointer"
                                           >
                                             <FileText className="w-4 h-4" /> Buka Lampiran Bukti
-                                            (PDF/Dokumen)
                                           </a>
                                         )
                                       ) : (
@@ -1856,6 +1865,7 @@ export function LoyalisPresenceCorrectionsCard({
               <SelectTrigger id="loyalis-submission-type" className="w-full"><SelectValue>{correctionTypeLabel(editingLoyalisType)}</SelectValue></SelectTrigger>
               <SelectContent>
                 <SelectItem value="izin_resmi">Izin Resmi (Hari Penuh)</SelectItem>
+                <SelectItem value="dinas_luar">Surat Tugas / Dinas Luar</SelectItem>
                 <SelectItem value="cuti_tahunan">Cuti Tahunan</SelectItem>
                 <SelectItem value="ganti_libur">Ganti Libur</SelectItem>
                 {editingLoyalisItem?.kind === 'correction' && <>
@@ -1897,7 +1907,7 @@ export function LoyalisPresenceCorrectionsCard({
             <Button disabled={actionLoading !== null || (editingLoyalisType === 'ganti_libur' && !editingWorkedDate) ||
               (editingLoyalisItem?.kind === 'paid_leave' && editingLoyalisType === 'cuti_tahunan') ||
               (editingLoyalisItem?.kind === 'ganti_libur' && editingLoyalisType === 'ganti_libur') ||
-              (editingLoyalisItem?.kind === 'correction' && editingLoyalisItem.request.type === 'izin_resmi' && editingLoyalisType === 'izin_resmi')}
+              (editingLoyalisItem?.kind === 'correction' && isFullDayCorrectionType(editingLoyalisItem.request.type) && editingLoyalisType === editingLoyalisItem.request.type)}
               onClick={() => void handleChangeLoyalisType()}>
               {actionLoading?.startsWith('loyalis_type:') && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Simpan jenis

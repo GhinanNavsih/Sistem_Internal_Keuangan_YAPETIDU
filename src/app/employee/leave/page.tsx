@@ -44,9 +44,9 @@ export default function EmployeeLeavePage() {
   const [periodError, setPeriodError] = useState('');
   const isLoyalis = profile?.role === 'loyalis';
   const [workflow, setWorkflow] = useState<
-    'presence_correction' | 'sick_leave' | 'paid_leave' | 'ganti_libur'
+    'presence_correction' | 'sick_leave' | 'dinas_luar' | 'paid_leave' | 'ganti_libur'
   >('paid_leave');
-  const effectiveWorkflow = workflow;
+  const effectiveWorkflow = !isLoyalis && workflow === 'dinas_luar' ? 'paid_leave' : workflow;
 
   const isSatpam = Boolean(
     profile?.role === 'ketua_shift_satpam' ||
@@ -62,6 +62,7 @@ export default function EmployeeLeavePage() {
     // other official leave, so it is not named after sickness alone. Loyalis
     // staff use it for sick leave only.
     sick_leave: isLoyalis ? 'Izin Sakit' : 'Izin Resmi',
+    dinas_luar: 'Surat Tugas / Dinas Luar',
     paid_leave: 'Ambil Cuti',
     ganti_libur: 'Ganti Libur',
   } as const;
@@ -186,6 +187,7 @@ export default function EmployeeLeavePage() {
               if (
                 value === 'presence_correction' ||
                 value === 'sick_leave' ||
+                value === 'dinas_luar' ||
                 value === 'paid_leave' ||
                 value === 'ganti_libur'
               ) {
@@ -212,6 +214,14 @@ export default function EmployeeLeavePage() {
               >
                 {workflowLabels.sick_leave}
               </SelectItem>
+              {isLoyalis && (
+                <SelectItem
+                  value="dinas_luar"
+                  className="min-h-12 px-3 py-3 text-base font-semibold"
+                >
+                  {workflowLabels.dinas_luar}
+                </SelectItem>
+              )}
               <SelectItem
                 value="paid_leave"
                 className="min-h-12 px-3 py-3 text-base font-semibold"
@@ -254,14 +264,14 @@ export default function EmployeeLeavePage() {
             employeeId={profile.linkedEmployeeId}
             openPeriods={openPeriods}
             autoSaveDraft
-            workflowMode={effectiveWorkflow}
+            workflowMode={effectiveWorkflow === 'presence_correction' ? 'presence_correction' : 'sick_leave'}
           />
         ) : (
           <PekaryaOfficialLeavePanel
             employeeId={profile.linkedEmployeeId}
             openPeriods={openPeriods}
             autoSaveDraft
-            workflowMode={effectiveWorkflow}
+            workflowMode={effectiveWorkflow === 'presence_correction' ? 'presence_correction' : 'sick_leave'}
           />
         )}
       </main>

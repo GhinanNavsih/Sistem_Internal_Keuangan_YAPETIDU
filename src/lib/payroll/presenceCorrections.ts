@@ -6,6 +6,7 @@ export type PresenceCorrectionType =
   | 'tap_out'
   | 'both'
   | 'izin_resmi'
+  | 'dinas_luar'
   | 'cuti_tahunan'
   | 'ganti_libur';
 
@@ -51,6 +52,27 @@ export function isPresenceCorrectionType(value: unknown): value is PresenceCorre
     value === 'tap_out' ||
     value === 'both' ||
     value === 'izin_resmi' ||
+    value === 'dinas_luar' ||
+    value === 'cuti_tahunan' ||
+    value === 'ganti_libur'
+  );
+}
+
+/**
+ * Full-day presence corrections submitted as attendance corrections rather than leave requests.
+ */
+export function isFullDayCorrectionType(
+  value: unknown,
+): value is 'izin_resmi' | 'dinas_luar' {
+  return value === 'izin_resmi' || value === 'dinas_luar';
+}
+
+/**
+ * All submission types that credit a standard full 07:30-14:00 workday.
+ */
+export function isFullDayRequestType(value: unknown): boolean {
+  return (
+    isFullDayCorrectionType(value) ||
     value === 'cuti_tahunan' ||
     value === 'ganti_libur'
   );
@@ -198,6 +220,8 @@ export function correctionTypeLabel(type: PresenceCorrectionType): string {
   switch (type) {
     case 'izin_resmi':
       return 'Izin Resmi (Hari Penuh)';
+    case 'dinas_luar':
+      return 'Surat Tugas / Dinas Luar';
     case 'cuti_tahunan':
       return 'Cuti Tahunan';
     case 'ganti_libur':
@@ -212,14 +236,22 @@ export function correctionTypeLabel(type: PresenceCorrectionType): string {
 }
 
 export function correctionTimeLabel(request: PresenceCorrectionRequest): string {
-  if (
-    request.type === 'izin_resmi' ||
-    request.type === 'cuti_tahunan' ||
-    request.type === 'ganti_libur'
-  ) {
+  if (isFullDayRequestType(request.type)) {
     return '07:30 — 14:00 (Hari Penuh)';
   }
   if (request.type === 'tap_out') return request.checkOutTime || '--:--';
   if (request.type === 'tap_in') return request.checkInTime || '--:--';
   return `${request.checkInTime || '--:--'} — ${request.checkOutTime || '--:--'}`;
+}
+
+/**
+ * Returns whether a proof URL appears to reference a browser-renderable image.
+ */
+export function isImageProofUrl(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return (
+    /\.(?:jpe?g|png|gif|webp|bmp|avif|svg)(?:[?#]|$)/.test(normalized) ||
+    normalized.includes('image%2f') ||
+    normalized.includes('image/')
+  );
 }

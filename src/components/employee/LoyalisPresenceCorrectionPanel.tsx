@@ -49,6 +49,8 @@ import {
   EMPLOYEE_CANCEL_REASON,
   employeeRemovalAction,
   formatPresenceDate,
+  isFullDayCorrectionType,
+  isImageProofUrl,
   isPresenceCorrectionType,
   isPresenceCorrectionVisibleToEmployee,
   parseDateOnly,
@@ -64,14 +66,138 @@ import {
   leaveRangeErrorMessage,
   submitLeaveRange,
 } from '@/lib/leaveDateRange';
+import {
+  fixedLeaveAllowedMonths,
+  jakartaTodayDate,
+} from '@/lib/payroll/leavePeriodWindow';
 
 const CLOCK_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const MAX_PROOF_FILE_BYTES = 5 * 1024 * 1024;
+const BROWSER_PREVIEWABLE_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/avif',
+  'image/svg+xml',
+]);
+
+async function prepareProofUploadFile(selectedFile: File): Promise<File> {
+  if (!selectedFile.type.startsWith('image/')) {
+    return selectedFile;
+  }
+  try {
+    return await compressProofImage(selectedFile);
+  } catch (error) {
+    if (selectedFile.size <= MAX_PROOF_FILE_BYTES) {
+      return selectedFile;
+    }
+    throw error;
+  }
+}
 
 function isValidClockTime(value: string): boolean {
   return CLOCK_TIME_PATTERN.test(value);
 }
 
-type LoyalisWorkflowMode = 'all' | 'presence_correction' | 'sick_leave';
+type LoyalisWorkflowMode = 'all' | 'presence_correction' | 'sick_leave' | 'dinas_luar';
+
+interface WorkflowCopy {
+  pageTitle: string;
+  createTitle: string;
+  editTitle: string;
+  description: string;
+  dateLabel: string;
+  endDateFieldId: string;
+  rangeNoun: string;
+  rangeButtonLabel: string;
+  reasonLabel: string;
+  proofLabel: string;
+  periodError: string;
+  missingReasonError: string;
+  createSuccess: string;
+  updateSuccess: string;
+  overwriteSuccess: string;
+  submitError: string;
+  historyTitle: string;
+  historyDescription: string;
+  emptyHistory: string;
+  duplicateNoun: string;
+}
+
+const DEFAULT_CORRECTION_COPY: WorkflowCopy = {
+  pageTitle: 'Koreksi Presensi',
+  createTitle: 'Ajukan Koreksi',
+  editTitle: 'Ubah Koreksi',
+  description: 'Koreksi hanya diizinkan untuk periode bulan berjalan.',
+  dateLabel: 'Tanggal Presensi',
+  endDateFieldId: 'sick-leave-end-date',
+  rangeNoun: 'izin sakit',
+  rangeButtonLabel: 'Izin Sakit',
+  reasonLabel: 'Alasan / Keterangan',
+  proofLabel: 'Bukti Kehadiran',
+  periodError: 'Pengajuan koreksi hanya diizinkan untuk periode bulan berjalan.',
+  missingReasonError: 'Masukkan alasan koreksi presensi Anda.',
+  createSuccess: 'Koreksi presensi berhasil diajukan!',
+  updateSuccess: 'Pengajuan koreksi berhasil diperbarui!',
+  overwriteSuccess: 'Pengajuan koreksi sebelumnya berhasil ditimpa!',
+  submitError: 'Gagal mengajukan koreksi presensi. Silakan coba lagi.',
+  historyTitle: 'Riwayat Koreksi Presensi',
+  historyDescription: 'Pengajuan koreksi presensi yang ditampilkan untuk akun Anda. Data yang dihapus tetap tersimpan untuk audit.',
+  emptyHistory: 'Belum ada pengajuan koreksi presensi.',
+  duplicateNoun: 'koreksi presensi',
+};
+
+const WORKFLOW_COPY: Record<LoyalisWorkflowMode, WorkflowCopy> = {
+  all: DEFAULT_CORRECTION_COPY,
+  presence_correction: DEFAULT_CORRECTION_COPY,
+  sick_leave: {
+    pageTitle: 'Izin Sakit',
+    createTitle: 'Ajukan Izin Sakit',
+    editTitle: 'Ubah Izin Sakit',
+    description: 'Izin sakit dapat diajukan untuk bulan berjalan atau bulan sebelumnya yang periode payroll-nya masih terbuka.',
+    dateLabel: 'Tanggal Sakit',
+    endDateFieldId: 'sick-leave-end-date',
+    rangeNoun: 'izin sakit',
+    rangeButtonLabel: 'Izin Sakit',
+    reasonLabel: 'Keterangan Sakit',
+    proofLabel: 'Bukti Pendukung',
+    periodError: 'Pengajuan izin sakit hanya diizinkan untuk bulan berjalan atau bulan sebelumnya selama periode payroll masih terbuka.',
+    missingReasonError: 'Masukkan keterangan izin sakit Anda.',
+    createSuccess: 'Izin sakit berhasil diajukan!',
+    updateSuccess: 'Izin sakit berhasil diperbarui!',
+    overwriteSuccess: 'Pengajuan izin sakit sebelumnya berhasil ditimpa!',
+    submitError: 'Gagal mengajukan izin sakit. Silakan coba lagi.',
+    historyTitle: 'Riwayat Izin Sakit',
+    historyDescription: 'Daftar izin sakit yang Anda ajukan.',
+    emptyHistory: 'Belum ada pengajuan izin sakit.',
+    duplicateNoun: 'izin sakit',
+  },
+  dinas_luar: {
+    pageTitle: 'Surat Tugas / Dinas Luar',
+    createTitle: 'Ajukan Surat Tugas / Dinas Luar',
+    editTitle: 'Ubah Surat Tugas / Dinas Luar',
+    description: '',
+    dateLabel: 'Tanggal Dinas Luar',
+    endDateFieldId: 'dinas-luar-end-date',
+    rangeNoun: 'surat tugas / dinas luar',
+    rangeButtonLabel: 'Dinas Luar',
+    reasonLabel: 'Keterangan Tugas',
+    proofLabel: 'Bukti Surat Tugas',
+    periodError: 'Pengajuan surat tugas / dinas luar hanya diizinkan untuk bulan berjalan atau bulan sebelumnya selama periode payroll masih terbuka.',
+    missingReasonError: 'Masukkan keterangan surat tugas / dinas luar Anda.',
+    createSuccess: 'Surat tugas / dinas luar berhasil diajukan!',
+    updateSuccess: 'Surat tugas / dinas luar berhasil diperbarui!',
+    overwriteSuccess: 'Pengajuan surat tugas / dinas luar sebelumnya berhasil ditimpa!',
+    submitError: 'Gagal mengajukan surat tugas / dinas luar. Silakan coba lagi.',
+    historyTitle: 'Riwayat Surat Tugas / Dinas Luar',
+    historyDescription: 'Daftar pengajuan surat tugas / dinas luar yang Anda ajukan.',
+    emptyHistory: 'Belum ada pengajuan surat tugas / dinas luar.',
+    duplicateNoun: 'surat tugas / dinas luar',
+  },
+};
 
 export function LoyalisPresenceCorrectionPanel({
   workflowMode = 'all',
@@ -98,12 +224,21 @@ export function LoyalisPresenceCorrectionPanel({
   });
   // Optional last day of a multi-day izin sakit; empty means just `date`.
   const [endDate, setEndDate] = useState('');
-  const [type, setType] = useState<PresenceCorrectionType>('izin_resmi');
-  const effectiveType = workflowMode === 'sick_leave'
-    ? 'izin_resmi'
-    : workflowMode === 'presence_correction' && type === 'izin_resmi'
-      ? 'both'
-      : type;
+  const [type, setType] = useState<PresenceCorrectionType>(
+    workflowMode === 'dinas_luar'
+      ? 'dinas_luar'
+      : workflowMode === 'presence_correction'
+        ? 'both'
+        : 'izin_resmi',
+  );
+  const effectiveType: PresenceCorrectionType =
+    workflowMode === 'sick_leave'
+      ? 'izin_resmi'
+      : workflowMode === 'dinas_luar'
+        ? 'dinas_luar'
+        : workflowMode === 'presence_correction' && isFullDayCorrectionType(type)
+          ? 'both'
+          : type;
   const [checkInTime, setCheckInTime] = useState('');
   const [checkOutTime, setCheckOutTime] = useState('');
   const [reason, setReason] = useState('');
@@ -119,9 +254,9 @@ export function LoyalisPresenceCorrectionPanel({
   const [existingProofUrl, setExistingProofUrl] = useState<string | null>(null);
   const [deletingRequestId, setDeletingRequestId] = useState<string | null>(null);
 
-  // Check if existing file is a PDF
-  const isExistingProofPdf = useMemo(() => {
-    return existingProofUrl?.toLowerCase().includes('.pdf') || false;
+  // Check if existing attachment URL is a browser-renderable image
+  const isExistingProofImage = useMemo(() => {
+    return Boolean(existingProofUrl && isImageProofUrl(existingProofUrl));
   }, [existingProofUrl]);
 
   // Cleanup object URL to prevent memory leaks
@@ -133,14 +268,15 @@ export function LoyalisPresenceCorrectionPanel({
     };
   }, [filePreview]);
 
-  // Izin sakit may be filed for any payroll month that is not closed yet (the
-  // previous month stays reachable until finance closes it). Presence
-  // corrections stay on the current month.
+  // Full-day leave/duty requests may be filed for the current month or the
+  // immediately preceding month when that payroll period is still open.
+  // Presence corrections stay on the current month.
   const [openPayrollMonths, setOpenPayrollMonths] = useState<string[]>([]);
-  const isSickLeave = workflowMode === 'sick_leave';
+  const isFullDayWorkflow = workflowMode === 'sick_leave' || workflowMode === 'dinas_luar';
+  const workflowCopy = WORKFLOW_COPY[workflowMode];
 
   useEffect(() => {
-    if (!isSickLeave) return;
+    if (workflowMode === 'presence_correction') return;
     let cancelled = false;
     authenticatedJson<{ openPeriods: { period: string }[] }>('/api/payroll/periods', {
       method: 'GET',
@@ -154,47 +290,33 @@ export function LoyalisPresenceCorrectionPanel({
     return () => {
       cancelled = true;
     };
-  }, [isSickLeave]);
+  }, [workflowMode]);
 
-  const currentMonthToken = useMemo(() => {
-    const today = new Date();
-    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
-  }, []);
+  const currentMonthToken = useMemo(() => jakartaTodayDate().slice(0, 7), []);
 
-  // Months the date picker accepts: the current month, plus (for izin sakit)
-  // every earlier month whose payroll period is still open.
-  const allowedMonths = useMemo(() => {
-    const months = new Set([currentMonthToken]);
-    if (isSickLeave) {
-      for (const month of openPayrollMonths) {
-        if (month < currentMonthToken) months.add(month);
-      }
-    }
-    return months;
-  }, [currentMonthToken, isSickLeave, openPayrollMonths]);
+  // Months the date picker accepts: the current month, plus (for full-day
+  // leave/duty) the immediately preceding month when still open.
+  const { allowedMonths, minDate, maxDate } = useMemo(
+    () =>
+      fixedLeaveAllowedMonths({
+        currentMonth: currentMonthToken,
+        openPeriods: openPayrollMonths,
+        includePreviousIfOpen: isFullDayCorrectionType(effectiveType),
+      }),
+    [currentMonthToken, effectiveType, openPayrollMonths],
+  );
 
-  const { minDate, maxDate } = useMemo(() => {
-    const earliest = Array.from(allowedMonths).sort()[0];
-    const [minYear, minMonth] = earliest.split('-').map(Number);
-    const [maxYear, maxMonth] = currentMonthToken.split('-').map(Number);
-    const lastDay = new Date(maxYear, maxMonth, 0).getDate();
-    return {
-      minDate: `${minYear}-${String(minMonth).padStart(2, '0')}-01`,
-      maxDate: `${maxYear}-${String(maxMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
-    };
-  }, [allowedMonths, currentMonthToken]);
-
-  // A multi-day izin sakit is only for a new submission; editing one request
-  // keeps its single date.
+  // A multi-day full-day submission is only for a new request; editing one
+  // request keeps its single date.
   const range = useMemo(
-    () => expandLeaveDateRange(date, isSickLeave && !editingRequestId ? endDate : ''),
-    [date, endDate, isSickLeave, editingRequestId],
+    () => expandLeaveDateRange(date, isFullDayWorkflow && !editingRequestId ? endDate : ''),
+    [date, endDate, isFullDayWorkflow, editingRequestId],
   );
   const isRange = range.dates.length > 1;
 
   // Check if check-out time is earlier than check-in time when type is 'both'
   const isTimeRangeInvalid = useMemo(() => {
-    if (effectiveType === 'izin_resmi') return false;
+    if (isFullDayCorrectionType(effectiveType)) return false;
     if (effectiveType !== 'both' || !checkInTime || !checkOutTime) return false;
     if (!isValidClockTime(checkInTime) || !isValidClockTime(checkOutTime)) return false;
     const [hIn, mIn] = checkInTime.split(':').map(Number);
@@ -232,7 +354,8 @@ export function LoyalisPresenceCorrectionPanel({
 
   const visibleRequests = useMemo(() => requests.filter((request) => {
     if (workflowMode === 'sick_leave') return request.type === 'izin_resmi';
-    if (workflowMode === 'presence_correction') return request.type !== 'izin_resmi';
+    if (workflowMode === 'dinas_luar') return request.type === 'dinas_luar';
+    if (workflowMode === 'presence_correction') return !isFullDayCorrectionType(request.type);
     return true;
   }), [requests, workflowMode]);
 
@@ -260,13 +383,15 @@ export function LoyalisPresenceCorrectionPanel({
   const handleCancelEdit = () => {
     setEditingRequestId(null);
     setExistingProofUrl(null);
-    const today = new Date();
-    const y = today.getFullYear();
-    const m = String(today.getMonth() + 1).padStart(2, '0');
-    const d = String(today.getDate()).padStart(2, '0');
-    setDate(`${y}-${m}-${d}`);
+    setDate(jakartaTodayDate());
     setEndDate('');
-    setType(workflowMode === 'presence_correction' ? 'both' : 'izin_resmi');
+    setType(
+      workflowMode === 'presence_correction'
+        ? 'both'
+        : workflowMode === 'dinas_luar'
+          ? 'dinas_luar'
+          : 'izin_resmi',
+    );
     setReason('');
     setCheckInTime('');
     setCheckOutTime('');
@@ -333,19 +458,16 @@ export function LoyalisPresenceCorrectionPanel({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const selectedFile = e.target.files[0];
-      const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
-      const fileExtension = selectedFile.name.split('.').pop()?.toLowerCase();
-      const allowedExtensions = ['jpeg', 'jpg', 'png', 'pdf'];
 
-      if (!allowedTypes.includes(selectedFile.type) && !allowedExtensions.includes(fileExtension || '')) {
-        setMessage({ type: 'error', text: 'Format file tidak didukung. Unggah file JPEG, JPG, PNG, atau PDF.' });
+      if (selectedFile.size < 1) {
+        setMessage({ type: 'error', text: 'Ukuran berkas tidak boleh kosong.' });
         setFile(null);
         setFilePreview(null);
         e.target.value = '';
         return;
       }
 
-      if (selectedFile.size > 5 * 1024 * 1024) {
+      if (selectedFile.size > MAX_PROOF_FILE_BYTES) {
         setMessage({ type: 'error', text: 'Ukuran file tidak boleh melebihi 5MB.' });
         setFile(null);
         setFilePreview(null);
@@ -353,7 +475,8 @@ export function LoyalisPresenceCorrectionPanel({
         return;
       }
       setFile(selectedFile);
-      if (selectedFile.type.startsWith('image/')) {
+      const mime = selectedFile.type.toLowerCase();
+      if (BROWSER_PREVIEWABLE_IMAGE_TYPES.has(mime) || (!mime && isImageProofUrl(selectedFile.name))) {
         setFilePreview(URL.createObjectURL(selectedFile));
       } else {
         setFilePreview(null);
@@ -380,7 +503,7 @@ export function LoyalisPresenceCorrectionPanel({
       for (const snapshot of existing.docs) {
         const data = snapshot.data();
         const day = typeof data.date === 'string' ? data.date : '';
-        (data.hiddenFromEmployee === true ? archivedDates : visibleDates).add(day);
+        (data.hiddenFromEmployee === true || data.typeChangedTo ? archivedDates : visibleDates).add(day);
       }
 
       let proofUrl = '';
@@ -388,12 +511,14 @@ export function LoyalisPresenceCorrectionPanel({
         setUploadProgress(0);
         proofUrl = await uploadProofFile(
           '/api/uploads/presence-corrections',
-          await compressProofImage(file),
+          await prepareProofUploadFile(file),
           { employeeId: empId },
         );
         setUploadProgress(100);
       }
 
+      const rangeNoun = workflowCopy.rangeNoun;
+      const fullDayType = effectiveType === 'dinas_luar' ? 'dinas_luar' : 'izin_resmi';
       const outcome = await submitLeaveRange(
         range.dates,
         (day) => visibleDates.has(day),
@@ -406,7 +531,7 @@ export function LoyalisPresenceCorrectionPanel({
           await setDoc(doc(db, 'LoyalisPresenceCorrections', docId), {
             period: day.slice(0, 7),
             date: day,
-            type: 'izin_resmi',
+            type: fullDayType,
             checkInTime: '07:30',
             checkOutTime: '14:00',
             reason: reason.trim(),
@@ -419,10 +544,10 @@ export function LoyalisPresenceCorrectionPanel({
           });
         },
         (done, total) =>
-          setMessage({ type: 'success', text: `Mengirim izin sakit ${Math.min(done + 1, total)} dari ${total}…` }),
+          setMessage({ type: 'success', text: `Mengirim ${rangeNoun} ${Math.min(done + 1, total)} dari ${total}…` }),
       );
 
-      const summary = describeLeaveRangeOutcome(outcome, 'izin sakit', (day) =>
+      const summary = describeLeaveRangeOutcome(outcome, rangeNoun, (day) =>
         formatPresenceDate(day, { day: 'numeric', month: 'short', year: 'numeric' }),
       );
       setMessage({ type: summary.failed ? 'error' : 'success', text: summary.text });
@@ -433,7 +558,7 @@ export function LoyalisPresenceCorrectionPanel({
       console.error(err);
       setMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal mengajukan izin sakit. Silakan coba lagi.',
+        text: err instanceof Error ? err.message : workflowCopy.submitError,
       });
     } finally {
       setSubmitLoading(false);
@@ -455,18 +580,14 @@ export function LoyalisPresenceCorrectionPanel({
     if (!range.dates.every((day) => allowedMonths.has(day.slice(0, 7)))) {
       setMessage({
         type: 'error',
-        text: workflowMode === 'sick_leave'
-          ? 'Pengajuan izin sakit hanya diizinkan untuk periode payroll yang belum ditutup.'
-          : 'Pengajuan koreksi hanya diizinkan untuk periode bulan berjalan.',
+        text: workflowCopy.periodError,
       });
       return;
     }
     if (!reason.trim()) {
       setMessage({
         type: 'error',
-        text: workflowMode === 'sick_leave'
-          ? 'Masukkan keterangan izin sakit Anda.'
-          : 'Masukkan alasan koreksi presensi Anda.',
+        text: workflowCopy.missingReasonError,
       });
       return;
     }
@@ -476,8 +597,8 @@ export function LoyalisPresenceCorrectionPanel({
       return;
     }
 
-    const checkIn = effectiveType === 'izin_resmi' ? '07:30' : (checkInTime.trim() || '08:00');
-    const checkOut = effectiveType === 'izin_resmi' ? '14:00' : (checkOutTime.trim() || '14:00');
+    const checkIn = isFullDayCorrectionType(effectiveType) ? '07:30' : (checkInTime.trim() || '08:00');
+    const checkOut = isFullDayCorrectionType(effectiveType) ? '14:00' : (checkOutTime.trim() || '14:00');
 
     if (effectiveType !== 'tap_out' && !isValidClockTime(checkIn)) {
       setMessage({ type: 'error', text: 'Masukkan jam masuk dalam format HH:MM yang valid.' });
@@ -519,7 +640,7 @@ export function LoyalisPresenceCorrectionPanel({
         if (existingDoc) {
           const confirmDate = new Date(date).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
           const confirmOverwrite = window.confirm(
-            `Anda sudah mengajukan koreksi presensi untuk tanggal ${confirmDate}. Apakah Anda yakin ingin menimpa pengajuan tersebut dengan data baru?`
+            `Anda sudah mengajukan ${workflowCopy.duplicateNoun} untuk tanggal ${confirmDate}. Apakah Anda yakin ingin menimpa pengajuan tersebut dengan data baru?`
           );
           if (!confirmOverwrite) {
             setSubmitLoading(false);
@@ -541,7 +662,7 @@ export function LoyalisPresenceCorrectionPanel({
       if (file) {
         setUploadProgress(0);
         try {
-          const uploadFile = await compressProofImage(file);
+          const uploadFile = await prepareProofUploadFile(file);
           proofUrl = await uploadProofFile('/api/uploads/presence-corrections', uploadFile, { employeeId: empId });
           setUploadProgress(100);
         } catch (error) {
@@ -596,13 +717,7 @@ export function LoyalisPresenceCorrectionPanel({
 
         setMessage({
           type: 'success',
-          text: editingRequestId
-            ? workflowMode === 'sick_leave'
-              ? 'Izin sakit berhasil diperbarui!'
-              : 'Pengajuan koreksi berhasil diperbarui!'
-            : workflowMode === 'sick_leave'
-              ? 'Pengajuan izin sakit sebelumnya berhasil ditimpa!'
-              : 'Pengajuan koreksi sebelumnya berhasil ditimpa!',
+          text: editingRequestId ? workflowCopy.updateSuccess : workflowCopy.overwriteSuccess,
         });
       } else {
         const newRequest = {
@@ -615,9 +730,7 @@ export function LoyalisPresenceCorrectionPanel({
         await setDoc(doc(db, 'LoyalisPresenceCorrections', customDocId), newRequest);
         setMessage({
           type: 'success',
-          text: workflowMode === 'sick_leave'
-            ? 'Izin sakit berhasil diajukan!'
-            : 'Koreksi presensi berhasil diajukan!',
+          text: workflowCopy.createSuccess,
         });
       }
 
@@ -634,11 +747,7 @@ export function LoyalisPresenceCorrectionPanel({
       console.error(err);
       setMessage({
         type: 'error',
-        text: err instanceof Error
-          ? err.message
-          : workflowMode === 'sick_leave'
-            ? 'Gagal mengajukan izin sakit. Silakan coba lagi.'
-            : 'Gagal mengajukan koreksi presensi. Silakan coba lagi.',
+        text: err instanceof Error ? err.message : workflowCopy.submitError,
       });
     } finally {
       setSubmitLoading(false);
@@ -667,7 +776,7 @@ export function LoyalisPresenceCorrectionPanel({
           </Link>
           <div className="text-right">
             <h1 className="text-lg font-extrabold text-slate-950 uppercase tracking-tight">
-              {workflowMode === 'sick_leave' ? 'Izin Sakit' : 'Koreksi Presensi'}
+              {workflowCopy.pageTitle}
             </h1>
             <p className="text-xs text-slate-400 font-medium">Pegawai Loyalis YAPETIDU</p>
           </div>
@@ -690,23 +799,22 @@ export function LoyalisPresenceCorrectionPanel({
               <div>
                 <CardTitle className="text-base font-extrabold text-slate-850 tracking-wide uppercase flex items-center gap-2">
                   <Calendar className="w-5 h-5 text-indigo-500" />
-                  {editingRequestId
-                    ? workflowMode === 'sick_leave' ? 'Ubah Izin Sakit' : 'Ubah Koreksi'
-                    : workflowMode === 'sick_leave' ? 'Ajukan Izin Sakit' : 'Ajukan Koreksi'}
+                  {editingRequestId ? workflowCopy.editTitle : workflowCopy.createTitle}
                 </CardTitle>
-                <CardDescription className="text-xs text-slate-450 mt-1">
-                  {workflowMode === 'sick_leave'
-                    ? 'Izin sakit dapat diajukan untuk tanggal pada periode payroll yang belum ditutup.'
-                    : 'Koreksi hanya diizinkan untuk periode bulan berjalan.'}
-                </CardDescription>
+                {workflowCopy.description && (
+                  <CardDescription className="text-xs text-slate-450 mt-1">
+                    {workflowCopy.description}
+                  </CardDescription>
+                )}
               </div>
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                    {workflowMode === 'sick_leave' ? 'Tanggal Sakit' : 'Tanggal Presensi'}
+                  <label htmlFor="loyalis-correction-date" className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                    {workflowCopy.dateLabel}
                   </label>
                   <Input
+                    id="loyalis-correction-date"
                     type="date"
                     value={date}
                     min={minDate}
@@ -716,9 +824,9 @@ export function LoyalisPresenceCorrectionPanel({
                   />
                 </div>
 
-                {isSickLeave && !editingRequestId && (
+                {isFullDayWorkflow && !editingRequestId && (
                   <LeaveDateRangeEndField
-                    id="sick-leave-end-date"
+                    id={workflowCopy.endDateFieldId}
                     value={endDate}
                     onChange={setEndDate}
                     min={date}
@@ -726,24 +834,26 @@ export function LoyalisPresenceCorrectionPanel({
                     dayCount={range.dates.length}
                     error={range.error}
                     disabled={submitLoading}
-                    noun="izin sakit"
+                    noun={workflowCopy.rangeNoun}
+                    hideHint={workflowMode === 'dinas_luar'}
                   />
                 )}
 
-                {workflowMode !== 'sick_leave' && <div className="space-y-1.5">
-                  <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Tipe Koreksi</label>
+                {!isFullDayWorkflow && <div className="space-y-1.5">
+                  <label htmlFor="loyalis-correction-type" className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Tipe Koreksi</label>
                   <Select
                     value={effectiveType}
                     onValueChange={(value) => {
                       if (isPresenceCorrectionType(value)) setType(value);
                     }}
                   >
-                    <SelectTrigger className="w-full rounded-sm border-slate-200 bg-white h-11 text-sm font-semibold focus:ring-2 focus:ring-indigo-500/20">
+                    <SelectTrigger id="loyalis-correction-type" className="w-full rounded-sm border-slate-200 bg-white h-11 text-sm font-semibold focus:ring-2 focus:ring-indigo-500/20">
                       <SelectValue>
                         {effectiveType === 'both' && 'Keduanya (Masuk & Pulang)'}
                         {effectiveType === 'tap_in' && 'Hanya Scan Masuk'}
                         {effectiveType === 'tap_out' && 'Hanya Scan Pulang'}
                         {effectiveType === 'izin_resmi' && 'Izin Resmi (Hari Penuh)'}
+                        {effectiveType === 'dinas_luar' && 'Surat Tugas / Dinas Luar'}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent className="bg-white rounded-md border border-slate-100 shadow-xl">
@@ -751,20 +861,31 @@ export function LoyalisPresenceCorrectionPanel({
                       <SelectItem value="tap_in">Hanya Scan Masuk</SelectItem>
                       <SelectItem value="tap_out">Hanya Scan Pulang</SelectItem>
                       {workflowMode === 'all' && <SelectItem value="izin_resmi">Izin Resmi (Hari Penuh)</SelectItem>}
+                      {workflowMode === 'all' && <SelectItem value="dinas_luar">Surat Tugas / Dinas Luar</SelectItem>}
                     </SelectContent>
                   </Select>
                 </div>}
 
                 <div className="grid grid-cols-2 gap-4">
-                  {effectiveType === 'izin_resmi' ? (
-                    <div className="col-span-2 flex items-center gap-2 p-3.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      <Clock className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>{workflowMode === 'sick_leave' ? 'Izin Sakit' : 'Izin Resmi'} akan otomatis dihitung sebagai hari penuh: <strong className="font-mono">07:30 — 14:00</strong></span>
+                  {isFullDayCorrectionType(effectiveType) ? (
+                    <div className={`col-span-2 flex items-center gap-2 p-3.5 rounded-md text-[11px] font-bold border ${
+                      effectiveType === 'dinas_luar'
+                        ? 'bg-sky-50 text-sky-700 border-sky-200'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    }`}>
+                      <Clock className={`w-4 h-4 shrink-0 ${effectiveType === 'dinas_luar' ? 'text-sky-600' : 'text-emerald-600'}`} />
+                      <span>
+                        {effectiveType === 'dinas_luar'
+                          ? 'Surat Tugas / Dinas Luar akan otomatis dihitung sebagai kehadiran penuh:'
+                          : `${workflowMode === 'sick_leave' ? 'Izin Sakit' : 'Izin Resmi'} akan otomatis dihitung sebagai hari penuh:`}{' '}
+                        <strong className="font-mono">07:30 — 14:00</strong>
+                      </span>
                     </div>
                   ) : effectiveType !== 'tap_out' && (
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Jam Masuk</label>
+                      <label htmlFor="loyalis-check-in" className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Jam Masuk</label>
                       <Input
+                        id="loyalis-check-in"
                         type={checkInFocused || checkInTime ? "time" : "text"}
                         value={checkInTime}
                         onChange={(e) => setCheckInTime(e.target.value)}
@@ -775,10 +896,11 @@ export function LoyalisPresenceCorrectionPanel({
                       />
                     </div>
                   )}
-                  {effectiveType !== 'tap_in' && effectiveType !== 'izin_resmi' && (
+                  {effectiveType !== 'tap_in' && !isFullDayCorrectionType(effectiveType) && (
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Jam Pulang</label>
+                      <label htmlFor="loyalis-check-out" className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Jam Pulang</label>
                       <Input
+                        id="loyalis-check-out"
                         type={checkOutFocused || checkOutTime ? "time" : "text"}
                         value={checkOutTime}
                         onChange={(e) => setCheckOutTime(e.target.value)}
@@ -798,48 +920,56 @@ export function LoyalisPresenceCorrectionPanel({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                    {workflowMode === 'sick_leave' ? 'Keterangan Sakit' : 'Alasan / Keterangan'}
+                  <label htmlFor="loyalis-correction-reason" className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                    {workflowCopy.reasonLabel}
                   </label>
                   <textarea
+                    id="loyalis-correction-reason"
                     rows={3}
                     value={reason}
                     onChange={(e) => setReason(e.target.value)}
                     placeholder={
-                      effectiveType === 'izin_resmi'
-                        ? 'Contoh: Sakit dan keterangan pendukung'
-                        : 'Contoh: Terburu-buru karena rapat yayasan pukul 08:00 WIB...'
+                      effectiveType === 'dinas_luar'
+                        ? 'Contoh: Dinas luar mengantar berkas sesuai surat tugas...'
+                        : effectiveType === 'izin_resmi'
+                          ? 'Contoh: Sakit dan keterangan pendukung'
+                          : 'Contoh: Terburu-buru karena rapat yayasan pukul 08:00 WIB...'
                     }
                     className="w-full p-3 rounded-sm border border-slate-200 bg-white shadow-none text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 placeholder:text-slate-350"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                    {workflowMode === 'sick_leave' ? 'Bukti Pendukung' : 'Bukti Kehadiran'}
+                  <label htmlFor="loyalis-correction-proof" className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                    {workflowCopy.proofLabel}
                   </label>
                   {!file && !existingProofUrl ? (
                     <div className="relative border-2 border-dashed border-slate-200 rounded-sm p-4 flex flex-col items-center justify-center hover:bg-slate-50/50 transition-colors">
                       <input
+                        id="loyalis-correction-proof"
                         type="file"
-                        accept=".jpeg,.jpg,.png,.pdf,image/jpeg,image/png,application/pdf"
                         onChange={handleFileChange}
                         className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
                       />
                       <Upload className="w-6 h-6 text-slate-400 mb-2" />
                       <span className="text-xs font-bold text-slate-650 text-center">
-                        Klik atau seret file PDF / Foto di sini
+                        Klik atau seret file bukti di sini
                       </span>
-                      <span className="text-[10px] text-slate-400 mt-1">Maks. 5MB (PDF, JPG, PNG)</span>
+                      <span className="text-[10px] text-slate-400 mt-1">Maks. 5 MB (semua jenis berkas diterima)</span>
                     </div>
                   ) : (
                     <div className="relative border border-slate-150 rounded-md p-3 bg-slate-50 flex items-center gap-3 animate-in zoom-in-95 duration-150">
                       {filePreview ? (
                         <div className="relative w-12 h-12 rounded-sm overflow-hidden border border-slate-200 shrink-0 bg-white">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={filePreview} alt="Preview" className="w-full h-full object-cover" />
+                          <img
+                            src={filePreview}
+                            alt="Preview"
+                            onError={() => setFilePreview(null)}
+                            className="w-full h-full object-cover"
+                          />
                         </div>
-                      ) : existingProofUrl && !isExistingProofPdf ? (
+                      ) : existingProofUrl && isExistingProofImage ? (
                         <div className="relative w-12 h-12 rounded-sm overflow-hidden border border-slate-200 shrink-0 bg-white">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={existingProofUrl} alt="Preview" className="w-full h-full object-cover" />
@@ -900,7 +1030,7 @@ export function LoyalisPresenceCorrectionPanel({
                         {uploadProgress !== null ? `Mengunggah (${uploadProgress}%)...` : 'Menyimpan...'}
                       </>
                     ) : (
-                      editingRequestId ? 'Simpan Perubahan' : isRange ? `Kirim ${range.dates.length} Hari Izin Sakit` : 'Kirim Pengajuan'
+                      editingRequestId ? 'Simpan Perubahan' : isRange ? `Kirim ${range.dates.length} Hari ${workflowCopy.rangeButtonLabel}` : 'Kirim Pengajuan'
                     )}
                   </Button>
                 </div>
@@ -914,12 +1044,10 @@ export function LoyalisPresenceCorrectionPanel({
               <div className="mb-4">
                 <CardTitle className="text-base font-extrabold text-slate-850 tracking-wide uppercase flex items-center gap-2">
                   <Clock className="w-5 h-5 text-indigo-500" />
-                  {workflowMode === 'sick_leave' ? 'Riwayat Izin Sakit' : 'Riwayat Koreksi Presensi'}
+                  {workflowCopy.historyTitle}
                 </CardTitle>
                 <CardDescription className="text-xs text-slate-450 mt-1">
-                  {workflowMode === 'sick_leave'
-                    ? 'Daftar izin sakit yang Anda ajukan.'
-                    : 'Pengajuan koreksi presensi yang ditampilkan untuk akun Anda. Data yang dihapus tetap tersimpan untuk audit.'}
+                  {workflowCopy.historyDescription}
                 </CardDescription>
               </div>
 
@@ -929,7 +1057,7 @@ export function LoyalisPresenceCorrectionPanel({
                 <div className="py-16 text-center border border-dashed border-slate-100 rounded-md text-slate-400">
                   <HelpCircle className="w-10 h-10 mx-auto mb-2 text-slate-300" />
                   <p className="text-xs font-bold">
-                    {workflowMode === 'sick_leave' ? 'Belum ada pengajuan izin sakit.' : 'Belum ada pengajuan koreksi presensi.'}
+                    {workflowCopy.emptyHistory}
                   </p>
                 </div>
               ) : (
@@ -948,7 +1076,11 @@ export function LoyalisPresenceCorrectionPanel({
                           <span className="text-xs font-bold text-slate-700 font-mono">
                             {formatPresenceDate(req.date, { day: 'numeric', month: 'short', year: 'numeric' })}
                           </span>
-                          {req.type === 'izin_resmi' ? (
+                          {req.type === 'dinas_luar' ? (
+                            <span className="text-[10px] bg-sky-100/80 text-sky-700 px-1.5 py-0.5 rounded-sm font-bold">
+                              Surat Tugas / Dinas Luar
+                            </span>
+                          ) : req.type === 'izin_resmi' ? (
                             <span className="text-[10px] bg-emerald-100/60 text-emerald-700 px-1.5 py-0.5 rounded-sm font-bold">
                               {workflowMode === 'sick_leave' ? 'Izin Sakit' : 'Izin Resmi'}
                             </span>

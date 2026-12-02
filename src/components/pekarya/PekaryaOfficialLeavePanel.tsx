@@ -44,6 +44,10 @@ import {
   expandLeaveDateRange,
   submitLeaveRange,
 } from '@/lib/leaveDateRange';
+import {
+  filterOpenPeriodsFromPrevious,
+  jakartaTodayDate,
+} from '@/lib/payroll/leavePeriodWindow';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -139,12 +143,17 @@ export function PekaryaOfficialLeavePanel(props: {
     autoSaveDraft = true,
     workflowMode = 'all',
   } = props;
+  const today = useMemo(() => jakartaTodayDate(), []);
+  const currentPeriod = useMemo(() => pekaryaPayrollPeriodForDate(today), [today]);
   const availablePeriods = useMemo(
     () =>
-      openPeriods.filter(
-        (item) => item.period >= ATTENDANCE_PAYROLL_START_PERIOD,
+      filterOpenPeriodsFromPrevious(
+        openPeriods.filter(
+          (item) => item.period >= ATTENDANCE_PAYROLL_START_PERIOD,
+        ),
+        currentPeriod,
       ).sort((left, right) => left.period.localeCompare(right.period)),
-    [openPeriods],
+    [openPeriods, currentPeriod],
   );
   const [date, setDate] = useState('');
   // Optional last day of a multi-day izin resmi; empty means just `date`.
@@ -209,7 +218,9 @@ export function PekaryaOfficialLeavePanel(props: {
     setMessage('Draft telah dibuang.');
   }, [employeeId]);
 
-  const defaultDate = availablePeriods[availablePeriods.length - 1]?.startDate || '';
+  const defaultDate = availablePeriods.some((item) => item.period === currentPeriod)
+    ? today
+    : availablePeriods[availablePeriods.length - 1]?.startDate || '';
   const effectiveDate = date || defaultDate;
   const period = effectiveDate ? pekaryaPayrollPeriodForDate(effectiveDate) : '';
   const selectedPeriodData = useMemo(

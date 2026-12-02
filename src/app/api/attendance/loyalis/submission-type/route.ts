@@ -182,7 +182,8 @@ export async function POST(request: NextRequest) {
         decisionReason: null, decidedAt: null, decidedBy: null, approvedAmount: 0, approvedPayType: null,
       };
       const targetAfter = targetKind === 'correction' ? { ...common, date: leaveDate, period,
-        type: 'izin_resmi', checkInTime: '07:30', checkOutTime: '14:00', rejectionReason: null }
+        type: nextType === 'dinas_luar' ? 'dinas_luar' : 'izin_resmi',
+        checkInTime: '07:30', checkOutTime: '14:00', rejectionReason: null }
         : targetKind === 'paid_leave' ? { ...common, leaveDate, period, year,
           serviceDate: annualEmployee!.serviceDate, qualifyingDate: annualEmployee!.qualifyingDate, schemaVersion: 1 }
           : { ...common, dayOffDate: leaveDate, dayOffPeriod: period, workedDate, workedPeriod: workedDate.slice(0, 7),

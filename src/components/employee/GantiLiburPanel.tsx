@@ -35,6 +35,10 @@ import {
 import { isDateOnly } from '@/lib/payroll/annualPaidLeave';
 import { isFridayDate } from '@/lib/payroll/attendance';
 import {
+  evaluateForwardLeaveDateWindow,
+  type ForwardLeaveDateIssue,
+} from '@/lib/payroll/leavePeriodWindow';
+import {
   GANTI_LIBUR_MAX_DAYS_PER_WEEK,
   closestGantiLiburOffDay,
   gantiLiburSubmitIssue,
@@ -63,7 +67,21 @@ interface GantiLiburResponse {
   today: string;
   offDayMonths: string[];
   offDayDates: string[];
+  closedPeriods?: string[];
   requests: GantiLiburRequest[];
+}
+
+function dayOffWindowMessage(issue: ForwardLeaveDateIssue | null): string {
+  switch (issue) {
+    case 'before_previous_month':
+      return 'Tanggal ganti libur hanya dapat memilih mulai bulan sebelumnya jika periode payroll masih terbuka.';
+    case 'previous_month_closed':
+      return 'Periode payroll bulan sebelumnya sudah ditutup.';
+    case 'period_closed':
+      return 'Periode payroll pada tanggal ganti libur ini sudah ditutup.';
+    default:
+      return '';
+  }
 }
 
 function statusLabel(status: GantiLiburStatus): string {
@@ -253,6 +271,17 @@ export function GantiLiburPanel() {
   const dayOffHint = isDateOnly(dayOffDate) && isOffDay(dayOffDate)
     ? gantiLiburSubmitIssueMessage('day_off_not_working_day')
     : '';
+  const dayOffWindow = data && isDateOnly(dayOffDate)
+    ? evaluateForwardLeaveDateWindow({
+        leaveDate: dayOffDate,
+        currentMonth: data.today.slice(0, 7),
+        closedPeriods: data.closedPeriods || [],
+        periodsLoaded: true,
+      })
+    : null;
+  const dayOffPeriodHint = dayOffWindow && !dayOffWindow.allowed
+    ? dayOffWindowMessage(dayOffWindow.issue)
+    : '';
   const weekUsage = isDateOnly(dayOffDate)
     ? gantiLiburWeekUsage(requests, dayOffDate, existingForWorkedDate?.id)
     : null;
@@ -262,6 +291,7 @@ export function GantiLiburPanel() {
     data &&
       bothDatesValid &&
       !issue &&
+      !dayOffPeriodHint &&
       reason.trim().length <= 500 &&
       !uploadingFiles &&
       !failedFiles,
@@ -460,6 +490,9 @@ export function GantiLiburPanel() {
                 )}
                 {dayOffHint && (
                   <p className="text-sm font-semibold text-amber-700">{dayOffHint}</p>
+                )}
+                {!dayOffHint && dayOffPeriodHint && (
+                  <p className="text-sm font-semibold text-rose-700">{dayOffPeriodHint}</p>
                 )}
                 {weekUsage !== null && !dayOffHint && (
                   <p

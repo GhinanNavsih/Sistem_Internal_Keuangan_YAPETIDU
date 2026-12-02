@@ -187,3 +187,67 @@ test('stratum thresholds follow the working-day count', () => {
   assert.equal(calculateLoyalisPresenceStratum(10_140, 'worked', 26, 6.5).stratum, 1);
   assert.equal(calculateLoyalisPresenceStratum(12_000, 'worked', 26, 6.5).absenceMinutes, 0);
 });
+
+test('approved dinas_luar stamps DINAS LUAR full workday (07:30-14:00) and avoids double overlay', () => {
+  const workingDays = 26;
+  const logs = [
+    ...Array.from({ length: 25 }, (_, i) =>
+      row(`${String(i + 1).padStart(2, '0')}-10-2026`, 'MASUK', '07:30', '14:00'),
+    ),
+    row('26-10-2026', 'TIDAK HADIR', '', ''),
+  ];
+  const absentEntry = {
+    ...calculateLoyalisPresenceStratum(25 * 390, 'worked', workingDays, 6.5),
+    dailyLogs: logs,
+  };
+  assert.equal(absentEntry.stratum, 2);
+
+  const dinasCorrection = correction({
+    id: 'dl-2026-10-26',
+    date: '2026-10-26',
+    type: 'dinas_luar',
+    checkInTime: null,
+    checkOutTime: null,
+  });
+
+  const result = applyApprovedCorrectionsToLoyalisEntry({
+    entry: absentEntry,
+    corrections: [dinasCorrection],
+    expectedHours: 6.5,
+    workingDays,
+    mode: 'worked',
+    isOffDay: noOffDays,
+  });
+
+  assert.equal(result.minutes, 26 * 390);
+  assert.equal(result.absenceMinutes, 0);
+  assert.equal(result.stratum, 1);
+  assert.equal(result.netBonus, 250_000);
+  assert.equal(result.absentDaysCount, 0);
+
+  assert.ok(result.dailyLogs);
+  const updatedRow = result.dailyLogs.find((r) => r.Tanggal === '26-10-2026');
+  assert.equal(updatedRow?.['Jam kerja'], 'DINAS LUAR');
+  assert.equal(updatedRow?.['Scan masuk'], '07:30');
+  assert.equal(updatedRow?.['Scan pulang'], '14:00');
+  assert.equal(updatedRow?.scanMasukAuto, false);
+  assert.equal(updatedRow?.scanPulangAuto, false);
+  assert.equal(updatedRow?.appliedCorrectionId, 'dl-2026-10-26');
+
+  // Re-applying with an admin-adjusted scan keeps the existing stamped correction intact.
+  const manuallyAdjusted = {
+    ...result,
+    dailyLogs: result.dailyLogs.map((r) =>
+      r.Tanggal === '26-10-2026' ? { ...r, 'Scan pulang': '13:45' } : r,
+    ),
+  };
+  const secondPass = applyApprovedCorrectionsToLoyalisEntry({
+    entry: manuallyAdjusted,
+    corrections: [dinasCorrection],
+    expectedHours: 6.5,
+    workingDays,
+    mode: 'worked',
+    isOffDay: noOffDays,
+  });
+  assert.equal(secondPass, manuallyAdjusted);
+});

@@ -233,6 +233,17 @@ function DailyPresenceLogDetails({
                       ? duration * 27.5
                       : 0;
                   const payType = typeof log.payType === 'string' ? log.payType : '';
+                  const workStatus =
+                    typeof log['Jam kerja'] === 'string'
+                      ? log['Jam kerja'].trim().toUpperCase()
+                      : '';
+                  const loyalisStatusLabel =
+                    source === 'loyalis' &&
+                    (workStatus === 'DINAS LUAR' ||
+                      workStatus === 'CUTI' ||
+                      workStatus === 'GANTI LIBUR')
+                      ? workStatus
+                      : '';
 
                   return (
                     <tr key={logIdx} className="hover:bg-slate-50/50">
@@ -240,6 +251,17 @@ function DailyPresenceLogDetails({
                         <div>{dailyPresenceDate(log.date ?? log.Tanggal ?? log.tanggal)}</div>
                         {isPekaryaUpload && payType && (
                           <div className="mt-0.5 text-[9px] font-semibold text-indigo-600">{payType}</div>
+                        )}
+                        {loyalisStatusLabel && (
+                          <div
+                            className={`mt-0.5 text-[9px] font-semibold ${
+                              loyalisStatusLabel === 'DINAS LUAR'
+                                ? 'text-sky-700'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            {loyalisStatusLabel}
+                          </div>
                         )}
                       </td>
                       <td className="px-1 py-1.5 text-center font-mono text-[10px] sm:text-[11px]">

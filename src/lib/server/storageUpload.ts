@@ -5,13 +5,19 @@ import { HttpError } from '@/lib/server/auth';
 export function assertValidProofFile(
   file: unknown,
   maxBytes: number,
-  { allowPdf = false }: { allowPdf?: boolean } = {},
+  {
+    allowPdf = false,
+    allowAnyFile = false,
+  }: { allowPdf?: boolean; allowAnyFile?: boolean } = {},
 ): asserts file is File {
   if (!(file instanceof File)) {
     throw new HttpError(400, 'Berkas wajib disertakan.');
   }
   if (file.size < 1 || file.size > maxBytes) {
     throw new HttpError(400, `Ukuran berkas harus di antara 1 byte dan ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+  }
+  if (allowAnyFile) {
+    return;
   }
   const contentType = file.type || '';
   const isImage = contentType.startsWith('image/');

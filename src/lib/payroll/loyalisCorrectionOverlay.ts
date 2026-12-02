@@ -6,6 +6,7 @@ import {
   type LoyalisPaidLeaveEntry,
 } from './loyalisPaidLeave';
 import { recalculateLoyalisSummary } from './loyalisPresenceSummary';
+import { isFullDayCorrectionType } from './presenceCorrections';
 
 /**
  * First period whose approved presence corrections are re-applied on top of
@@ -14,7 +15,13 @@ import { recalculateLoyalisSummary } from './loyalisPresenceSummary';
  */
 export const LOYALIS_CORRECTION_OVERLAY_START_PERIOD = '2026-10';
 
-const OVERLAY_CORRECTION_TYPES = new Set(['tap_in', 'tap_out', 'both', 'izin_resmi']);
+const OVERLAY_CORRECTION_TYPES = new Set([
+  'tap_in',
+  'tap_out',
+  'both',
+  'izin_resmi',
+  'dinas_luar',
+]);
 const DAY_CREDIT_STATUSES = new Set(Object.values(LOYALIS_DAY_CREDIT_WORK_STATUS));
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -91,14 +98,15 @@ export function applyApprovedCorrectionsToDailyLogs<T extends LoyalisPaidLeaveDa
 
     const existingScanIn = String(existing?.['Scan masuk'] || '');
     const existingScanOut = String(existing?.['Scan pulang'] || '');
+    const isFullDay = isFullDayCorrectionType(correction.type);
     const checkIn =
-      correction.type === 'izin_resmi'
+      isFullDay
         ? '07:30'
         : correction.type !== 'tap_out'
           ? correction.checkInTime || '07:30'
           : existingScanIn;
     const checkOut =
-      correction.type === 'izin_resmi'
+      isFullDay
         ? '14:00'
         : correction.type !== 'tap_in'
           ? correction.checkOutTime || '14:00'
@@ -107,7 +115,7 @@ export function applyApprovedCorrectionsToDailyLogs<T extends LoyalisPaidLeaveDa
     const nextRow = {
       ...(existing || {}),
       Tanggal: dateKey,
-      'Jam kerja': 'MASUK',
+      'Jam kerja': correction.type === 'dinas_luar' ? 'DINAS LUAR' : 'MASUK',
       'Scan masuk': checkIn,
       'Scan pulang': checkOut,
       scanMasukAuto: correction.type === 'tap_out' ? Boolean(existing?.scanMasukAuto) : false,

@@ -46,6 +46,12 @@ import {
   expandLeaveDateRange,
   submitLeaveRange,
 } from '@/lib/leaveDateRange';
+import {
+  evaluateForwardLeaveDateWindow,
+  jakartaTodayDate,
+  paidLeaveYearRange,
+  type ForwardLeaveDateIssue,
+} from '@/lib/payroll/leavePeriodWindow';
 
 interface PaidLeaveResponse {
   employee: {
@@ -67,13 +73,17 @@ interface PaidLeaveResponse {
   requests: AnnualPaidLeaveRequest[];
 }
 
-function jakartaToday(): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
+function forwardLeaveIssueMessage(issue: ForwardLeaveDateIssue): string {
+  switch (issue) {
+    case 'invalid_date':
+      return 'Tanggal cuti tidak valid.';
+    case 'before_previous_month':
+      return 'Pengajuan cuti hanya dapat memilih tanggal mulai bulan sebelumnya jika periode payroll masih terbuka.';
+    case 'previous_month_closed':
+      return 'Periode payroll bulan sebelumnya sudah ditutup; pilih bulan berjalan atau mendatang.';
+    case 'period_closed':
+      return 'Periode payroll pada tanggal cuti tersebut sudah ditutup.';
+  }
 }
 
 function statusLabel(status: AnnualPaidLeaveRequest['status']): string {
@@ -104,7 +114,8 @@ function formatDate(date: string): string {
 }
 
 export function PaidLeavePanel() {
-  const today = useMemo(() => jakartaToday(), []);
+  const today = useMemo(() => jakartaTodayDate(), []);
+  const currentMonth = today.slice(0, 7);
   const currentYear = Number(today.slice(0, 4));
   const [year, setYear] = useState(currentYear);
   const [leaveDate, setLeaveDate] = useState(today);
@@ -115,6 +126,8 @@ export function PaidLeavePanel() {
   // The request the reason and files were last filled in from ('' for none).
   const [filledFrom, setFilledFrom] = useState('');
   const [data, setData] = useState<PaidLeaveResponse | null>(null);
+  const [openPayrollMonths, setOpenPayrollMonths] = useState<string[]>([]);
+  const [periodsLoaded, setPeriodsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [workingLabel, setWorkingLabel] = useState('');
@@ -125,11 +138,21 @@ export function PaidLeavePanel() {
     setLoading(true);
     setError('');
     try {
-      const response = await authenticatedJson<PaidLeaveResponse>(
-        `/api/employee/paid-leave?year=${year}`,
-        { method: 'GET' },
-      );
+      const [response, periodsResponse] = await Promise.all([
+        authenticatedJson<PaidLeaveResponse>(
+          `/api/employee/paid-leave?year=${year}`,
+          { method: 'GET' },
+        ),
+        authenticatedJson<{ openPeriods: { period: string }[] }>(
+          '/api/payroll/periods',
+          { method: 'GET' },
+        ).catch(() => null),
+      ]);
       setData(response);
+      if (periodsResponse) {
+        setOpenPayrollMonths((periodsResponse.openPeriods || []).map((item) => item.period));
+        setPeriodsLoaded(true);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Data cuti gagal dimuat.');
     } finally {
@@ -209,6 +232,45 @@ export function PaidLeavePanel() {
         suratResmiPaths(files).join('|') !==
           (pendingRequest.attachments || []).map((item) => item.path).join('|')),
   );
+  const datePeriodCheck = useMemo(
+    () =>
+      evaluateForwardLeaveDateWindow({
+        leaveDate,
+        currentMonth,
+        openPeriods: openPayrollMonths,
+        periodsLoaded,
+      }),
+    [leaveDate, currentMonth, openPayrollMonths, periodsLoaded],
+  );
+  const previousMonthOpen = datePeriodCheck.previousMonthOpen;
+  const { yearOptions, minDate, maxDate } = useMemo(
+    () => paidLeaveYearRange({ today, year, previousMonthOpen }),
+    [today, year, previousMonthOpen],
+  );
+  const datePeriodIssue = useMemo(() => {
+    if (pendingRequest || approvedRequest) return null;
+    if (!isDateOnly(leaveDate)) return null;
+    const datesToCheck = isRange ? newRangeDates : [leaveDate];
+    for (const day of datesToCheck) {
+      const check = evaluateForwardLeaveDateWindow({
+        leaveDate: day,
+        currentMonth,
+        openPeriods: openPayrollMonths,
+        periodsLoaded,
+      });
+      if (!check.allowed && check.issue !== 'invalid_date') return check.issue;
+    }
+    return null;
+  }, [
+    pendingRequest,
+    approvedRequest,
+    leaveDate,
+    isRange,
+    newRangeDates,
+    currentMonth,
+    openPayrollMonths,
+    periodsLoaded,
+  ]);
   // The pending request already holds its day, so only new requests are held
   // to the entitlement and balance.
   const canSubmit = Boolean(
@@ -217,9 +279,10 @@ export function PaidLeavePanel() {
       proofReady &&
       (pendingRequest
         ? pendingRequestChanged
-        : isRange
-          ? !range.error && rangeWithinBalance
-          : !range.error && !approvedRequest && eligibleForSelectedDate && underSelectedDateLimit),
+        : !datePeriodIssue &&
+          (isRange
+            ? !range.error && rangeWithinBalance
+            : !range.error && !approvedRequest && eligibleForSelectedDate && underSelectedDateLimit)),
   );
 
   const submitOne = async (date: string) => {
@@ -324,8 +387,6 @@ export function PaidLeavePanel() {
     }
   };
 
-  const yearOptions = [currentYear, currentYear + 1];
-
   return (
     <>
       <Card className="overflow-hidden rounded-md border-emerald-200 bg-white shadow-sm">
@@ -355,11 +416,21 @@ export function PaidLeavePanel() {
               value={String(year)}
               onValueChange={(value) => {
                 const nextYear = Number(value);
+                const nextBounds = paidLeaveYearRange({
+                  today,
+                  year: nextYear,
+                  previousMonthOpen,
+                });
                 setYear(nextYear);
                 setEndDate('');
-                setLeaveDate((current) =>
-                  current.startsWith(`${nextYear}-`) ? current : `${nextYear}-01-01`,
-                );
+                setLeaveDate((current) => {
+                  if (current >= nextBounds.minDate && current <= nextBounds.maxDate) {
+                    return current;
+                  }
+                  return today >= nextBounds.minDate && today <= nextBounds.maxDate
+                    ? today
+                    : nextBounds.minDate;
+                });
               }}
             >
               <SelectTrigger id="paid-leave-year" className="h-14 w-full rounded-sm px-4 text-base font-bold">
@@ -401,8 +472,8 @@ export function PaidLeavePanel() {
                 <Input
                   id="paid-leave-date"
                   type="date"
-                  min={`${year}-01-01`}
-                  max={`${year}-12-31`}
+                  min={minDate}
+                  max={maxDate}
                   value={leaveDate}
                   disabled={working}
                   onChange={(event) => {
@@ -411,6 +482,11 @@ export function PaidLeavePanel() {
                   }}
                   className="rounded-sm border-slate-200"
                 />
+                {datePeriodIssue && (
+                  <p className="text-sm font-semibold text-rose-700">
+                    {forwardLeaveIssueMessage(datePeriodIssue)}
+                  </p>
+                )}
               </div>
 
               {rangeAvailable && (
@@ -422,7 +498,7 @@ export function PaidLeavePanel() {
                     setError('');
                   }}
                   min={leaveDate}
-                  max={`${year}-12-31`}
+                  max={maxDate}
                   dayCount={newRangeDates.length}
                   error={range.error}
                   disabled={working}

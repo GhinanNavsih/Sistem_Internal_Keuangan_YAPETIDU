@@ -80,6 +80,7 @@ export function LeaveDateRangeEndField({
   error,
   disabled,
   noun,
+  hideHint = false,
 }: {
   id: string;
   value: string;
@@ -91,6 +92,7 @@ export function LeaveDateRangeEndField({
   error: LeaveRangeError | null;
   disabled?: boolean;
   noun: string;
+  hideHint?: boolean;
 }) {
   return (
     <LeaveRangeDisclosure
@@ -117,9 +119,9 @@ export function LeaveDateRangeEndField({
           <p className="text-sm font-semibold text-slate-700">
             {dayCount} hari {noun} akan diajukan sekaligus, satu pengajuan untuk setiap tanggal.
           </p>
-        ) : (
+        ) : !hideHint ? (
           <p className="text-xs text-slate-500">Pilih tanggal terakhir {noun}.</p>
-        )}
+        ) : null}
       </div>
     </LeaveRangeDisclosure>
   );

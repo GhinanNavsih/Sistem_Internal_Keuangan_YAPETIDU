@@ -3,10 +3,11 @@ import admin, { adminDb, adminStorage } from '@/lib/firebase-admin';
 import {
   EMPLOYEE_CANCEL_REASON,
   employeeRemovalAction,
+  isFullDayCorrectionType,
   isPresenceCorrectionType,
   parseDateOnly,
 } from '@/lib/payroll/presenceCorrections';
-import { assertPeriodAcceptsInput, jakartaToday } from '@/lib/server/payrollPeriod';
+import { assertPeriodAcceptsInput, jakartaToday, shiftPeriod } from '@/lib/server/payrollPeriod';
 import {
   errorResponse,
   HttpError,
@@ -91,27 +92,34 @@ export async function PUT(request: NextRequest) {
     const type = body.type;
     const currentPeriod = jakartaToday().slice(0, 7);
     const period = date.slice(0, 7);
-    // Izin sakit (izin_resmi) may be edited for any earlier month whose payroll
+    // Full-day leave/duty requests (izin_resmi, dinas_luar) may be edited for
+    // the current month or the immediately previous month while its payroll
     // period is still open; the transaction below refuses closed periods.
     // Corrections stay on the current month, and nothing reaches into the future.
-    const periodAllowed = type === 'izin_resmi' ? period <= currentPeriod : period === currentPeriod;
+    const previousPeriod = shiftPeriod(currentPeriod, -1);
+    const isFullDay = isFullDayCorrectionType(type);
+    const periodAllowed = isFullDay
+      ? period === currentPeriod || period === previousPeriod
+      : period === currentPeriod;
     if (!periodAllowed) {
       throw new HttpError(
         400,
-        type === 'izin_resmi'
-          ? 'Pengajuan izin sakit hanya diizinkan untuk periode payroll yang belum ditutup.'
-          : 'Pengajuan koreksi hanya diizinkan untuk periode bulan berjalan.',
+        type === 'dinas_luar'
+          ? 'Pengajuan surat tugas / dinas luar hanya diizinkan untuk bulan berjalan atau bulan sebelumnya yang periode payroll-nya belum ditutup.'
+          : type === 'izin_resmi'
+            ? 'Pengajuan izin sakit hanya diizinkan untuk bulan berjalan atau bulan sebelumnya yang periode payroll-nya belum ditutup.'
+            : 'Pengajuan koreksi hanya diizinkan untuk periode bulan berjalan.',
       );
     }
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
     if (!reason) throw new HttpError(400, 'Keterangan wajib diisi.');
 
-    const checkInTime = type === 'izin_resmi'
+    const checkInTime = isFullDay
       ? '07:30'
       : type === 'tap_out'
         ? null
         : parseClockTime(body.checkInTime, 'Jam masuk');
-    const checkOutTime = type === 'izin_resmi'
+    const checkOutTime = isFullDay
       ? '14:00'
       : type === 'tap_in'
         ? null
@@ -167,7 +175,10 @@ export async function PUT(request: NextRequest) {
       );
 
       const duplicate = duplicateSnapshot.docs.find(
-        (document) => document.id !== requestId && document.data().hiddenFromEmployee !== true,
+        (document) =>
+          document.id !== requestId &&
+          document.data().hiddenFromEmployee !== true &&
+          !document.data().typeChangedTo,
       );
       if (duplicate) {
         throw new HttpError(409, 'Tanggal ini sudah memiliki pengajuan. Pilih tanggal lain.');
