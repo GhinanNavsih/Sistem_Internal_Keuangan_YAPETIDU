@@ -19,9 +19,9 @@ type AutosaveState = 'idle' | 'scheduled' | 'saving' | 'saved' | 'error';
 type BusyAction = '' | 'upload' | 'load' | 'save' | 'approve' | 'revoke' | 'delete';
 type KjmSection = 'classification' | 'lecturers' | 'calculation';
 const KJM_SECTION_OPTIONS: Array<{ key: KjmSection; label: string }> = [
-  { key: 'classification', label: '1. Bedakan Mata Kuliah' },
-  { key: 'lecturers', label: '2. Periksa dosen & rincian' },
-  { key: 'calculation', label: '3. Periksa perhitungan & setujui' },
+  { key: 'classification', label: 'Bedakan Mata Kuliah' },
+  { key: 'lecturers', label: 'Periksa dosen & rincian' },
+  { key: 'calculation', label: 'Periksa perhitungan & setujui' },
 ];
 const rupiah = (n: number) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(n);
 const inputClass = 'border border-slate-200 rounded-sm px-3 py-2 bg-white text-sm disabled:bg-slate-100 w-full';
@@ -739,8 +739,8 @@ function KjmContent() {
     {(busy === 'load' || busy === 'upload') ? <KjmDraftSkeleton /> : draft && review && <>
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-100 bg-white p-2 shadow-sm">
         <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tahapan KJM">
-          {KJM_SECTION_OPTIONS.map(section => <button key={section.key} id={`kjm-tab-${section.key}`} type="button" role="tab" aria-selected={activeKjmSection === section.key} aria-controls={`kjm-panel-${section.key}`} onClick={() => setActiveKjmSection(section.key)} className={`flex items-center gap-2 rounded-sm px-3 py-2 text-sm font-semibold transition-colors ${activeKjmSection === section.key ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-700'}`}>
-            <span className={`flex h-6 w-6 items-center justify-center rounded-sm text-xs ${activeKjmSection === section.key ? 'bg-white/20' : 'bg-slate-100 text-slate-500'}`}>{section.label.slice(0, 1)}</span>
+          {KJM_SECTION_OPTIONS.map((section, idx) => <button key={section.key} id={`kjm-tab-${section.key}`} type="button" role="tab" aria-selected={activeKjmSection === section.key} aria-controls={`kjm-panel-${section.key}`} onClick={() => setActiveKjmSection(section.key)} className={`flex items-center gap-2 rounded-sm px-3 py-2 text-sm font-semibold transition-colors ${activeKjmSection === section.key ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-700'}`}>
+            <span className={`flex h-6 w-6 items-center justify-center rounded-sm text-xs ${activeKjmSection === section.key ? 'bg-white/20' : 'bg-slate-100 text-slate-500'}`}>{idx + 1}</span>
             {section.label}
             {section.key === 'lecturers' && review.issues.length > 0 && <span className={`rounded-sm px-1.5 py-0.5 text-xs ${activeKjmSection === section.key ? 'bg-white/20' : 'bg-amber-100 text-amber-700'}`}>{review.issues.length}</span>}
           </button>)}
