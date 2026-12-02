@@ -91,6 +91,9 @@ async function main() {
   const otherEdits = { ...other.edits, consortiumReviewed: true, courses: Object.fromEntries(other.courses.map((course: { id: string }) => [course.id, { consortium: false }])) };
   await command({ action: 'save', id: secondId, revision: other.revision, edits: otherEdits }); other = await load(secondId);
   assert.equal((await command({ action: 'approve', id: secondId, revision: other.revision, reviewHash: other.reviewHash, confirmed: true })).status, 409, 'same semester employee cannot be paid from a second source');
+  assert.equal((await command({ action: 'delete', id: secondId, revision: other.revision })).status, 200, 'draft with claims held by another approved import can still be deleted');
+  assert.equal((await adminDb.doc(`KjmImports/${secondId}`).get()).exists, false);
+  assert.equal((await adminDb.collection('KjmPaymentClaims').get()).size, 1, 'deleting another draft must preserve existing approved claims');
   // Exercise deployed-rules shape with an authenticated client, not Admin SDK.
   const directWrite = await fetch(`http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/projects/demo-kjm/databases/(default)/documents/VakasiTambahan/KJM_${id}?updateMask.fieldPaths=totalPayout`, {
     method: 'PATCH', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify({ fields: { totalPayout: { integerValue: '999' } } }),

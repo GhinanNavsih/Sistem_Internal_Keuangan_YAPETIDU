@@ -114,18 +114,18 @@ export async function POST(request: NextRequest) {
           if (projection.status === 'approved') throw new HttpError(409, 'Impor masih terhubung ke KJM yang disetujui. Batalkan persetujuannya terlebih dahulu.');
           if (projection.sourceKjmImportId !== id) throw new HttpError(409, 'Proyeksi KJM tidak cocok dengan impor ini. Penghapusan dibatalkan.');
         }
-        if (claimSnapshots.some((claim) => claim.exists && claim.data()?.importId !== id)) {
-          throw new HttpError(409, 'Klaim pembayaran KJM tidak cocok dengan impor ini. Penghapusan dibatalkan.');
-        }
+        // KjmPaymentClaims is keyed by semester + employeeId across imports, so claims owned by
+        // another approved import must neither block deleting this draft nor be deleted by it.
+        const ownClaimSnapshots = claimSnapshots.filter((claim) => claim.exists && claim.data()?.importId === id);
         tx.delete(ref);
         if (projectionSnapshot.exists) tx.delete(projectionRef);
-        claimSnapshots.forEach((claim) => { if (claim.exists) tx.delete(claim.ref); });
+        ownClaimSnapshots.forEach((claim) => tx.delete(claim.ref));
         tx.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, {
           action: 'KJM_DELETE', entityType: 'KjmImports', entityId: id,
           reason: 'Admin menghapus impor KJM draft sebelum pembayaran',
           before: { revision: before.revision, status: before.status, period: before.period, semester: before.semester,
             fileName: before.fileName, sourceRows: before.courses.length, reviewHash: before.reviewHash },
-          after: null, metadata: { deleted: true, projectionDeleted: projectionSnapshot.exists, claimsDeleted: claimSnapshots.filter((claim) => claim.exists).length },
+          after: null, metadata: { deleted: true, projectionDeleted: projectionSnapshot.exists, claimsDeleted: ownClaimSnapshots.length },
         }));
         return { id, period: before.period, status: 'deleted' as const, revision: before.revision };
       }
