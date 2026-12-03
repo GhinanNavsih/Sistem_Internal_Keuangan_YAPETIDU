@@ -322,6 +322,21 @@ async function main() {
   assert.equal(count('ANNUAL_PAID_LEAVE_AUTO_APPLIED'), 8);
   assert.equal(count('ANNUAL_PAID_LEAVE_AUTO_RELEASED'), 3);
 
+  // ── Each transaction reads only its own employee's rows. Losing every row
+  // in a saved month must release the cuti, not read as a month never saved.
+  const october = db.doc('LoyalisPresence/2026_10');
+  await october.update({
+    'entries.L4': {
+      employeeId: 'L4', minutes: 0, absenceMinutes: 390,
+      dailyLogs: [{ Tanggal: '01-10-2026', 'Jam kerja': 'TIDAK HADIR' }],
+    },
+  });
+  assert.deepEqual(resultOf((await run('2026-10')).body, 'L4')?.covered, ['2026-10-01']);
+  await october.update({ entries: { L1: { employeeId: 'L1', dailyLogs: [] } } });
+  const removed = await run('2026-10');
+  assert.deepEqual(resultOf(removed.body, 'L4')?.released, ['2026-10-01'], JSON.stringify(removed.body));
+  assert.equal(await usedDays('L4'), 0);
+
   console.log('Loyalis auto-leave emulator checks passed.');
 }
 

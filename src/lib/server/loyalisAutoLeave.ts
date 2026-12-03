@@ -84,6 +84,7 @@ async function reconcileEmployee(
   const slipRef = adminDb
     .collection('PayrollSlipStates')
     .doc(`${period.replace('-', '_')}_${employee.id}`);
+  const presenceEntryPath = new admin.firestore.FieldPath('entries', employee.id);
 
   await adminDb.runTransaction(async (transaction) => {
     const [requestsSnapshot, balanceSnapshot, slipSnapshot, gantiLiburSnapshot, correctionsSnapshot,
@@ -102,7 +103,14 @@ async function reconcileEmployee(
         ),
         transaction.get(adminDb.collection('PayrollPeriods').doc(period)),
         transaction.get(annualCalendarRef(period)),
-        ...loyalisPresenceRefs(period).map((reference) => transaction.get(reference)),
+        // Only this employee's rows: the month's document holds every Loyalis,
+        // and downloading it whole per employee made a refresh take a minute.
+        ...loyalisPresenceRefs(period).map(async (reference) => {
+          const [snapshot] = await transaction.getAll(reference, {
+            fieldMask: [presenceEntryPath],
+          });
+          return snapshot;
+        }),
       ]);
 
     result.covered = [];
