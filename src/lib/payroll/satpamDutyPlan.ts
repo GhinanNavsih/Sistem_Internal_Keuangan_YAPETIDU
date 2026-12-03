@@ -791,6 +791,14 @@ export function classifySatpamDutyAssignments(input: {
   const actualEmployeeIds = new Set(
     input.primaryAssignments.map((assignment) => assignment.employeeId),
   );
+  const resolveFallbackCoveredEmployeeId = (
+    explicitCoveredEmployeeId: string | null | undefined,
+    plannedEmployeeId: string | null | undefined,
+  ): string | null =>
+    explicitCoveredEmployeeId ||
+    (plannedEmployeeId && !actualEmployeeIds.has(plannedEmployeeId)
+      ? plannedEmployeeId
+      : null);
   if (input.pos9GuardIds && input.pos9GuardIds.size > 0) {
     input.primaryAssignments.forEach((assignment) => {
       if (
@@ -804,14 +812,18 @@ export function classifySatpamDutyAssignments(input: {
   const classified: SatpamClassifiedAssignment[] =
     input.primaryAssignments.map((assignment): SatpamClassifiedAssignment => {
     if (isCrossTeamPos9(assignment)) {
+      const payType = resolveCrossTeamPos9PayType(assignment.shiftType);
       anomalies.push('ACTUAL_ROSTER_DIFFERS');
       return {
         ...assignment,
         assignmentKind: 'primary' as const,
-        payType: resolveCrossTeamPos9PayType(assignment.shiftType),
+        payType,
         coveredEmployeeId:
-          resolveCrossTeamPos9PayType(assignment.shiftType) === 'Lembur Cover'
-            ? assignment.coveredEmployeeId || null
+          payType === 'Lembur Cover'
+            ? resolveFallbackCoveredEmployeeId(
+                assignment.coveredEmployeeId,
+                plannedPos9EmployeeId,
+              )
             : null,
         scheduleRelation: 'cross_team_pos9',
       };
@@ -827,10 +839,10 @@ export function classifySatpamDutyAssignments(input: {
         payType,
         coveredEmployeeId:
           payType === 'Lembur Cover'
-            ? assignment.coveredEmployeeId ||
-              (plannedEmployeeForPost && !actualEmployeeIds.has(plannedEmployeeForPost)
-                ? plannedEmployeeForPost
-                : null)
+            ? resolveFallbackCoveredEmployeeId(
+                assignment.coveredEmployeeId,
+                plannedEmployeeForPost,
+              )
             : null,
         scheduleRelation: 'external_substitution',
       };
@@ -864,10 +876,10 @@ export function classifySatpamDutyAssignments(input: {
         payType,
         coveredEmployeeId:
           payType === 'Lembur Cover'
-            ? assignment.coveredEmployeeId ||
-              (plannedEmployeeForPost && !actualEmployeeIds.has(plannedEmployeeForPost)
-                ? plannedEmployeeForPost
-                : null)
+            ? resolveFallbackCoveredEmployeeId(
+                assignment.coveredEmployeeId,
+                plannedEmployeeForPost,
+              )
             : null,
         scheduleRelation:
           !isMovedToAnotherPlannedPost
@@ -883,10 +895,10 @@ export function classifySatpamDutyAssignments(input: {
       ...assignment,
       assignmentKind: 'primary' as const,
       payType: 'Lembur Cover' as const,
-      coveredEmployeeId:
-        plannedEmployeeForPost && !actualEmployeeIds.has(plannedEmployeeForPost)
-          ? plannedEmployeeForPost
-          : null,
+      coveredEmployeeId: resolveFallbackCoveredEmployeeId(
+        assignment.coveredEmployeeId,
+        plannedEmployeeForPost,
+      ),
       scheduleRelation:
         assignment.employeeId === input.planDay!.offDutyEmployeeId
           ? ('off_duty_cover' as const)

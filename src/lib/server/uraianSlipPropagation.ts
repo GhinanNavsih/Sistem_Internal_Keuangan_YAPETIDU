@@ -31,6 +31,7 @@ import { reconcileAndLoadLoyalisPresence } from '@/lib/server/loyalisPresence';
 import { ensurePekaryaAutoLeave } from '@/lib/server/pekaryaAutoLeave';
 import { assertAutoLeaveReady, autoLeaveStateRef } from '@/lib/server/automaticLeavePosting';
 import { employeeInPayrollPeriod } from '@/lib/employeeConversion';
+import { AUTO_ABSENCE_LEAVE_START_PERIOD } from '@/lib/payroll/autoAbsenceLeave';
 import { attendancePublicationMatchesPolicy, pekaryaSingleScanPolicy } from '@/lib/payroll/attendance';
 import { pekaryaPublicationId } from '@/lib/server/attendanceStore';
 
@@ -272,8 +273,11 @@ export async function propagateUraianToDraftSlips(
 ): Promise<PropagationResult> {
   let expectedAutoRevision = 0;
   if (command.scope === 'pekarya') {
-    if (!options.autoLeaveReconciled) {
-      await ensurePekaryaAutoLeave(command.periodToken, actor, [command.jobCategory]);
+    if (!options.autoLeaveReconciled && command.periodToken >= AUTO_ABSENCE_LEAVE_START_PERIOD) {
+      const stateBefore = await autoLeaveStateRef(command.periodToken, command.jobCategory).get();
+      if (!stateBefore.exists || stateBefore.data()?.dirty === true) {
+        await ensurePekaryaAutoLeave(command.periodToken, actor, [command.jobCategory]);
+      }
     }
     await assertAutoLeaveReady(command.periodToken, [command.jobCategory]);
     expectedAutoRevision = Number((await autoLeaveStateRef(command.periodToken, command.jobCategory).get()).data()?.revision || 0);

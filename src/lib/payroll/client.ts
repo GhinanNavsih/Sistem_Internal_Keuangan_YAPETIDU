@@ -192,6 +192,29 @@ export interface UraianPropagationSummary {
   immutable?: number;
 }
 
+export const URAIAN_PROPAGATION_FALLBACK_NOTE =
+  ' Namun slip gaji belum diperbarui — buka Payroll › Refresh Massal.';
+
+export function formatUraianPropagationNote(
+  summary?: UraianPropagationSummary | null,
+): string {
+  const data = summary || {};
+  const updated = data.updated || 0;
+  const blocked = (data.blocked_status || 0) + (data.immutable || 0);
+
+  const sentences: string[] = [];
+  if (updated > 0) sentences.push(`${updated} slip draf ikut diperbarui.`);
+  if (blocked > 0) {
+    sentences.push(
+      `${blocked} slip sudah diverifikasi/dikunci sehingga tidak diubah — perubahan ditandai untuk ditinjau Badan Keuangan.`,
+    );
+  }
+  if (data.period_closed) {
+    sentences.push('Periode sudah ditutup, slip tidak diubah.');
+  }
+  return sentences.length > 0 ? ` ${sentences.join(' ')}` : '';
+}
+
 /**
  * Pushes a just-saved Uraian rekap (or Loyalis presence run) onto the draft
  * slips for that period and returns a sentence to append to the save toast.
@@ -230,24 +253,10 @@ export async function pushUraianToSlips(command: {
         }),
       },
     );
-    const summary = result.summary || {};
-    const updated = summary.updated || 0;
-    const blocked = (summary.blocked_status || 0) + (summary.immutable || 0);
-
-    const sentences: string[] = [];
-    if (updated > 0) sentences.push(`${updated} slip draf ikut diperbarui.`);
-    if (blocked > 0) {
-      sentences.push(
-        `${blocked} slip sudah diverifikasi/dikunci sehingga tidak diubah — perubahan ditandai untuk ditinjau Badan Keuangan.`,
-      );
-    }
-    if (summary.period_closed) {
-      sentences.push('Periode sudah ditutup, slip tidak diubah.');
-    }
-    return { ok: true, note: sentences.length > 0 ? ` ${sentences.join(' ')}` : '' };
+    return { ok: true, note: formatUraianPropagationNote(result.summary) };
   } catch (err) {
     console.error('Gagal menerapkan rekap uraian ke slip gaji:', err);
-    return { ok: false, note: ' Namun slip gaji belum diperbarui — buka Payroll › Refresh Massal.' };
+    return { ok: false, note: URAIAN_PROPAGATION_FALLBACK_NOTE };
   }
 }
 

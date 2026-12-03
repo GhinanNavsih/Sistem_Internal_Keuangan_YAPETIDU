@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { markAutoLeaveDirty, prepareAutomaticLeaveRefund, writeAutomaticLeaveRefund } from '@/lib/server/automaticLeavePosting';
+import {
+  autoLeaveStateRef,
+  markAutoLeaveDirty,
+  prepareAutomaticLeaveRefund,
+  writeAutomaticLeaveRefund,
+} from '@/lib/server/automaticLeavePosting';
 import { ensurePekaryaAutoLeave } from '@/lib/server/pekaryaAutoLeave';
+import { propagateUraianToDraftSlips } from '@/lib/server/uraianSlipPropagation';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import { ACTIVITY_REVIEW_ROLES } from '@/lib/payroll/roles';
@@ -32,6 +38,7 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  type AuthenticatedProfile,
 } from '@/lib/server/auth';
 import {
   assertPeriodAcceptsInput,
@@ -357,6 +364,28 @@ function parseAuditorEditCommand(raw: unknown): AuditorEditCommand {
     assignments,
     ...(expectedReports ? { expectedReports } : {}),
   };
+}
+
+async function reconcileSatpamPeriodAfterShiftChange(
+  period: string,
+  actor: AuthenticatedProfile,
+  changedEmployeeIds: readonly string[],
+): Promise<void> {
+  const autoLeaveSummary = await ensurePekaryaAutoLeave(
+    period,
+    actor,
+    ['SATPAM'],
+    changedEmployeeIds,
+  );
+  // ensurePekaryaAutoLeave's refreshDerived already invokes
+  // syncSatpamDutyReconciliation when SATPAM auto-leave is dirty. Only run it
+  // explicitly for pre-2026-09 periods or if dirty remained true.
+  const needsExplicitSync =
+    !autoLeaveSummary.applicable ||
+    (await autoLeaveStateRef(period, 'SATPAM').get()).data()?.dirty === true;
+  if (needsExplicitSync) {
+    await syncSatpamDutyReconciliation(period, actor.uid);
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -1027,18 +1056,29 @@ export async function POST(request: NextRequest) {
         createdAt: now,
       });
 
+      const changedEmployeeIds = Array.from(
+        new Set(
+          reports
+            .map((report) => String(report.employeeId || ''))
+            .filter(Boolean),
+        ),
+      );
       return {
         occurrenceId: command.occurrenceId,
         approved: totalApprovedCount,
         declined: totalDeclinedCount,
         period,
+        changedEmployeeIds,
         idempotent: false,
       };
     });
 
-    if (result.period) {
-      await ensurePekaryaAutoLeave(result.period, actor, ['SATPAM']);
-      await syncSatpamDutyReconciliation(result.period, actor.uid);
+    if (result.period && !result.idempotent) {
+      await reconcileSatpamPeriodAfterShiftChange(
+        result.period,
+        actor,
+        result.changedEmployeeIds || [],
+      );
     }
     return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
@@ -1542,14 +1582,32 @@ export async function PUT(request: NextRequest) {
               ? classifiedPrimary[primaryClassificationIndex++]
               : classifiedExtra[extraClassificationIndex++];
           if (!classified) return assignment;
+          const original = assignment.reportId
+            ? oldReportById.get(assignment.reportId)
+            : undefined;
+          // Approved shifts, newly added primary rows from the modal, and
+          // admin-corrected pending rows carry an explicit pay-type decision;
+          // preserve it instead of overwriting with the default plan classifier.
+          const preserveExplicitPayType =
+            assignment.assignmentKind === 'primary' &&
+            (isApprovedEditBranch ||
+              !assignment.reportId ||
+              Boolean(original?.payTypeCorrectedAt));
+          const resolvedShiftType = preserveExplicitPayType
+            ? assignment.shiftType
+            : classified.payType;
           return {
             ...assignment,
-            shiftType: classified.payType,
+            shiftType: resolvedShiftType,
             coveredEmployeeId:
-              classified.coveredEmployeeId || undefined,
+              resolvedShiftType === 'Lembur Cover'
+                ? assignment.coveredEmployeeId ||
+                  classified.coveredEmployeeId ||
+                  undefined
+                : undefined,
             overtimeReason:
-              classified.payType === 'Lembur Cover'
-                ? 'Pengganti petugas sesuai rencana dinas'
+              resolvedShiftType === 'Lembur Cover'
+                ? assignment.overtimeReason || 'Pengganti petugas sesuai rencana dinas'
                 : assignment.overtimeReason,
           };
         });
@@ -1644,9 +1702,20 @@ export async function PUT(request: NextRequest) {
           message: 'Petugas tambahan atau kategori upahnya belum sesuai.',
         });
       }
+      const isUntouchedApprovedRow = (assignment: AuditorEditAssignment) => {
+        if (!isApprovedEditBranch || !assignment.reportId) return false;
+        const original = oldReportById.get(assignment.reportId);
+        return Boolean(
+          original &&
+            original.employeeId === assignment.employeeId &&
+            original.shiftType === assignment.shiftType &&
+            original.postId === assignment.postId,
+        );
+      };
       if (
         canonicalAssignments.some(
           (assignment) =>
+            !isUntouchedApprovedRow(assignment) &&
             assignment.assignmentKind === 'primary' &&
             (assignment.shiftType === 'Harian' ||
               assignment.shiftType === 'Jumat & Libur') &&
@@ -1744,10 +1813,25 @@ export async function PUT(request: NextRequest) {
           (anomaly) => anomaly.severity === 'blocking',
         );
         if (blockingAnomalies.length > 0) {
+          const formatBlockingAnomaly = (
+            anomaly: (typeof blockingAnomalies)[number],
+          ) => {
+            if (!anomaly.assignmentIndexes?.length) return anomaly.message;
+            const postLabels = Array.from(
+              new Set(
+                anomaly.assignmentIndexes
+                  .map((index) => primaryAssignments[index]?.postId)
+                  .filter((postId): postId is SatpamPostId => Boolean(postId)),
+              ),
+            );
+            return postLabels.length > 0
+              ? `${anomaly.message} (${postLabels.join(', ')})`
+              : anomaly.message;
+          };
           throw new HttpError(
             409,
             `Koreksi tidak dapat langsung disetujui: ${blockingAnomalies
-              .map((anomaly) => anomaly.message)
+              .map(formatBlockingAnomaly)
               .join(' ')}`,
           );
         }
@@ -1925,6 +2009,46 @@ export async function PUT(request: NextRequest) {
         : oldReportSnapshots.filter(
             (snapshot) => snapshot.exists && !retainedReportIds.has(snapshot.id),
           );
+      const dutyDateChanged = String(before.dutyDate || '') !== command.dutyDate;
+      const changedEmployeeIds = Array.from(
+        new Set(
+          (dutyDateChanged
+            ? [
+                ...canonicalAssignments.map((assignment) => assignment.employeeId),
+                ...oldReportSnapshots.map((snapshot) =>
+                  String(snapshot.data()?.employeeId || ''),
+                ),
+              ]
+            : [
+                ...canonicalAssignments.flatMap((assignment) => {
+                  const original = assignment.reportId
+                    ? oldReportById.get(assignment.reportId)
+                    : undefined;
+                  if (!original) return [assignment.employeeId];
+                  const statusChanged =
+                    isApprovedEditBranch && original.status !== 'approved';
+                  const employeeChanged =
+                    String(original.employeeId || '') !== assignment.employeeId;
+                  const shiftTypeChanged =
+                    String(original.shiftType || '') !== assignment.shiftType;
+                  if (statusChanged || employeeChanged || shiftTypeChanged) {
+                    return [
+                      assignment.employeeId,
+                      String(original.employeeId || ''),
+                    ];
+                  }
+                  return [];
+                }),
+                ...removedApprovedSnapshots.map((snapshot) =>
+                  String(snapshot.data()?.employeeId || ''),
+                ),
+                ...removedPendingSnapshots.map((snapshot) =>
+                  String(snapshot.data()?.employeeId || ''),
+                ),
+              ]
+          ).filter(Boolean),
+        ),
+      );
       if (isApprovedEditBranch) {
         // Only rows the auditor actually dropped are removed. Untouched
         // declined rows and kept/modified approved rows (overwritten below
@@ -2257,23 +2381,63 @@ export async function PUT(request: NextRequest) {
         revision,
         anomalies: uniqueAnomalies,
         affectedEmployeeIds,
+        changedEmployeeIds,
         affectedPeriods,
+        isApprovedEdit: isApprovedEditBranch,
         idempotent: false,
       };
     });
 
-    const periodsToReconcile = result.affectedPeriods?.length
-      ? result.affectedPeriods
-      : [
-          String(
-            (
-              await adminDb.collection('ShiftOccurrences').doc(command.occurrenceId).get()
-            ).data()?.payrollPeriod || '',
-          ),
-        ].filter(Boolean);
-    for (const period of periodsToReconcile) {
-      await ensurePekaryaAutoLeave(period, actor, ['SATPAM']);
-      await syncSatpamDutyReconciliation(period, actor.uid);
+    if (!result.idempotent) {
+      const periodsToReconcile = result.affectedPeriods?.length
+        ? result.affectedPeriods
+        : [
+            String(
+              (
+                await adminDb.collection('ShiftOccurrences').doc(command.occurrenceId).get()
+              ).data()?.payrollPeriod || '',
+            ),
+          ].filter(Boolean);
+      for (const period of periodsToReconcile) {
+        await reconcileSatpamPeriodAfterShiftChange(
+          period,
+          actor,
+          result.changedEmployeeIds || [],
+        );
+      }
+      if (result.isApprovedEdit) {
+        let propagationSummary: Record<string, number> | null = null;
+        let propagationFailed = false;
+        for (const period of periodsToReconcile) {
+          try {
+            const prop = await propagateUraianToDraftSlips(
+              {
+                scope: 'pekarya',
+                periodKey: period.replace('-', '_'),
+                periodToken: period,
+                jobCategory: 'SATPAM',
+                requestId: `${command.requestId}__${period}`,
+              },
+              actor,
+              { autoLeaveReconciled: true },
+            );
+            if (period === periodsToReconcile[periodsToReconcile.length - 1]) {
+              propagationSummary = prop.summary;
+            }
+          } catch (propError) {
+            console.error('Error propagating Satpam Uraian to draft slips:', propError);
+            propagationFailed = true;
+          }
+        }
+        return Response.json(
+          {
+            ...result,
+            propagationSummary: propagationFailed ? null : propagationSummary,
+            propagationFailed,
+          },
+          { headers: { 'Cache-Control': 'no-store' } },
+        );
+      }
     }
     return Response.json(result, {
       headers: { 'Cache-Control': 'no-store' },

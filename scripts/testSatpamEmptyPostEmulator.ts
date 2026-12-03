@@ -293,6 +293,83 @@ async function main() {
   assert.ok(restoredReport);
   assert.equal((await db.doc(`PayrollLedgerEntries/${restoredReport.id}`).get()).data()?.amount, 12_500);
   assert.equal((await db.doc('UraianGaji/2026_09_SATPAM').get()).data()?.entries[employeeIds[2]].counts.harian, 1);
+
+  // Regression check for the reported bug: filling an empty Pos 2 with an
+  // off-duty roster guard selected as Harian on an approved shift that already
+  // has Lembur Cover assignments must preserve Harian on Pos 2 and keep each
+  // existing Lembur Cover's coveredEmployeeId instead of failing with
+  // COVER_DETAILS_INCOMPLETE.
+  const preCoverOccurrence = (await db.doc(`ShiftOccurrences/${occurrenceId}`).get()).data()!;
+  const preCoverReports = await Promise.all(
+    preCoverOccurrence.reportIds.map((reportId: string) =>
+      db.doc(`ActivityReports/${reportId}`).get(),
+    ),
+  );
+  const coverPos5 = preCoverReports.find((snapshot) => snapshot.data()?.postId === 'Pos 5')!;
+  await db.doc(`ActivityReports/${coverPos5.id}`).update({
+    shiftType: 'Lembur Cover',
+    coveredEmployeeId: employeeIds[9],
+    fee: 50_000,
+  });
+  await db.doc(`PayrollSlipStates/2026_09_${employeeIds[9]}`).set({
+    employeeId: employeeIds[9],
+    period: '2026_09',
+    status: 'draft',
+    earnings: [{ label: 'Gaji Pokok', amount: 1_000_000 }],
+    deductions: [],
+    revision: 1,
+  });
+  const fillPos2Response = await call(PUT, 'PUT', {
+    requestId: 'fill-empty-pos2-with-existing-cover',
+    occurrenceId,
+    expectedRevision: preCoverOccurrence.revision,
+    dutyDate,
+    shiftName,
+    reason: 'Pos 2 diisi Guard 10 (Harian) saat Pos 5 berstatus Lembur Cover.',
+    expectedReports: await currentReportExpectation(),
+    assignments: [
+      ...preCoverReports.map((snapshot) => {
+        const data = snapshot.data()!;
+        const isPos5 = data.postId === 'Pos 5';
+        return {
+          reportId: snapshot.id,
+          assignmentKind: 'primary',
+          postId: data.postId,
+          employeeId: data.employeeId,
+          shiftType: isPos5 ? 'Lembur Cover' : data.shiftType,
+          ...(isPos5 ? { coveredEmployeeId: employeeIds[9] } : {}),
+        };
+      }),
+      {
+        assignmentKind: 'primary',
+        postId: 'Pos 2',
+        employeeId: employeeIds[9],
+        shiftType: 'Harian',
+      },
+    ],
+  });
+  assert.deepEqual(fillPos2Response.changedEmployeeIds, [employeeIds[9]]);
+  assert.equal(fillPos2Response.propagationFailed, false);
+  assert.equal(fillPos2Response.propagationSummary?.updated, 1);
+  const updatedPos2Slip = (await db.doc(`PayrollSlipStates/2026_09_${employeeIds[9]}`).get()).data()!;
+  assert.ok(
+    updatedPos2Slip.earnings.some(
+      (row: { label: string; amount: number }) =>
+        row.label === 'Vakasi Harian' && row.amount === 12_500,
+    ),
+  );
+  const postCoverOccurrence = (await db.doc(`ShiftOccurrences/${occurrenceId}`).get()).data()!;
+  const postCoverReports = await Promise.all(
+    postCoverOccurrence.reportIds.map((reportId: string) =>
+      db.doc(`ActivityReports/${reportId}`).get(),
+    ),
+  );
+  const filledPos2 = postCoverReports.find((snapshot) => snapshot.data()?.postId === 'Pos 2');
+  const preservedPos5 = postCoverReports.find((snapshot) => snapshot.data()?.postId === 'Pos 5');
+  assert.equal(filledPos2?.data()?.shiftType, 'Harian');
+  assert.equal(preservedPos5?.data()?.shiftType, 'Lembur Cover');
+  assert.equal(preservedPos5?.data()?.coveredEmployeeId, employeeIds[9]);
+
   console.log('Satpam No Petugas pending, approved, and restore checks passed.');
 }
 

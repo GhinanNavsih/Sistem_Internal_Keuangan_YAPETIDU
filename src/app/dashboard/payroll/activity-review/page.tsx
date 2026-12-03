@@ -101,7 +101,10 @@ import {
   ApiError,
   authenticatedJson,
   createFinancialRequestId,
+  formatUraianPropagationNote,
   propagateUraianToSlips,
+  URAIAN_PROPAGATION_FALLBACK_NOTE,
+  type UraianPropagationSummary,
 } from '@/lib/payroll/client';
 import { canReviewAllActivityCategories } from '@/lib/payroll/roles';
 import {
@@ -1856,7 +1859,10 @@ function ActivityReviewPageContent() {
     isActionLoadingRef.current = true;
     setSavingAddSatpam(true);
     try {
-      await authenticatedJson('/api/satpam/shifts/review', {
+      const putResult = await authenticatedJson<{
+        propagationSummary?: UraianPropagationSummary | null;
+        propagationFailed?: boolean;
+      }>('/api/satpam/shifts/review', {
         method: 'PUT',
         body: JSON.stringify({
           requestId: createFinancialRequestId('satpam_shift_add'),
@@ -1876,15 +1882,19 @@ function ActivityReviewPageContent() {
       setAddSatpamEmployeeId('');
       setAddSatpamEmployeeOptions([]);
       setAddSatpamReason('');
+      isActionLoadingRef.current = false;
+      setSavingAddSatpam(false);
       fetchActivities();
       try {
-        // The server owns Satpam shift reconciliation. This client-side step
-        // only propagates the refreshed Uraian totals onto draft slips.
-        const propagationNote = await propagateUraianToSlips({
-          scope: 'pekarya',
-          period,
-          jobCategory: 'SATPAM',
-        });
+        const propagationNote = putResult.propagationFailed
+          ? URAIAN_PROPAGATION_FALLBACK_NOTE
+          : putResult.propagationSummary !== undefined
+            ? formatUraianPropagationNote(putResult.propagationSummary)
+            : await propagateUraianToSlips({
+                scope: 'pekarya',
+                period,
+                jobCategory: 'SATPAM',
+              });
         if (propagationNote) setSuccessMsg(`${label}${propagationNote}`);
       } catch (syncErr) {
         console.error('Error propagating payslip after adding Satpam:', syncErr);
@@ -1901,6 +1911,7 @@ function ActivityReviewPageContent() {
   // ── Satpam Pay-Type Correction (super_admin/satker_head; approved assignments) ──
   const openPayTypeEditor = async (item: ActivityReport) => {
     setErrorMsg('');
+    setSavingPayType(false);
     setPayTypeTarget(item);
     setPayTypeValue(
       SATPAM_EDITABLE_PAY_TYPES.includes(item.shiftType || '')
@@ -2013,6 +2024,12 @@ function ActivityReviewPageContent() {
     isActionLoadingRef.current = true;
     setSavingPayType(true);
     try {
+      let putResult:
+        | {
+            propagationSummary?: UraianPropagationSummary | null;
+            propagationFailed?: boolean;
+          }
+        | undefined;
       if (clearingPost || fillingEmptyPost) {
         const occurrenceId = payTypeTarget.sourceOccurrenceId;
         const postId = payTypeTarget.postId;
@@ -2061,7 +2078,10 @@ function ActivityReviewPageContent() {
           throw new Error('Laporan shift sudah berubah. Muat ulang halaman sebelum menyimpan koreksi pos.');
         }
 
-        await authenticatedJson('/api/satpam/shifts/review', {
+        putResult = await authenticatedJson<{
+          propagationSummary?: UraianPropagationSummary | null;
+          propagationFailed?: boolean;
+        }>('/api/satpam/shifts/review', {
           method: 'PUT',
           body: JSON.stringify({
             requestId: createFinancialRequestId('satpam_empty_post'),
@@ -2118,23 +2138,25 @@ function ActivityReviewPageContent() {
         payTypeTarget.payrollPeriod || (dutyDate ? pekaryaPayrollPeriodForDate(dutyDate) : '');
       setSuccessMsg(changeSummary);
       setPayTypeTarget(null);
+      // Release modal saving/lock state before background slip propagation so
+      // reopening another post never inherits a stuck spinner.
+      isActionLoadingRef.current = false;
+      setSavingPayType(false);
       fetchActivities();
       try {
         // A pending report isn't counted anywhere yet (syncSatpamDutyReconciliation
         // only scans status==='approved' reports), so there is no fresher Uraian
         // rekap to push onto draft slips until this report is actually approved.
         if (period && !isPendingTarget) {
-          // The server already recomputed the Satpam shift columns in the
-          // Uraian rekap via syncSatpamDutyReconciliation, which is the sole
-          // owner of those columns — re-running the client syncActivityToPayslip
-          // here would recount the same shifts with different dedup rules and
-          // overwrite the server's numbers. Only push the rekap onto draft
-          // slips, which the server does not do.
-          const propagationNote = await propagateUraianToSlips({
-            scope: 'pekarya',
-            period,
-            jobCategory: 'SATPAM',
-          });
+          const propagationNote = putResult?.propagationFailed
+            ? URAIAN_PROPAGATION_FALLBACK_NOTE
+            : putResult?.propagationSummary !== undefined
+              ? formatUraianPropagationNote(putResult.propagationSummary)
+              : await propagateUraianToSlips({
+                  scope: 'pekarya',
+                  period,
+                  jobCategory: 'SATPAM',
+                });
           if (propagationNote) setSuccessMsg(`${changeSummary}${propagationNote}`);
         }
       } catch (syncErr) {
@@ -4140,7 +4162,7 @@ function ActivityReviewPageContent() {
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-bold text-slate-500 uppercase">Petugas</Label>
-              <Select value={payTypeEmployeeId || 'none'} onValueChange={(v) => { if (v && v !== 'none') setPayTypeEmployeeId(v); }}>
+              <Select disabled={savingPayType} value={payTypeEmployeeId || 'none'} onValueChange={(v) => { if (v && v !== 'none') setPayTypeEmployeeId(v); }}>
                 <SelectTrigger className="h-11 w-full rounded-sm border-slate-200 bg-white text-sm font-bold">
                   <SelectValue>
                     {payTypeEmployeeId === NO_PETUGAS_VALUE
@@ -4180,7 +4202,7 @@ function ActivityReviewPageContent() {
             </div>
             {payTypeEmployeeId !== NO_PETUGAS_VALUE && <div className="space-y-1.5">
               <Label className="text-xs font-bold text-slate-500 uppercase">Kategori Upah</Label>
-              <Select value={payTypeValue} onValueChange={(v) => v && setPayTypeValue(v)}>
+              <Select disabled={savingPayType} value={payTypeValue} onValueChange={(v) => v && setPayTypeValue(v)}>
                 <SelectTrigger className="h-11 w-full rounded-sm border-slate-200 bg-white text-sm font-bold">
                   <SelectValue>
                     {payTypeValue} · {fmtRp(payTypeRates?.[payTypeValue as keyof typeof payTypeRates] || 0)}
@@ -4198,7 +4220,7 @@ function ActivityReviewPageContent() {
             {payTypeEmployeeId !== NO_PETUGAS_VALUE && payTypeValue === 'Lembur Cover' && (
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold text-slate-500 uppercase">Petugas yang Digantikan</Label>
-                <Select value={payTypeCovered || 'none'} onValueChange={(v) => setPayTypeCovered(v === 'none' ? '' : (v || ''))}>
+                <Select disabled={savingPayType} value={payTypeCovered || 'none'} onValueChange={(v) => setPayTypeCovered(v === 'none' ? '' : (v || ''))}>
                   <SelectTrigger className="h-11 w-full rounded-sm border-slate-200 bg-white text-sm font-bold">
                     <SelectValue>
                       {satpamEmployeeDirectory.find((e) => e.id === payTypeCovered)?.name || '-- Pilih Petugas --'}
@@ -4282,6 +4304,7 @@ function ActivityReviewPageContent() {
             <div className="space-y-1.5">
               <Label className="text-xs font-bold uppercase text-slate-500">Pos Tambahan</Label>
               <Select
+                disabled={savingAddSatpam}
                 value={addSatpamPostId || 'none'}
                 onValueChange={(value) => {
                   if (value) setAddSatpamPostId(value === 'none' ? '' : value);
@@ -4313,6 +4336,7 @@ function ActivityReviewPageContent() {
                 </div>
               ) : (
                 <Select
+                  disabled={savingAddSatpam}
                   value={addSatpamEmployeeId || 'none'}
                   onValueChange={(value) => {
                     if (value) setAddSatpamEmployeeId(value === 'none' ? '' : value);

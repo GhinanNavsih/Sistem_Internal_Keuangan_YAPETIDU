@@ -874,3 +874,49 @@ test('same-date Ketua Shift registrations are active conflict sources', () => {
     false,
   );
 });
+
+test('off_duty_cover preserves explicit coveredEmployeeId and cross_team_pos9 falls back to absent planned Pos 9 guard', () => {
+  const [planDay] = generatePlan('2026-08-01', '2026-08-08').generatedDays;
+  const movedPlannedGuard = planDay.assignments[0].employeeId;
+  const movedToPost = planDay.assignments[1].postId;
+  const otherTeamPos9 = 'SAT-99';
+
+  const result = classifySatpamDutyAssignments({
+    planDay,
+    primaryAssignments: [
+      {
+        postId: planDay.assignments[0].postId,
+        employeeId: planDay.offDutyEmployeeId,
+        shiftType: 'Lembur Cover',
+        coveredEmployeeId: planDay.assignments[1].employeeId,
+      },
+      {
+        postId: movedToPost,
+        employeeId: movedPlannedGuard,
+      },
+      ...planDay.assignments.slice(2).map((assignment) =>
+        assignment.postId === SATPAM_FIXED_POST_ID
+          ? {
+              postId: SATPAM_FIXED_POST_ID,
+              employeeId: otherTeamPos9,
+              shiftType: 'Lembur Cover' as const,
+            }
+          : assignment,
+      ),
+    ],
+    regularPayType: 'Harian',
+    teamRosterEmployeeIds: new Set(roster),
+    pos9GuardIds: new Set([fixedPost9EmployeeId, otherTeamPos9]),
+  });
+
+  assert.equal(result.assignments[0]?.payType, 'Lembur Cover');
+  assert.equal(
+    result.assignments[0]?.coveredEmployeeId,
+    planDay.assignments[1].employeeId,
+  );
+  const crossTeamPos9 = result.assignments.find(
+    (assignment) => assignment.postId === SATPAM_FIXED_POST_ID,
+  );
+  assert.equal(crossTeamPos9?.payType, 'Lembur Cover');
+  assert.equal(crossTeamPos9?.coveredEmployeeId, fixedPost9EmployeeId);
+});

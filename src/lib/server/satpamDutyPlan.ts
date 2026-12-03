@@ -139,6 +139,7 @@ export interface SatpamDutyReconciliationView {
     annualPaidLeaveCount: number;
     annualPaidLeaveHarianCount: number;
     annualPaidLeavePremiumCount: number;
+    approvedShiftCounts: SatpamApprovedShiftCounts;
     eligibleForBonus: false;
     bonusAmount: 0;
   }>;
@@ -625,8 +626,32 @@ export async function buildSatpamDutyReconciliation(
       (plan) => plan.reconciliationEmployeeIds || plan.rosterEmployeeIds,
     ),
   );
+  // External substitutes have no planned duties, but retain their reviewed work.
+  // Reuse the period's ActivityReports snapshot instead of re-querying it in syncSatpamDutyReconciliation.
+  const externalShiftCountsByEmployee = new Map<string, SatpamApprovedShiftCounts>();
+  const countedExternalSources = new Set<string>();
+  for (const snapshot of reportSnapshots) {
+    const report = snapshot.data();
+    const employeeId = String(report.employeeId || '');
+    if (!employeeId || plannedEmployeeIds.has(employeeId)) continue;
+    if (report.status !== 'approved' || !isSatpamShiftPayReport(report) || report.payrollExcludedByApprovedLeave === true) continue;
+    const source = String(report.sourceLedgerEntryId || snapshot.id);
+    if (countedExternalSources.has(source)) continue;
+    countedExternalSources.add(source);
+    const counts = externalShiftCountsByEmployee.get(employeeId) || emptySatpamShiftCounts();
+    if (report.shiftType === 'Harian') counts.harian += 1;
+    if (report.shiftType === 'Jumat & Libur') counts.jumatLibur += 1;
+    if (report.shiftType === 'Lembur Sendiri') counts.lemburSendiri += 1;
+    if (report.shiftType === 'Lembur Cover') counts.lemburCover += 1;
+    externalShiftCountsByEmployee.set(employeeId, counts);
+  }
   const unassignedExternalEmployees = Array.from(
-    new Set([...extraDutyEmployeeIds, ...annualPaidLeaveEmployeeIds, ...gantiLiburCounts.keys()]),
+    new Set([
+      ...extraDutyEmployeeIds,
+      ...annualPaidLeaveEmployeeIds,
+      ...gantiLiburCounts.keys(),
+      ...externalShiftCountsByEmployee.keys(),
+    ]),
   )
     .filter((employeeId) => !plannedEmployeeIds.has(employeeId))
     .map((employeeId) => ({
@@ -645,6 +670,8 @@ export async function buildSatpamDutyReconciliation(
       annualPaidLeavePremiumCount: Number(
         annualPaidLeaveCounts.get(employeeId)?.premium || 0,
       ),
+      approvedShiftCounts:
+        externalShiftCountsByEmployee.get(employeeId) || emptySatpamShiftCounts(),
       eligibleForBonus: false as const,
       bonusAmount: 0 as const,
     }));
@@ -672,23 +699,8 @@ export async function syncSatpamDutyReconciliation(
   for (const plan of view.plans) {
     for (const employee of plan.employees) shiftCountsByEmployee.set(employee.employeeId, employee.approvedShiftCounts);
   }
-  // External substitutes have no planned duties, but retain their reviewed work.
-  const externalReports = await adminDb.collection('ActivityReports').where('period', '==', period).get();
-  const countedExternalSources = new Set<string>();
-  for (const snapshot of externalReports.docs) {
-    const report = snapshot.data();
-    const employeeId = String(report.employeeId || '');
-    if (!employeeId || view.plans.some((plan) => plan.employees.some((employee) => employee.employeeId === employeeId))) continue;
-    if (report.status !== 'approved' || !isSatpamShiftPayReport(report) || report.payrollExcludedByApprovedLeave === true) continue;
-    const source = String(report.sourceLedgerEntryId || snapshot.id);
-    if (countedExternalSources.has(source)) continue;
-    countedExternalSources.add(source);
-    const counts = shiftCountsByEmployee.get(employeeId) || emptySatpamShiftCounts();
-    if (report.shiftType === 'Harian') counts.harian += 1;
-    if (report.shiftType === 'Jumat & Libur') counts.jumatLibur += 1;
-    if (report.shiftType === 'Lembur Sendiri') counts.lemburSendiri += 1;
-    if (report.shiftType === 'Lembur Cover') counts.lemburCover += 1;
-    shiftCountsByEmployee.set(employeeId, counts);
+  for (const external of view.unassignedExternalEmployees) {
+    shiftCountsByEmployee.set(external.employeeId, external.approvedShiftCounts);
   }
   const now = admin.firestore.FieldValue.serverTimestamp();
   const uraianRef = adminDb

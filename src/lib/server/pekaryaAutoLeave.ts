@@ -233,7 +233,7 @@ async function reconcileEmployee(period: string, employeeId: string, source: Sou
 /** Refresh only regular attendance already written to the rekap. Writing a new
  * or stale import into it is the automatic attendance sync's job
  * (`pekaryaAttendanceSync.ts`), which runs after this reconciliation. */
-async function refreshDerived(period: string, category: string, actor: AutomaticLeaveActor, source: Sources) {
+async function refreshDerived(period: string, category: string, actor: AutomaticLeaveActor, source: Sources | null) {
   const stateRef = autoLeaveStateRef(period, category);
   const state = await stateRef.get();
   if (!state.data()?.dirty) return;
@@ -242,6 +242,7 @@ async function refreshDerived(period: string, category: string, actor: Automatic
     await syncSatpamDutyReconciliation(period, actor.uid, { autoLeaveRevision: revision });
     return;
   }
+  if (!source) throw new Error('Sumber presensi diperlukan untuk menyegarkan rekap Pekarya.');
   const view = await buildPekaryaAttendanceView(period, category, { allowMissingActiveImport: true });
   const publicationRef = adminDb.doc(`PekaryaAttendancePublications/${pekaryaPublicationId(period, category)}`);
   const uraianRef = adminDb.doc(`UraianGaji/${period.replace('-', '_')}_${category}`);
@@ -293,37 +294,51 @@ export async function reconcilePekaryaAutoLeave(period: string, actor: Automatic
   if (period < AUTO_ABSENCE_LEAVE_START_PERIOD || isPeriodClosed((await adminDb.doc(`PayrollPeriods/${period}`).get()).data())) {
     return { period, applicable: false, note: 'Periode sebelum 2026-09 atau sudah ditutup.', results: [] };
   }
-  const source = await prepareSources(period);
   const categories = options.categories || PEKARYA_JOB_CATEGORIES;
-  const previousRequests = await adminDb.collection('AnnualPaidLeaveRequests').where('period', '==', period).get();
-  const autoEmployees = new Set(previousRequests.docs.filter((doc) => doc.data().source === 'auto_absence' && doc.data().status === 'approved').map((doc) => String(doc.data().employeeId)));
-  const employees = source.snapshots[0].docs.filter((doc) =>
-    ((doc.data().employment?.status === 'active' && doc.data().flags?.isActive !== false && doc.data().flags?.isPayrollEligible !== false) || autoEmployees.has(doc.id)) &&
-    categories.includes(jobCategoryForPayrollPeriod(doc.data(), period).trim().toUpperCase()) &&
-    (!options.employeeIds || options.employeeIds.includes(doc.id)));
+  // When a Satpam shift edit touched zero employees that affect auto-leave,
+  // skip the 4-month source scan and go straight to refreshing derived Uraian.
+  const skipEmployeeScan =
+    Array.isArray(options.employeeIds) &&
+    options.employeeIds.length === 0 &&
+    categories.every((category) => category === 'SATPAM');
+  const source = skipEmployeeScan ? null : await prepareSources(period);
+  const previousRequests = skipEmployeeScan
+    ? null
+    : await adminDb.collection('AnnualPaidLeaveRequests').where('period', '==', period).get();
+  const autoEmployees = new Set((previousRequests?.docs || []).filter((doc) => doc.data().source === 'auto_absence' && doc.data().status === 'approved').map((doc) => String(doc.data().employeeId)));
+  const employees = source
+    ? source.snapshots[0].docs.filter((doc) =>
+        ((doc.data().employment?.status === 'active' && doc.data().flags?.isActive !== false && doc.data().flags?.isPayrollEligible !== false) || autoEmployees.has(doc.id)) &&
+        categories.includes(jobCategoryForPayrollPeriod(doc.data(), period).trim().toUpperCase()) &&
+        (!options.employeeIds || options.employeeIds.includes(doc.id)))
+    : [];
   const balances = employees.length ? await adminDb.getAll(...employees.map((doc) =>
     adminDb.doc(`AnnualPaidLeaveBalances/${annualPaidLeaveBalanceDocumentId(doc.id, Number(period.slice(0, 4)))}`))) : [];
-  const importedNipys = new Set(source.attendance[0].days.filter((day) => day.sourceRows.some((row) => row > 0)).map((day) => day.nipy));
+  const importedNipys = source
+    ? new Set(source.attendance[0].days.filter((day) => day.sourceRows.some((row) => row > 0)).map((day) => day.nipy))
+    : new Set<string>();
   const results: AutoLeaveEmployeeResult[] = [];
-  for (let offset = 0; offset < employees.length; offset += 4) {
-    results.push(...await Promise.all(employees.slice(offset, offset + 4).map(async (doc) => {
-      const identity = source.identities.identities.find((item) => item.employeeCollection === 'Employees_BlueCollar' && item.employeeId === doc.id);
-      const identityValid = Boolean(identity?.nipy && source.identities.byNipy.get(identity.nipy)?.length === 1);
-      // A hold with no existing automatic credit cannot write any money. Do
-      // not lock/re-read the entire source for employees absent from the file.
-      if (!autoEmployees.has(doc.id) && (!identityValid || !identity || !importedNipys.has(attendanceJoinNipy(identity)))) {
-        const employee = annualPaidLeaveEmployeeFromData(doc.id, 'blue_collar', doc.data());
-        const balance = balances.find((snapshot) => snapshot.id === annualPaidLeaveBalanceDocumentId(doc.id, Number(period.slice(0, 4))))?.data() || {};
-        const entitlementDays = employee ? annualPaidLeaveBalanceEntitlementForYear(employee.serviceDate, Number(period.slice(0, 4)), jakartaToday(options.now)) : 0;
-        return { employeeId: doc.id, employeeName: String(doc.data().name || doc.id), covered: [], released: [], uncovered: [],
-          held: [{ date: null, reason: identityValid ? 'Menunggu data presensi pegawai pada import aktif.' : 'Identitas presensi belum unik atau belum lengkap.' }],
-          balance: { entitlementDays, usedDays: Number(balance.usedDays || 0), reservedDays: Number(balance.reservedDays || 0),
-            availableDays: Math.max(0, entitlementDays - Number(balance.usedDays || 0) - Number(balance.reservedDays || 0) - Number(balance.manualUsedDays || 0)) } };
-      }
-      try { return await reconcileEmployee(period, doc.id, source, actor, options.now || new Date(), options.dryRun === true); }
-      catch (error) { return { employeeId: doc.id, employeeName: String(doc.data().name || doc.id), covered: [], released: [], uncovered: [],
-        failed: true, skipped: error instanceof Error ? error.message : 'Rekonsiliasi cuti gagal.' }; }
-    })));
+  if (source) {
+    for (let offset = 0; offset < employees.length; offset += 4) {
+      results.push(...await Promise.all(employees.slice(offset, offset + 4).map(async (doc) => {
+        const identity = source.identities.identities.find((item) => item.employeeCollection === 'Employees_BlueCollar' && item.employeeId === doc.id);
+        const identityValid = Boolean(identity?.nipy && source.identities.byNipy.get(identity.nipy)?.length === 1);
+        // A hold with no existing automatic credit cannot write any money. Do
+        // not lock/re-read the entire source for employees absent from the file.
+        if (!autoEmployees.has(doc.id) && (!identityValid || !identity || !importedNipys.has(attendanceJoinNipy(identity)))) {
+          const employee = annualPaidLeaveEmployeeFromData(doc.id, 'blue_collar', doc.data());
+          const balance = balances.find((snapshot) => snapshot.id === annualPaidLeaveBalanceDocumentId(doc.id, Number(period.slice(0, 4))))?.data() || {};
+          const entitlementDays = employee ? annualPaidLeaveBalanceEntitlementForYear(employee.serviceDate, Number(period.slice(0, 4)), jakartaToday(options.now)) : 0;
+          return { employeeId: doc.id, employeeName: String(doc.data().name || doc.id), covered: [], released: [], uncovered: [],
+            held: [{ date: null, reason: identityValid ? 'Menunggu data presensi pegawai pada import aktif.' : 'Identitas presensi belum unik atau belum lengkap.' }],
+            balance: { entitlementDays, usedDays: Number(balance.usedDays || 0), reservedDays: Number(balance.reservedDays || 0),
+              availableDays: Math.max(0, entitlementDays - Number(balance.usedDays || 0) - Number(balance.reservedDays || 0) - Number(balance.manualUsedDays || 0)) } };
+        }
+        try { return await reconcileEmployee(period, doc.id, source, actor, options.now || new Date(), options.dryRun === true); }
+        catch (error) { return { employeeId: doc.id, employeeName: String(doc.data().name || doc.id), covered: [], released: [], uncovered: [],
+          failed: true, skipped: error instanceof Error ? error.message : 'Rekonsiliasi cuti gagal.' }; }
+      })));
+    }
   }
   if (!options.dryRun && !results.some((result) => result.failed)) {
     for (const category of categories) {
