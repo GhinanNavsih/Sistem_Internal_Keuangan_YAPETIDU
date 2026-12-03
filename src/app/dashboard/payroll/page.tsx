@@ -548,6 +548,7 @@ export default function PayrollValidationDashboard() {
   const [calendarEditReason, setCalendarEditReason] = useState('');
   const [selectedHolidays, setSelectedHolidays] = useState<Set<string>>(new Set());
   const [isSubmittingModal, setIsSubmittingModal] = useState(false);
+  const [closePeriodConfirmation, setClosePeriodConfirmation] = useState<string | null>(null);
   const [closePeriodDialog, setClosePeriodDialog] =
     useState<ClosePeriodDialogState | null>(null);
   const closePeriodInFlight = useRef(false);
@@ -673,12 +674,13 @@ export default function PayrollValidationDashboard() {
 
   const handleClosePeriod = async () => {
     if (closePeriodInFlight.current || loading || !payrollPeriodDataReady || attendancePeriodStatus !== 'open') return;
-    const period = currentPekaryaPreviewPeriod;
+    const period = closePeriodConfirmation;
+    if (period !== currentPekaryaPreviewPeriod) return;
     const slipPeriod = period.replace('-', '_');
-    if (!window.confirm(`Tutup periode ${period} secara permanen? Draf yang belum ada akan disiapkan dan seluruh draf akan divalidasi terlebih dahulu.`)) return;
 
     closePeriodInFlight.current = true;
     defaultPeriodResolvedRef.current = true;
+    setClosePeriodConfirmation(null);
     setClosePeriodDialog({
       status: 'loading',
       period,
@@ -3590,7 +3592,7 @@ export default function PayrollValidationDashboard() {
                             type="button"
                             variant="outline"
                             className="h-7 rounded-sm px-2 text-[11px]"
-                            onClick={handleClosePeriod}
+                            onClick={() => setClosePeriodConfirmation(currentPekaryaPreviewPeriod)}
                             disabled={loading || !payrollPeriodDataReady || closingPeriod || refreshingBulk}
                           >
                             Tutup Permanen
@@ -4592,6 +4594,39 @@ export default function PayrollValidationDashboard() {
       />
 
       {/* ─── Permanent period close progress/result ─────────────── */}
+      <Dialog
+        open={closePeriodConfirmation !== null}
+        onOpenChange={(open) => { if (!open) setClosePeriodConfirmation(null); }}
+      >
+        <DialogContent className="sm:max-w-md rounded-md" showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg">
+              <CalendarDays className="h-5 w-5 shrink-0 text-indigo-600" aria-hidden="true" />
+              Tutup Periode Payroll
+            </DialogTitle>
+            <DialogDescription className="pt-2 text-sm text-slate-500">
+              Sistem akan menyiapkan draf yang belum tersimpan dan memvalidasi seluruh draf sebelum menutup periode secara permanen.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="rounded-md border border-indigo-100 bg-indigo-50/70 px-4 py-3">
+            <p className="text-xs font-medium text-indigo-700">Periode Payroll</p>
+            <p className="mt-0.5 text-base font-semibold tabular-nums text-indigo-900">{closePeriodConfirmation}</p>
+            <p className="mt-1 text-xs leading-relaxed text-indigo-800">Data payroll periode ini tidak bisa diedit setelah ditutup.</p>
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-3 pt-2">
+            <Button type="button" variant="outline" onClick={() => setClosePeriodConfirmation(null)}
+              className="rounded-sm border-slate-200 text-slate-600 hover:bg-slate-50">
+              Batal
+            </Button>
+            <Button type="button" onClick={handleClosePeriod}
+              className="rounded-sm bg-indigo-600 text-white hover:bg-indigo-700">
+              Tutup Periode
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={!!closePeriodDialog}
         onOpenChange={(open) => {

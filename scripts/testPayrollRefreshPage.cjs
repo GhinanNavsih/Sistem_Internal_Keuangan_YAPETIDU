@@ -25,7 +25,7 @@ let PaySlipDialog, BulkProbe, ClosePeriodProbe, app;
 const fields = amount => [{ label: 'Gaji Pokok', amount }];
 const clone = structuredClone;
 function reset() { Object.assign(T, { writes: [], alerts: [], states: {}, changes: [], errors: {}, notification: null, closed: false, period: '2026_11', errorsUI: {}, gate: null }); }
-const ui = `const React=require('react');const el=tag=>({children,variant,size,showCloseButton,asChild,...props})=>React.createElement(tag,props,children);
+const ui = `const React=require('react');const el=tag=>({children,variant,size,showCloseButton,asChild,finalFocus,render,...props})=>React.createElement(tag,props,children);
 exports.Dialog=({open,children})=>open?React.createElement('section',{'data-dialog':true},children):null;
 exports.DialogContent=el('div');exports.DialogHeader=el('header');exports.DialogTitle=el('h2');exports.DialogDescription=el('p');exports.DialogFooter=el('footer');
 exports.Button=el('button');exports.Input=el('input');exports.Label=el('label');exports.Badge=el('span');`;
@@ -90,7 +90,7 @@ before(async () => {
     import {normalizeTaxFields} from '@/lib/payroll/payrollTax';
     import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription,DialogFooter} from '@/components/ui/dialog';
     import {Button} from '@/components/ui/button';
-    import {AlertCircle,AlertTriangle,CheckCircle2,Loader2} from 'lucide-react';
+    import {AlertCircle,AlertTriangle,CalendarDays,CheckCircle2,Loader2} from 'lucide-react';
     const T = globalThis.__payrollRefreshTest;
     class ApiError extends Error { constructor(message, status, details) { super(message); this.status=status; this.details=details; } }
     const doc=()=>({}), db={}, invalidatePayrollPeriod=()=>{}, createFinancialRequestId=()=> 'close-fixture-request';
@@ -120,6 +120,7 @@ before(async () => {
     ${take('async function runWithConcurrency', 'function readPayrollSlipState')}
     export default function ClosePeriodProbe(){
       const [attendancePeriodStatus,setAttendancePeriodStatus]=useState('open');
+      const [closePeriodConfirmation,setClosePeriodConfirmation]=useState(null);
       const [closePeriodDialog,setClosePeriodDialog]=useState(null);
       const [slips,setSlipStates]=useState({});
       const closePeriodInFlight=useRef(false),defaultPeriodResolvedRef=useRef(false);
@@ -128,13 +129,13 @@ before(async () => {
       ${take('  const handleClosePeriod =', '  const handleOpenCalendarEditor =')}
       ${take('  const prepareMissingPayrollDrafts =', '  const showPayrollFailures =')}
       T.closeHandler=handleClosePeriod;T.localStates=slips;
-      return <><button onClick={handleClosePeriod}>Tutup Permanen</button>
+      return <><button onClick={()=>setClosePeriodConfirmation(currentPekaryaPreviewPeriod)}>Tutup Permanen</button>
         <button disabled={attendancePeriodStatus!=='closed'}>Verifikasi &amp; Kunci Semua</button>
         ${take('      {/* ─── Permanent period close progress/result', '      {/* ─── Bulk Email Confirmation Dialog')}
       </>;
     }`, loader:'tsx', resolveDir:rootDir }, bundle:true, packages:'external', platform:'node', format:'cjs',
     outfile:path.join(directory,'close.cjs'), tsconfig:path.join(rootDir,'tsconfig.json'), plugins:[{name:'ui',setup(b){
-      b.onResolve({filter:/^@\/components\/ui\//},args=>({path:args.path,namespace:'ui'}));
+      b.onResolve({filter:/^@\/components\/ui\/(button|dialog)$/},args=>({path:args.path,namespace:'ui'}));
       b.onLoad({filter:/.*/,namespace:'ui'},()=>({contents:ui,loader:'js',resolveDir:rootDir}));
     }}] });
   ClosePeriodProbe = require(path.join(directory, 'close.cjs')).default;
@@ -304,7 +305,6 @@ function resetClose() {
     targets:[{id:'saved',name:'Existing employee',collar:'loyalis'}, {id:'new',name:'New Loyalis',collar:'loyalis'}, {id:'pekarya',name:'Pekarya employee',collar:'pekarya'}],
     periodWrites:[], concurrentDrafts:{}, previews:{}, serverIssues:null, dbPeriodStatus:'open', loseCloseResponse:false,
   });
-  window.confirm=()=>true;
 }
 
 test('closing prepares missing drafts across both groups and resumes after a named blocker', async () => {
@@ -312,6 +312,13 @@ test('closing prepares missing drafts across both groups and resumes after a nam
   const saved = clone(T.savedDrafts.saved);
   try {
     await mount(ClosePeriodProbe);
+    await click('Tutup Permanen');
+    assert.match(document.body.textContent,/Tutup Periode Payroll.*2026-11/);
+    assert.deepEqual(T.writes, []);
+    await click('Batal');
+    assert.equal(T.periodWrites.length, 0);
+    assert.doesNotMatch(document.body.textContent,/Tutup Periode Payroll/);
+    await click('Tutup Permanen');
     await act(async()=>Promise.all([T.closeHandler(),T.closeHandler()]));
     assert.deepEqual(T.writes.map(body=>body.employeeId), ['new']);
     assert.ok(T.writes.every(body=>body.action==='save_draft' && body.expectedRevision===null));
@@ -322,6 +329,7 @@ test('closing prepares missing drafts across both groups and resumes after a nam
     await click('Tutup');
     T.previews.pekarya={meta:{canCreateSlip:true,warnings:[]}};
     await click('Tutup Permanen');
+    await click('Tutup Periode');
     assert.deepEqual(T.writes.map(body=>body.employeeId), ['new','pekarya'], 'a retry saves only the remaining draft');
     assert.deepEqual(T.savedDrafts.saved,saved);
     assert.deepEqual(T.periodWrites,[{period:'2026-11',attendanceStatus:'closed'}]);
@@ -338,6 +346,7 @@ test('closing preserves a concurrently saved draft and shows the server’s empl
   try {
     await mount(ClosePeriodProbe);
     await click('Tutup Permanen');
+    await click('Tutup Periode');
     assert.equal(T.periodWrites.length,1,'the close request proceeds after a concurrent create');
     assert.deepEqual(T.localStates.new,T.concurrentDrafts.new);
     assert.match(document.body.textContent,/New Loyalis.*Rencana cicilan belum valid/);
@@ -352,6 +361,7 @@ test('a lost closure response is reconciled with the period saved in Firestore',
   try {
     await mount(ClosePeriodProbe);
     await click('Tutup Permanen');
+    await click('Tutup Periode');
     assert.equal(T.periodWrites.length,1);
     assert.equal(T.writes.length,0);
     assert.match(document.body.textContent,/sudah ditutup; status telah diperiksa kembali/);
