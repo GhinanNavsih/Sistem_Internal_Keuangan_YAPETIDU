@@ -2722,7 +2722,9 @@ export default function PayrollValidationDashboard() {
       setKepangkatanDesignations(freshKepDesignations);
 
       const freshPresenceData = presenceData;
-      setLoyalisPresenceData(freshPresenceData);
+      // A Pekarya refresh fetches no attendance. Writing that null here would
+      // blank Loyalis pay on screen until the period is loaded again.
+      if (isLoyalisTab) setLoyalisPresenceData(freshPresenceData);
 
       // Map UraianGaji documents
       const freshUraianMap: Record<string, UraianGajiDocument> = {};
@@ -3133,7 +3135,7 @@ export default function PayrollValidationDashboard() {
 
     // 4. Fetch Presence data
     const freshPresenceData = isLoyalis ? await fetchLoyalisPresence(period, true) : null;
-    setLoyalisPresenceData(freshPresenceData);
+    if (isLoyalis) setLoyalisPresenceData(freshPresenceData);
 
     // Same shared rule as the page's own getters.
     const freshPresence = (empId: string) =>
