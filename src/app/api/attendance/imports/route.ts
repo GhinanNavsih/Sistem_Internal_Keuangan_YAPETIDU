@@ -10,7 +10,6 @@ import {
   ATTENDANCE_PAYROLL_START_PERIOD,
   AttendanceNormalizedRow,
   attendanceDayKey,
-  classifyAttendanceDepartment,
 } from '@/lib/payroll/attendance';
 import {
   ATTENDANCE_IMPORTS_COLLECTION,
@@ -21,6 +20,7 @@ import {
   loadActiveAttendanceRows,
   loadAttendanceEmployeeIdentities,
 } from '@/lib/server/attendanceStore';
+import { buildActiveLoyalisRows } from '@/lib/server/loyalisPresence';
 import { parseAttendanceWorkbook } from '@/lib/server/attendanceWorkbook';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import {
@@ -187,105 +187,6 @@ async function compareWithActive(period: string, rows: readonly AttendanceNormal
 function safeFilename(filename: string) {
   const normalized = filename.replace(/[^A-Za-z0-9._-]/g, '_').slice(-120);
   return normalized || 'attendance.xlsx';
-}
-
-function isoDateToDisplay(dateIso: string) {
-  const [year, month, day] = dateIso.split('-');
-  return `${day}-${month}-${year}`;
-}
-
-interface LoyalisDailyLog {
-  Tanggal: string;
-  'Jam kerja': string;
-  'Scan masuk': string;
-  'Scan pulang': string;
-}
-
-/**
- * Rows the Loyalis calculator may consider. Unlike `relevantRows`, a missing or
- * self-contradicting identifier does not disqualify a row here: the scanner
- * often exports its own PIN instead of a payroll NIPY, and those rows must
- * still reach the reviewer as "needs manual link" rather than vanish.
- */
-function loyalisCandidateRows(rows: readonly AttendanceNormalizedRow[]) {
-  return rows.filter(
-    (row) =>
-      row.date &&
-      !row.issues.includes('DATE_INVALID') &&
-      !row.issues.includes('TIME_INVALID') &&
-      !row.issues.includes('OUTSIDE_PERIOD') &&
-      classifyAttendanceDepartment(row.department) === 'loyalis',
-  );
-}
-
-async function buildActiveLoyalisRows(period: string): Promise<
-  Array<{
-    excelName: string;
-    nipy: string;
-    employeeId: string | null;
-    employeeName: string | null;
-    dailyLogs: LoyalisDailyLog[];
-  }>
-> {
-  const [{ rows }, { byNipy }] = await Promise.all([
-    loadActiveAttendanceRows(period, { allowMissingActiveImport: true }),
-    loadAttendanceEmployeeIdentities(),
-  ]);
-  const grouped = new Map<
-    string,
-    {
-      excelName: string;
-      nipy: string;
-      employeeId: string | null;
-      employeeName: string | null;
-      rows: Array<{ dateIso: string; date: string; workStatus: string; scanIn: string; scanOut: string }>;
-    }
-  >();
-  for (const row of loyalisCandidateRows(rows)) {
-    const candidates = (byNipy.get(row.nipy) || []).filter(
-      (identity) => identity.employeeCollection === 'Employees_Loyalis' && identity.active,
-    );
-    const identity = candidates.length === 1 ? candidates[0] : null;
-    // An unresolved row keeps its own bucket so the reviewer can link it by
-    // hand; grouping by employee is only possible once an employee is known.
-    const groupKey = identity
-      ? `employee:${identity.employeeId}`
-      : `unmatched:${row.nipy || row.name || `row-${row.rowNumber}`}`;
-    const existing = grouped.get(groupKey);
-    const entry = existing || {
-      excelName: row.name || row.nipy || '(tanpa nama)',
-      nipy: row.nipy,
-      employeeId: identity?.employeeId || null,
-      employeeName: identity?.name || null,
-      rows: [],
-    };
-    // Only an explicit "TIDAK HADIR" means no attendance event that day. Any
-    // other status label — "MASUK" or a source-specific one like "STAFF" —
-    // means the employee was present, so its real scan times are kept.
-    const isPresent = row.workStatus !== 'TIDAK HADIR';
-    entry.rows.push({
-      dateIso: row.date,
-      date: isoDateToDisplay(row.date),
-      workStatus: row.workStatus,
-      scanIn: isPresent ? row.scanIn || '' : '',
-      scanOut: isPresent ? row.scanOut || '' : '',
-    });
-    grouped.set(groupKey, entry);
-  }
-  return Array.from(grouped.values()).map((entry) => ({
-    excelName: entry.excelName,
-    nipy: entry.nipy,
-    employeeId: entry.employeeId,
-    employeeName: entry.employeeName,
-    dailyLogs: entry.rows
-      .sort((left, right) => left.dateIso.localeCompare(right.dateIso))
-      .map((row) => ({
-        Tanggal: row.date,
-        'Jam kerja': row.workStatus,
-        'Scan masuk': row.scanIn,
-        'Scan pulang': row.scanOut,
-      })),
-  }));
 }
 
 export async function GET(request: NextRequest) {

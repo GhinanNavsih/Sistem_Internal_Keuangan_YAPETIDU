@@ -15,13 +15,17 @@ import {
   attendanceJoinNipy,
   attendanceManualLinkKey,
   isAttendanceSyntheticNipy,
+  type AttendanceEmployeeIdentity,
   type AttendanceIdentityIndex,
+  loadActiveAttendanceRows,
   loadAttendanceEmployeeIdentities,
+  loadAttendanceManualLinks,
   loadEffectiveAttendanceDays,
   loadPeriodPremiumDates,
   pekaryaPublicationId,
   PEKARYA_CORRECTIONS_COLLECTION,
   PEKARYA_PUBLICATIONS_COLLECTION,
+  resolveAttendanceManualAndNameLinks,
 } from '@/lib/server/attendanceStore';
 import { isPeriodClosed } from './payrollPeriod';
 import { createPromiseCache } from './promiseCache';
@@ -305,6 +309,27 @@ function unroutedLinkCandidates(
     .sort((left, right) => left.name.localeCompare(right.name, 'id'));
 }
 
+/** Active Loyalis employees eligible for the period, offered when moving a mis-routed row. */
+function loyalisLinkCandidates(
+  identities: readonly AttendanceEmployeeIdentity[],
+) {
+  return identities
+    .filter(
+      (identity) =>
+        identity.employeeCollection === 'Employees_Loyalis' &&
+        identity.active &&
+        identity.eligibleInPeriod !== false,
+    )
+    .map((employee) => ({
+      employeeId: employee.employeeId,
+      name: employee.name,
+      nipy: employee.nipy,
+      category: employee.departmentUnit || 'LOYALIS',
+      convertedThisPeriod: Boolean(employee.convertedThisPeriod),
+    }))
+    .sort((left, right) => left.name.localeCompare(right.name, 'id'));
+}
+
 type AttendanceEmployeeIdentityLike = Parameters<typeof activeBlueCollar>[0] & {
   employeeId: string;
   name: string;
@@ -333,6 +358,36 @@ export async function listActivePekaryaAttendanceCategories(
 }
 
 /**
+ * Lightweight unmatched-row context for manual-link commands: skips driver
+ * journeys, scan corrections, and leave posts since unresolved rows only depend
+ * on the active import rows, identities, and manual links.
+ */
+export async function loadDepartmentUnmatchedContext(
+  period: string,
+  options: PekaryaAttendanceViewOptions = {},
+) {
+  const [{ rows: rawRows }, identities, manualLinks] = await Promise.all([
+    loadActiveAttendanceRows(period, options),
+    loadAttendanceEmployeeIdentities(period),
+    loadAttendanceManualLinks(period),
+  ]);
+  const linkedRows = resolveAttendanceManualAndNameLinks(
+    rawRows,
+    manualLinks,
+    identities,
+  );
+  return {
+    unmatched: [
+      ...collectDepartmentUnmatched(linkedRows, identities.byNipy),
+      ...collectUnroutedUnmatched(linkedRows, identities.byNipy),
+    ],
+    rawRows,
+    identities,
+    manualLinks,
+  };
+}
+
+/**
  * The department-routed rows still awaiting a manual link, without building a
  * full category view. Used to validate that a link request names a row that
  * really is unresolved in the active import.
@@ -341,15 +396,7 @@ export async function loadDepartmentUnmatchedRows(
   period: string,
   options: PekaryaAttendanceViewOptions = {},
 ): Promise<DepartmentUnmatchedRow[]> {
-  const identities = await loadAttendanceEmployeeIdentities(period);
-  const { rows } = await loadEffectiveAttendanceDays(period, {
-    ...options,
-    identities,
-  });
-  return [
-    ...collectDepartmentUnmatched(rows, identities.byNipy),
-    ...collectUnroutedUnmatched(rows, identities.byNipy),
-  ];
+  return (await loadDepartmentUnmatchedContext(period, options)).unmatched;
 }
 
 /**
@@ -532,6 +579,7 @@ export async function buildPekaryaAttendanceView(
       : null,
     employees,
     unroutedLinkCandidates: unroutedLinkCandidates(identities),
+    loyalisLinkCandidates: loyalisLinkCandidates(identities),
     exceptions: {
       unmatchedNipys,
       departmentUnmatched,
@@ -1054,6 +1102,7 @@ export async function buildSatpamAttendanceMismatches(
       ? collectUnroutedUnmatched(rows, byNipy, await loadLoyalisHandledNames(period))
       : [],
     unroutedLinkCandidates: unroutedLinkCandidates(identities),
+    loyalisLinkCandidates: loyalisLinkCandidates(identities),
     linkCandidates: satpam.map((employee) => ({
       employeeId: employee.employeeId,
       name: employee.name,

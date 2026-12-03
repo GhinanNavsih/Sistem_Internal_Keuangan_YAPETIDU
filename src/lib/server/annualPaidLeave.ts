@@ -17,7 +17,11 @@ import {
   applyApprovedPaidLeaveToLoyalisEntry,
   type LoyalisPaidLeaveEntry,
 } from '@/lib/payroll/loyalisPaidLeave';
-import { loadApprovedGantiLiburDayOffs } from '@/lib/server/gantiLibur';
+import { gantiLiburEmployeeKind } from '@/lib/payroll/gantiLibur';
+import {
+  employeeGantiLiburQuery,
+  loadApprovedGantiLiburDayOffs,
+} from '@/lib/server/gantiLibur';
 import { applyApprovedLoyalisCorrectionsToPresence } from '@/lib/server/loyalisCorrections';
 
 export const ANNUAL_PAID_LEAVE_REQUESTS_COLLECTION =
@@ -288,28 +292,67 @@ export async function loadAnnualPaidLeaveHolidayDates(
  */
 export async function applyApprovedLoyalisDayCreditsToPresence<
   T extends Record<string, unknown>,
->(period: string, savedPresence: T | null): Promise<T | null> {
+>(
+  period: string,
+  savedPresence: T | null,
+  options: { employeeIds?: readonly string[] } = {},
+): Promise<T | null> {
+  const scopedIds = options.employeeIds
+    ? Array.from(new Set(options.employeeIds.filter(Boolean)))
+    : undefined;
   // Approved izin resmi / scan corrections first: a later scanner file or page
   // save can have replaced the rows the approval edited.
-  const presence = await applyApprovedLoyalisCorrectionsToPresence(period, savedPresence);
+  const presence = await applyApprovedLoyalisCorrectionsToPresence(
+    period,
+    savedPresence,
+    scopedIds ? { employeeIds: scopedIds } : {},
+  );
   if (!presence) return null;
+  if (scopedIds && scopedIds.length === 0) return presence;
+
+  const singleEmployeeId = scopedIds?.length === 1 ? scopedIds[0] : undefined;
+  const targetSet = scopedIds ? new Set(scopedIds) : null;
   const [posts, gantiLiburDayOffs] = await Promise.all([
-    loadApprovedAnnualPaidLeavePosts(period),
-    loadApprovedGantiLiburDayOffs(period),
+    loadApprovedAnnualPaidLeavePosts(period, singleEmployeeId),
+    singleEmployeeId
+      ? employeeGantiLiburQuery(singleEmployeeId)
+          .get()
+          .then((snapshot) =>
+            snapshot.docs
+              .map((doc) => doc.data())
+              .filter(
+                (data) =>
+                  data.status === 'approved' &&
+                  gantiLiburEmployeeKind(data) === 'loyalis' &&
+                  data.dayOffPeriod === period &&
+                  typeof data.dayOffDate === 'string',
+              )
+              .map((data) => ({
+                employeeId: String(data.employeeId || singleEmployeeId),
+                dayOffDate: String(data.dayOffDate),
+              })),
+          )
+      : loadApprovedGantiLiburDayOffs(period),
   ]);
   const credits = [
     ...posts
-      .filter((post) => post.employeeKind === 'loyalis')
+      .filter(
+        (post) =>
+          post.employeeKind === 'loyalis' &&
+          (!targetSet || targetSet.has(post.employeeId)),
+      )
       .map((post) => ({
         employeeId: post.employeeId,
         date: post.leaveDate,
         kind: 'annual_leave' as const,
       })),
-    ...gantiLiburDayOffs.map((dayOff) => ({
-      employeeId: dayOff.employeeId,
-      date: dayOff.dayOffDate,
-      kind: 'ganti_libur' as const,
-    })),
+    ...gantiLiburDayOffs
+      .filter((dayOff) => !targetSet || targetSet.has(dayOff.employeeId))
+      .map((dayOff) => ({
+        employeeId: dayOff.employeeId,
+        date: dayOff.dayOffDate,
+        kind: 'ganti_libur' as const,
+      })),
   ];
   if (credits.length === 0) return presence;
   const holidays = await loadAnnualPaidLeaveHolidayDates(Number(period.slice(0, 4)));

@@ -183,6 +183,46 @@ export function classifyAttendanceDepartment(
   return PEKARYA_ROUTING_DEPARTMENTS.has(normalized) ? 'pekarya' : 'loyalis';
 }
 
+const PEKARYA_DEPARTMENT_CATEGORIES: Readonly<Record<string, readonly string[]>> = {
+  CS: ['KEBERSIHAN', 'KEBERSIHAN_PONTI', 'PEKARYA'],
+  TEKNISI: ['TEKNISI', 'PEKARYA'],
+  SECURITY: ['SATPAM'],
+  DRIVER: ['SOPIR'],
+};
+
+/**
+ * Whether a department-routed row falls within a Kepala SatKer's permitted
+ * blue-collar categories. Used to keep cross-SatKer actions scoped when a
+ * SatKer head moves an ex-Pekarya row to Loyalis.
+ */
+export function isDepartmentAllowedForPekaryaCategories(
+  department: unknown,
+  permittedCategories: readonly string[],
+): boolean {
+  const normalizedDept = String(department ?? '').trim().toUpperCase();
+  const allowedCategories = PEKARYA_DEPARTMENT_CATEGORIES[normalizedDept];
+  if (!allowedCategories) return false;
+  const permitted = new Set(
+    permittedCategories.map((category) => category.trim().toUpperCase()),
+  );
+  return allowedCategories.some((category) => permitted.has(category));
+}
+
+/**
+ * The key a manual link is filed under: the raw identifier the scanner
+ * exported for that worker, falling back to their name when the identifier
+ * column is empty. Both are normalized so the same worker always resolves to
+ * one link regardless of casing or spacing in the source file.
+ */
+export function attendanceManualLinkKey(
+  sourceNipy: string,
+  sourceName: string,
+): string {
+  const nipy = normalizeNipy(sourceNipy);
+  if (nipy) return `nipy:${nipy}`;
+  return `name:${String(sourceName || '').trim().toUpperCase()}`;
+}
+
 export function resolveEmployeeAttendanceNipy(
   data: Record<string, unknown>,
 ): string {

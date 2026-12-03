@@ -38,6 +38,7 @@ function queryValue(request: NextRequest, key: string): string {
 
 type UnroutedFields = {
   unroutedLinkCandidates?: Array<{ category: string }>;
+  loyalisLinkCandidates?: unknown[];
   unroutedUnmatched?: unknown[];
   exceptions?: { unroutedUnmatched?: unknown[] } & Record<string, unknown>;
 };
@@ -45,7 +46,8 @@ type UnroutedFields = {
 /**
  * Rows no department claims, and the employees they could be linked to, are
  * for the roles that link attendance only. A Satker head may link only into
- * their own categories.
+ * their own categories. Moving mis-routed rows to Loyalis is also available
+ * to `loyalis_admin`.
  */
 function restrictUnrouted<T extends UnroutedFields>(
   result: T,
@@ -53,6 +55,7 @@ function restrictUnrouted<T extends UnroutedFields>(
 ): T {
   const isFinance = canVerifyPayroll(actor.role);
   const mayLink = isFinance || actor.role === 'satker_head';
+  const mayMoveToLoyalis = mayLink || actor.role === 'loyalis_admin';
   const permitted = new Set(
     actor.permittedCategories.map((item) => item.trim().toUpperCase()),
   );
@@ -65,6 +68,9 @@ function restrictUnrouted<T extends UnroutedFields>(
     ...result,
     ...('unroutedLinkCandidates' in result
       ? { unroutedLinkCandidates: candidates }
+      : {}),
+    ...('loyalisLinkCandidates' in result
+      ? { loyalisLinkCandidates: mayMoveToLoyalis ? result.loyalisLinkCandidates : [] }
       : {}),
     ...('unroutedUnmatched' in result
       ? { unroutedUnmatched: mayLink ? result.unroutedUnmatched : [] }

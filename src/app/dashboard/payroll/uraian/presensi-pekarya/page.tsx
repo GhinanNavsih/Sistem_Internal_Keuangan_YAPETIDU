@@ -80,7 +80,12 @@ import {
   type SatpamAttendanceReportType,
 } from '@/lib/payroll/satpamAttendance';
 import { ALL_BLUE_COLLAR_CATEGORY } from '@/lib/payroll/pekaryaSpj';
-import { attendanceWorkedSeconds } from '@/lib/payroll/attendance';
+import {
+  attendanceWorkedSeconds,
+  isDepartmentAllowedForPekaryaCategories,
+  normalizeNipy,
+} from '@/lib/payroll/attendance';
+import { suggestLinkCandidate } from '@/lib/payroll/attendanceLinkSuggestion';
 import { SatpamAttendanceDetailCard } from '@/components/satpam/SatpamAttendanceDetailCard';
 import { UnroutedAttendanceRows } from '@/components/attendance/UnroutedAttendanceRows';
 import { SatpamAttendanceFindings } from '@/components/satpam/SatpamAttendanceFindings';
@@ -157,6 +162,12 @@ type LinkCandidate = {
   category: string;
 };
 
+type LoyalisLinkCandidate = LinkCandidate & {
+  convertedThisPeriod?: boolean;
+};
+
+const UNLINKED_LOYALIS_CHOICE = '__UNLINKED__';
+
 type AttendanceView = {
   period: string;
   category: string;
@@ -172,6 +183,8 @@ type AttendanceView = {
   linkCandidates: LinkCandidate[];
   /** Every blue-collar employee a department-less row may be linked to. */
   unroutedLinkCandidates?: LinkCandidate[];
+  /** Active Loyalis employees eligible for the period, for moving mis-routed rows. */
+  loyalisLinkCandidates?: LoyalisLinkCandidate[];
   exceptions: {
     unmatchedNipys: string[];
     departmentUnmatched: DepartmentUnmatchedRow[];
@@ -1641,11 +1654,15 @@ export default function PekaryaAttendancePage() {
   } | null>(null);
   const [declineReason, setDeclineReason] = useState('');
   const [linkTarget, setLinkTarget] = useState<DepartmentUnmatchedRow | null>(null);
+  const [linkDestination, setLinkDestination] = useState<'pekarya' | 'loyalis'>('pekarya');
   const [linkEmployeeId, setLinkEmployeeId] = useState('');
   const [linkSearch, setLinkSearch] = useState('');
   // The dialog shows the form, then what is happening, then how it ended.
   const [linkPhase, setLinkPhase] = useState<'form' | 'saving' | 'success' | 'error'>('form');
-  const [linkResult, setLinkResult] = useState<{ detail: string } | null>(null);
+  const [linkResult, setLinkResult] = useState<{
+    detail: string;
+    movedToLoyalis?: boolean;
+  } | null>(null);
   const canEdit =
     profile?.role === 'satker_head' || canVerifyPayroll(profile?.role);
   // The manual-link endpoint accepts payroll reviewers and SatKer heads (it
@@ -1653,6 +1670,27 @@ export default function PekaryaAttendancePage() {
   // triggers it must be visible to both, not just to canEdit's satker_head.
   const canLinkAttendance =
     profile?.role === 'satker_head' || canVerifyPayroll(profile?.role);
+  // `loyalis_admin` cannot link Pekarya employees, but can move a mis-routed
+  // department row (e.g. ex-Pekarya still tagged CS) onto Presensi Loyalis.
+  const canMoveToLoyalis = canLinkAttendance || profile?.role === 'loyalis_admin';
+  const canOpenLoyalisPresence =
+    canVerifyPayroll(profile?.role) || profile?.role === 'loyalis_admin';
+  const canMoveRowToLoyalis = useCallback(
+    (row: DepartmentUnmatchedRow | null) => {
+      if (!row || row.unrouted) return false;
+      if (canVerifyPayroll(profile?.role) || profile?.role === 'loyalis_admin') {
+        return true;
+      }
+      if (profile?.role === 'satker_head') {
+        return isDepartmentAllowedForPekaryaCategories(
+          row.department,
+          profile.permittedCategories || [],
+        );
+      }
+      return false;
+    },
+    [profile],
+  );
   // Same authority as manual linking — the corrections endpoint accepts both.
   const canEditScans = canLinkAttendance;
 
@@ -1887,6 +1925,7 @@ export default function PekaryaAttendancePage() {
 
   const resetLinkDialog = () => {
     setLinkTarget(null);
+    setLinkDestination('pekarya');
     setLinkEmployeeId('');
     setLinkSearch('');
     setLinkPhase('form');
@@ -1894,8 +1933,134 @@ export default function PekaryaAttendancePage() {
     setError('');
   };
 
+  const applyLoyalisDefaults = useCallback(
+    (target: DepartmentUnmatchedRow, currentSearch: string) => {
+      const candidates = data?.loyalisLinkCandidates || [];
+      const sourceNipy = normalizeNipy(target.sourceNipy);
+      const nipyMatches = sourceNipy
+        ? candidates.filter((candidate) => normalizeNipy(candidate.nipy) === sourceNipy)
+        : [];
+      const exactMatch = nipyMatches.length === 1 ? nipyMatches[0] : null;
+      if (exactMatch) {
+        setLinkEmployeeId(exactMatch.employeeId);
+        const searchLower = currentSearch.trim().toLowerCase();
+        if (
+          searchLower &&
+          !exactMatch.name.toLowerCase().includes(searchLower) &&
+          !exactMatch.nipy.toLowerCase().includes(searchLower)
+        ) {
+          setLinkSearch(exactMatch.name);
+        }
+        return;
+      }
+      setLinkEmployeeId('');
+      const suggested = suggestLinkCandidate(target.sourceName, candidates);
+      const searchLower = currentSearch.trim().toLowerCase();
+      if (
+        suggested &&
+        searchLower &&
+        !suggested.name.toLowerCase().includes(searchLower)
+      ) {
+        setLinkSearch('');
+      }
+    },
+    [data?.loyalisLinkCandidates],
+  );
+
+  const openLinkModal = useCallback(
+    (target: DepartmentUnmatchedRow, preferredSearch?: string) => {
+      const initialSearch = preferredSearch ?? target.sourceName ?? '';
+      const initialDestination: 'pekarya' | 'loyalis' =
+        canLinkAttendance ? 'pekarya' : 'loyalis';
+      setLinkTarget(target);
+      setLinkDestination(initialDestination);
+      setLinkSearch(initialSearch);
+      setLinkPhase('form');
+      setLinkResult(null);
+      setError('');
+      if (initialDestination === 'loyalis') {
+        applyLoyalisDefaults(target, initialSearch);
+      } else {
+        setLinkEmployeeId('');
+      }
+    },
+    [applyLoyalisDefaults, canLinkAttendance],
+  );
+
+  const selectLinkDestination = useCallback(
+    (next: 'pekarya' | 'loyalis') => {
+      if (!linkTarget || next === linkDestination) return;
+      setLinkDestination(next);
+      if (next === 'loyalis') {
+        applyLoyalisDefaults(linkTarget, linkSearch);
+      } else {
+        setLinkEmployeeId('');
+        setLinkSearch(linkTarget.sourceName || '');
+      }
+    },
+    [applyLoyalisDefaults, linkDestination, linkSearch, linkTarget],
+  );
+
   const saveManualLink = async () => {
     if (!linkTarget || !linkEmployeeId) return;
+    if (linkDestination === 'loyalis') {
+      const chosenEmployeeId =
+        linkEmployeeId === UNLINKED_LOYALIS_CHOICE ? '' : linkEmployeeId;
+      const chosen = chosenEmployeeId
+        ? (data?.loyalisLinkCandidates || []).find(
+            (candidate) => candidate.employeeId === chosenEmployeeId,
+          )
+        : undefined;
+      setLinkPhase('saving');
+      setWorking(true);
+      setError('');
+      try {
+        const result = await authenticatedJson<{
+          employeeName?: string;
+          loyalisPresenceUpdated?: boolean;
+          loyalisPresenceMarkedStale?: boolean;
+          loyalisSync?: { status: 'synced' | 'failed'; reason?: string } | null;
+        }>('/api/attendance/pekarya/manual-link', {
+          method: 'POST',
+          body: JSON.stringify({
+            requestId: createFinancialRequestId('attendance-manual-link'),
+            period,
+            sourceKey: linkTarget.sourceKey,
+            targetSystem: 'loyalis',
+            employeeId: chosenEmployeeId,
+          }),
+        });
+        const targetName = result.employeeName || chosen?.name || '';
+        const syncNote = result.loyalisPresenceUpdated
+          ? result.loyalisSync?.status === 'failed'
+            ? ` Data Presensi Loyalis tersimpan sudah diperbarui, namun pembaruan slip perlu diulang (${result.loyalisSync.reason || 'cek Presensi Loyalis'}).`
+            : ' Data Presensi Loyalis tersimpan dan draf slip gaji ikut diperbarui.'
+          : result.loyalisPresenceMarkedStale
+            ? ' Buka Presensi Loyalis lalu muat baris terbaru dari file aktif untuk menyinkronkannya.'
+            : ' Data akan dimuat di halaman Presensi Loyalis.';
+        setLinkResult({
+          movedToLoyalis: true,
+          detail: targetName
+            ? `${linkTarget.sourceName || 'Baris presensi'} dipindahkan ke Presensi Loyalis dan dihubungkan ke ${targetName}. ${linkTarget.dates.length} hari presensi kini diproses di Presensi Loyalis.${syncNote}`
+            : `${linkTarget.sourceName || 'Baris presensi'} (${linkTarget.dates.length} hari) dipindahkan ke Presensi Loyalis.${syncNote}`,
+        });
+        setLinkPhase('success');
+        void refresh();
+      } catch (cause) {
+        setLinkResult({
+          movedToLoyalis: true,
+          detail:
+            cause instanceof Error
+              ? cause.message
+              : 'Gagal memindahkan baris presensi ke Presensi Loyalis.',
+        });
+        setLinkPhase('error');
+      } finally {
+        setWorking(false);
+      }
+      return;
+    }
+
     const chosen = (
       linkTarget.unrouted ? data?.unroutedLinkCandidates : data?.linkCandidates
     )?.find((candidate) => candidate.employeeId === linkEmployeeId);
@@ -2338,6 +2503,37 @@ export default function PekaryaAttendancePage() {
     );
   }, [data, linkSearch]);
 
+  const loyalisCandidateMatches = useMemo(() => {
+    const candidates = data?.loyalisLinkCandidates || [];
+    const sourceNipy = normalizeNipy(linkTarget?.sourceNipy);
+    const suggested = linkTarget
+      ? suggestLinkCandidate(linkTarget.sourceName, candidates)
+      : null;
+    const search = linkSearch.trim().toLowerCase();
+    const filtered = search
+      ? candidates.filter(
+          (candidate) =>
+            candidate.name.toLowerCase().includes(search) ||
+            candidate.nipy.toLowerCase().includes(search) ||
+            candidate.category.toLowerCase().includes(search),
+        )
+      : candidates;
+    const sorted = [...filtered].sort((left, right) => {
+      const leftNipy = Boolean(sourceNipy && normalizeNipy(left.nipy) === sourceNipy);
+      const rightNipy = Boolean(sourceNipy && normalizeNipy(right.nipy) === sourceNipy);
+      if (leftNipy !== rightNipy) return leftNipy ? -1 : 1;
+      const leftSug = suggested?.employeeId === left.employeeId;
+      const rightSug = suggested?.employeeId === right.employeeId;
+      if (leftSug !== rightSug) return leftSug ? -1 : 1;
+      return left.name.localeCompare(right.name, 'id');
+    });
+    return {
+      list: sorted,
+      sourceNipy,
+      suggestedId: suggested?.employeeId || null,
+    };
+  }, [data?.loyalisLinkCandidates, linkSearch, linkTarget]);
+
   const openCorrection = (employee: EmployeeAttendance, day?: AttendanceDay) => {
     setCorrection({
       employee,
@@ -2549,10 +2745,10 @@ export default function PekaryaAttendancePage() {
           candidates={data.unroutedLinkCandidates || []}
           disabled={working}
           onLink={(row, suggestion) => {
-            setLinkTarget({ ...row, department: '', unrouted: true });
-            setLinkEmployeeId('');
-            setLinkSearch(suggestion?.name || row.sourceName || '');
-            setError('');
+            openLinkModal(
+              { ...row, department: '', unrouted: true },
+              suggestion?.name || row.sourceName || '',
+            );
           }}
         />
       )}
@@ -2791,19 +2987,16 @@ export default function PekaryaAttendancePage() {
                                 NIPY {employee.nipy || 'belum diisi'}
                               </span>
                             </div>
-                          ) : canLinkAttendance ? (
+                          ) : canLinkAttendance || (canMoveToLoyalis && canMoveRowToLoyalis(unlinked)) ? (
                             <button
                               type="button"
-                              onClick={() => {
-                                setLinkTarget(unlinked!);
-                                setLinkEmployeeId('');
-                                setLinkSearch(unlinked!.sourceName || '');
-                                setError('');
-                              }}
+                              onClick={() => openLinkModal(unlinked!)}
                               className="text-left px-2 py-1 rounded-sm border transition-all text-[9px] font-bold flex items-center gap-1 cursor-pointer bg-rose-50 border-rose-200/80 text-rose-700 hover:bg-rose-100/60"
                             >
                               <span className="truncate max-w-[190px]">
-                                Hubungkan Pegawai Manual…
+                                {canLinkAttendance
+                                  ? 'Hubungkan Pegawai Manual…'
+                                  : 'Pindahkan ke Presensi Loyalis…'}
                               </span>
                             </button>
                           ) : (
@@ -3092,7 +3285,11 @@ export default function PekaryaAttendancePage() {
           {linkPhase === 'saving' && (
             <>
               <DialogHeader>
-                <DialogTitle>Menghubungkan Baris Presensi</DialogTitle>
+                <DialogTitle>
+                  {linkDestination === 'loyalis'
+                    ? 'Memindahkan ke Presensi Loyalis'
+                    : 'Menghubungkan Baris Presensi'}
+                </DialogTitle>
                 <DialogDescription>
                   Mohon tunggu, jangan tutup halaman ini.
                 </DialogDescription>
@@ -3102,16 +3299,26 @@ export default function PekaryaAttendancePage() {
                 className="flex flex-col items-center gap-3 py-8 text-slate-600"
               >
                 <Loader2 className="h-10 w-10 animate-spin text-indigo-600" />
-                <p className="font-semibold">Menyimpan penghubungan…</p>
+                <p className="font-semibold">
+                  {linkDestination === 'loyalis'
+                    ? 'Memindahkan baris presensi…'
+                    : 'Menyimpan penghubungan…'}
+                </p>
               </div>
             </>
           )}
           {linkPhase === 'success' && (
             <>
               <DialogHeader>
-                <DialogTitle>Berhasil Dihubungkan</DialogTitle>
+                <DialogTitle>
+                  {linkResult?.movedToLoyalis
+                    ? 'Berhasil Dipindahkan'
+                    : 'Berhasil Dihubungkan'}
+                </DialogTitle>
                 <DialogDescription>
-                  Penghubungan tercatat dalam audit.
+                  {linkResult?.movedToLoyalis
+                    ? 'Pemindahan tercatat dalam audit.'
+                    : 'Penghubungan tercatat dalam audit.'}
                 </DialogDescription>
               </DialogHeader>
               <div className="flex flex-col items-center gap-3 py-4 text-center">
@@ -3119,7 +3326,20 @@ export default function PekaryaAttendancePage() {
                 <p className="text-sm text-slate-700">{linkResult?.detail}</p>
               </div>
               <DialogFooter className="rounded-b-md">
-                <Button className="rounded-sm min-h-12" onClick={resetLinkDialog}>
+                {linkResult?.movedToLoyalis && canOpenLoyalisPresence && (
+                  <Link
+                    href={`/dashboard/payroll/uraian/presensi-loyalis-raw?month=${month}&year=${year}`}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-sm border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    Buka Presensi Loyalis
+                  </Link>
+                )}
+                <Button
+                  type="button"
+                  className="rounded-sm min-h-12"
+                  onClick={resetLinkDialog}
+                >
                   Selesai
                 </Button>
               </DialogFooter>
@@ -3128,7 +3348,11 @@ export default function PekaryaAttendancePage() {
           {linkPhase === 'error' && (
             <>
               <DialogHeader>
-                <DialogTitle>Gagal Menghubungkan</DialogTitle>
+                <DialogTitle>
+                  {linkResult?.movedToLoyalis
+                    ? 'Gagal Memindahkan'
+                    : 'Gagal Menghubungkan'}
+                </DialogTitle>
                 <DialogDescription>
                   Tidak ada yang berubah. Anda dapat mencoba lagi.
                 </DialogDescription>
@@ -3141,6 +3365,7 @@ export default function PekaryaAttendancePage() {
               </div>
               <DialogFooter className="rounded-b-md">
                 <Button
+                  type="button"
                   variant="outline"
                   className="rounded-sm min-h-12"
                   onClick={resetLinkDialog}
@@ -3148,6 +3373,7 @@ export default function PekaryaAttendancePage() {
                   Tutup
                 </Button>
                 <Button
+                  type="button"
                   className="rounded-sm min-h-12"
                   onClick={() => setLinkPhase('form')}
                 >
@@ -3161,13 +3387,18 @@ export default function PekaryaAttendancePage() {
               <DialogHeader>
                 <DialogTitle>Hubungkan Baris Presensi</DialogTitle>
                 <DialogDescription>
-                  Penghubungan berlaku untuk periode ini saja dan tercatat dalam
-                  audit. Seluruh hari presensi baris ini akan dihitung untuk
-                  pegawai yang dipilih.
+                  Penghubungan atau pemindahan berlaku untuk periode ini saja dan
+                  tercatat dalam audit.
                 </DialogDescription>
               </DialogHeader>
               {linkTarget && (
-                <div className="space-y-4">
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveManualLink();
+                  }}
+                  className="space-y-4"
+                >
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
                     <p className="font-bold text-slate-900">
                       {linkTarget.sourceName || 'Tanpa nama'}
@@ -3177,74 +3408,252 @@ export default function PekaryaAttendancePage() {
                       {linkTarget.sourceNipy || 'kosong'} · {linkTarget.dates.length} hari
                     </p>
                   </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="manual-link-search">Cari pegawai</Label>
-                    <Input className="rounded-sm"
-                      id="manual-link-search"
-                      value={linkSearch}
-                      onChange={(event) => setLinkSearch(event.target.value)}
-                      placeholder="Nama atau NIPY pegawai"
-                    />
-                  </div>
-                  <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-md border border-slate-200">
-                    {linkCandidates.length === 0 ? (
-                      <p className="p-4 text-center text-sm text-slate-500">
-                        Pegawai tidak ditemukan.
-                      </p>
-                    ) : (
-                      linkCandidates.map((candidate) => {
-                        // A candidate without a NIPY can still be linked — the row
-                        // joins on a stable per-employee token instead — but that
-                        // employee's pay stays out of payroll until a real NIPY
-                        // exists, the same rule already applied elsewhere on this
-                        // page. Surfaced here so the choice is informed, not blocked.
-                        const missingNipy = !candidate.nipy;
-                        return (
-                          <button
-                            key={candidate.employeeId}
-                            type="button"
-                            onClick={() => setLinkEmployeeId(candidate.employeeId)}
-                            className={`flex min-h-14 w-full flex-col items-start justify-center px-4 py-2 text-left ${
-                              linkEmployeeId === candidate.employeeId
-                                ? 'bg-indigo-50'
-                                : 'hover:bg-slate-50'
+
+                  {!linkTarget.unrouted &&
+                    canLinkAttendance &&
+                    canMoveRowToLoyalis(linkTarget) && (
+                      <fieldset className="space-y-2">
+                        <legend className="text-sm font-semibold text-slate-900">
+                          Tujuan baris presensi
+                        </legend>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <label
+                            htmlFor="link-dest-pekarya"
+                            className={`flex min-h-12 cursor-pointer items-start gap-2.5 rounded-md border p-3 transition-colors ${
+                              linkDestination === 'pekarya'
+                                ? 'border-indigo-500 bg-indigo-50/70'
+                                : 'border-slate-200 bg-white hover:bg-slate-50'
                             }`}
                           >
-                            <span className="font-semibold text-slate-900">
-                              {candidate.name}
+                            <input
+                              id="link-dest-pekarya"
+                              type="radio"
+                              name="link-destination"
+                              value="pekarya"
+                              checked={linkDestination === 'pekarya'}
+                              onChange={() => selectLinkDestination('pekarya')}
+                              className="mt-1 h-4 w-4 shrink-0 accent-indigo-600"
+                            />
+                            <span className="space-y-0.5 text-left">
+                              <span className="block text-sm font-semibold text-slate-900">
+                                Pegawai Pekarya
+                              </span>
+                              <span className="block text-xs text-slate-500">
+                                Hitung di Presensi Pekarya.
+                              </span>
                             </span>
-                            <span
-                              className={`text-sm ${missingNipy ? 'font-semibold text-amber-600' : 'text-slate-500'}`}
-                            >
-                              {categoryLabel(candidate.category)} · NIPY{' '}
-                              {candidate.nipy || 'belum diisi'}
-                              {missingNipy &&
-                                ' — upah baru masuk slip setelah NIPY dilengkapi'}
+                          </label>
+                          <label
+                            htmlFor="link-dest-loyalis"
+                            className={`flex min-h-12 cursor-pointer items-start gap-2.5 rounded-md border p-3 transition-colors ${
+                              linkDestination === 'loyalis'
+                                ? 'border-indigo-500 bg-indigo-50/70'
+                                : 'border-slate-200 bg-white hover:bg-slate-50'
+                            }`}
+                          >
+                            <input
+                              id="link-dest-loyalis"
+                              type="radio"
+                              name="link-destination"
+                              value="loyalis"
+                              checked={linkDestination === 'loyalis'}
+                              onChange={() => selectLinkDestination('loyalis')}
+                              className="mt-1 h-4 w-4 shrink-0 accent-indigo-600"
+                            />
+                            <span className="space-y-0.5 text-left">
+                              <span className="block text-sm font-semibold text-slate-900">
+                                Pindahkan ke Presensi Loyalis
+                              </span>
+                              <span className="block text-xs text-slate-500">
+                                Proses di kalkulator Presensi Loyalis.
+                              </span>
                             </span>
-                          </button>
-                        );
-                      })
+                          </label>
+                        </div>
+                      </fieldset>
                     )}
-                  </div>
-                </div>
+
+                  {linkDestination === 'pekarya' ? (
+                    <>
+                      <div className="space-y-2">
+                        <Label htmlFor="manual-link-search">Cari pegawai</Label>
+                        <Input
+                          className="rounded-sm"
+                          id="manual-link-search"
+                          name="linkSearch"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          value={linkSearch}
+                          onChange={(event) => setLinkSearch(event.target.value)}
+                          placeholder="Nama atau NIPY pegawai"
+                        />
+                      </div>
+                      <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-md border border-slate-200">
+                        {linkCandidates.length === 0 ? (
+                          <p className="p-4 text-center text-sm text-slate-500">
+                            Pegawai tidak ditemukan.
+                          </p>
+                        ) : (
+                          linkCandidates.map((candidate) => {
+                            // A candidate without a NIPY can still be linked — the row
+                            // joins on a stable per-employee token instead — but that
+                            // employee's pay stays out of payroll until a real NIPY
+                            // exists, the same rule already applied elsewhere on this
+                            // page. Surfaced here so the choice is informed, not blocked.
+                            const missingNipy = !candidate.nipy;
+                            return (
+                              <button
+                                key={candidate.employeeId}
+                                type="button"
+                                aria-pressed={linkEmployeeId === candidate.employeeId}
+                                onClick={() => setLinkEmployeeId(candidate.employeeId)}
+                                className={`flex min-h-14 w-full flex-col items-start justify-center px-4 py-2 text-left ${
+                                  linkEmployeeId === candidate.employeeId
+                                    ? 'bg-indigo-50'
+                                    : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <span className="font-semibold text-slate-900">
+                                  {candidate.name}
+                                </span>
+                                <span
+                                  className={`text-sm ${missingNipy ? 'font-semibold text-amber-600' : 'text-slate-500'}`}
+                                >
+                                  {categoryLabel(candidate.category)} · NIPY{' '}
+                                  {candidate.nipy || 'belum diisi'}
+                                  {missingNipy &&
+                                    ' — upah baru masuk slip setelah NIPY dilengkapi'}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className="rounded-md border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-indigo-950">
+                        Baris dari departemen{' '}
+                        <strong>{linkTarget.department}</strong> ini akan
+                        dikeluarkan dari Presensi Pekarya dan dipindahkan ke{' '}
+                        <strong>Presensi Loyalis</strong> untuk periode {period}.
+                      </p>
+                      <div className="space-y-2">
+                        <Label htmlFor="manual-link-loyalis-search">
+                          Hubungkan ke Pegawai Loyalis
+                        </Label>
+                        <Input
+                          className="rounded-sm"
+                          id="manual-link-loyalis-search"
+                          name="linkSearch"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          value={linkSearch}
+                          onChange={(event) => setLinkSearch(event.target.value)}
+                          placeholder="Nama, NIPY, atau SatKer pegawai Loyalis"
+                        />
+                      </div>
+                      <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto rounded-md border border-slate-200">
+                        {loyalisCandidateMatches.list.length === 0 ? (
+                          <p className="p-4 text-center text-sm text-slate-500">
+                            Pegawai Loyalis tidak ditemukan.
+                          </p>
+                        ) : (
+                          loyalisCandidateMatches.list.map((candidate) => {
+                            const exactNipy = Boolean(
+                              loyalisCandidateMatches.sourceNipy &&
+                                normalizeNipy(candidate.nipy) ===
+                                  loyalisCandidateMatches.sourceNipy,
+                            );
+                            const isSuggested =
+                              !exactNipy &&
+                              loyalisCandidateMatches.suggestedId ===
+                                candidate.employeeId;
+                            return (
+                              <button
+                                key={candidate.employeeId}
+                                type="button"
+                                aria-pressed={linkEmployeeId === candidate.employeeId}
+                                onClick={() => setLinkEmployeeId(candidate.employeeId)}
+                                className={`flex min-h-14 w-full flex-col items-start justify-center px-4 py-2 text-left ${
+                                  linkEmployeeId === candidate.employeeId
+                                    ? 'bg-indigo-50'
+                                    : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <span className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
+                                  <span>{candidate.name}</span>
+                                  {exactNipy && (
+                                    <span className="rounded-sm bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                      Cocok via NIPY
+                                    </span>
+                                  )}
+                                  {isSuggested && (
+                                    <span className="rounded-sm bg-indigo-100 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                                      Kemungkinan cocok
+                                    </span>
+                                  )}
+                                  {candidate.convertedThisPeriod && (
+                                    <span className="rounded-sm bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                                      Baru pindah dari Pekarya
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="text-sm text-slate-500">
+                                  {candidate.category === 'LOYALIS'
+                                    ? 'Loyalis'
+                                    : candidate.category}{' '}
+                                  · NIPY {candidate.nipy || 'belum diisi'}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                        <button
+                          type="button"
+                          aria-pressed={linkEmployeeId === UNLINKED_LOYALIS_CHOICE}
+                          onClick={() => setLinkEmployeeId(UNLINKED_LOYALIS_CHOICE)}
+                          className={`flex min-h-14 w-full flex-col items-start justify-center px-4 py-2 text-left ${
+                            linkEmployeeId === UNLINKED_LOYALIS_CHOICE
+                              ? 'bg-indigo-50'
+                              : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="font-semibold text-slate-800">
+                            Pindahkan tanpa memilih pegawai dulu
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            Baris akan muncul di Presensi Loyalis untuk dihubungkan
+                            secara manual di sana.
+                          </span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  <DialogFooter className="rounded-b-md">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="rounded-sm min-h-12"
+                      onClick={resetLinkDialog}
+                    >
+                      Batal
+                    </Button>
+                    <Button
+                      type="submit"
+                      className="rounded-sm min-h-12 gap-2"
+                      disabled={working || !linkEmployeeId}
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      {linkDestination === 'loyalis'
+                        ? 'Pindahkan ke Loyalis'
+                        : 'Hubungkan'}
+                    </Button>
+                  </DialogFooter>
+                </form>
               )}
-              <DialogFooter className="rounded-b-md">
-                <Button
-                  variant="outline"
-                  className="rounded-sm min-h-12"
-                  onClick={resetLinkDialog}
-                >
-                  Batal
-                </Button>
-                <Button
-                  className="rounded-sm min-h-12 gap-2"
-                  disabled={working || !linkEmployeeId}
-                  onClick={() => void saveManualLink()}
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Hubungkan
-                </Button>
-              </DialogFooter>
             </>
           )}
         </DialogContent>

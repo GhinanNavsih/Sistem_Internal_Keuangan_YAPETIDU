@@ -357,6 +357,10 @@ async function reconcileEmployee(
 export async function reconcileLoyalisAutoLeave(
   period: string,
   actor: AuthenticatedProfile,
+  options: {
+    employeeIds?: readonly string[];
+    presence?: Record<string, unknown>;
+  } = {},
 ): Promise<AutoLeaveSummary> {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
     throw new HttpError(400, 'Periode wajib menggunakan format YYYY-MM.');
@@ -370,11 +374,33 @@ export async function reconcileLoyalisAutoLeave(
     };
   }
 
-  const [presence, periodSnapshot, isOffDay, employeesSnapshot] = await Promise.all([
-    loadSavedPresence(period),
+  const scopedIds = options.employeeIds
+    ? Array.from(
+        new Set(
+          options.employeeIds
+            .map((id) => String(id || '').trim())
+            .filter((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id)),
+        ),
+      )
+    : null;
+  if (scopedIds && scopedIds.length === 0) {
+    return { period, applicable: true, results: [] };
+  }
+
+  const [presence, periodSnapshot, isOffDay, employeeDocs] = await Promise.all([
+    options.presence ? Promise.resolve(options.presence) : loadSavedPresence(period),
     adminDb.collection('PayrollPeriods').doc(period).get(),
     loadLoyalisOffDayChecker([`${period}-01`]),
-    adminDb.collection('Employees_Loyalis').get(),
+    scopedIds
+      ? adminDb.getAll(
+          ...scopedIds.map((id) =>
+            adminDb.collection('Employees_Loyalis').doc(id),
+          ),
+        )
+      : adminDb
+          .collection('Employees_Loyalis')
+          .get()
+          .then((snapshot) => snapshot.docs),
   ]);
   if (isPeriodClosed(periodSnapshot.data())) {
     return {
@@ -389,14 +415,32 @@ export async function reconcileLoyalisAutoLeave(
     presence.entries && typeof presence.entries === 'object' && !Array.isArray(presence.entries)
       ? presence.entries
       : {};
-  const autoRequestsSnapshot = await adminDb
-    .collection(ANNUAL_PAID_LEAVE_REQUESTS_COLLECTION)
-    .where('period', '==', period)
-    .get();
+  const autoRequestDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+  if (scopedIds && scopedIds.length <= 30) {
+    const batches: Promise<FirebaseFirestore.QuerySnapshot>[] = [];
+    for (let offset = 0; offset < scopedIds.length; offset += 10) {
+      const batch = scopedIds.slice(offset, offset + 10);
+      batches.push(
+        adminDb
+          .collection(ANNUAL_PAID_LEAVE_REQUESTS_COLLECTION)
+          .where('employeeId', 'in', batch)
+          .get(),
+      );
+    }
+    const resolvedBatches = await Promise.all(batches);
+    for (const batch of resolvedBatches) autoRequestDocs.push(...batch.docs);
+  } else {
+    const autoRequestsSnapshot = await adminDb
+      .collection(ANNUAL_PAID_LEAVE_REQUESTS_COLLECTION)
+      .where('period', '==', period)
+      .get();
+    autoRequestDocs.push(...autoRequestsSnapshot.docs);
+  }
   const employeesWithAutoDays = new Set(
-    autoRequestsSnapshot.docs
+    autoRequestDocs
       .filter(
         (document) =>
+          document.data().period === period &&
           document.data().source === AUTO_ABSENCE_LEAVE_SOURCE &&
           document.data().status === 'approved',
       )
@@ -405,8 +449,10 @@ export async function reconcileLoyalisAutoLeave(
 
   const results: AutoLeaveEmployeeResult[] = [];
   const work: Array<() => Promise<AutoLeaveEmployeeResult>> = [];
-  for (const document of employeesSnapshot.docs) {
+  for (const document of employeeDocs) {
+    if (!document.exists) continue;
     const data = document.data();
+    if (!data) continue;
     if (!employeeInPayrollPeriod('Employees_Loyalis', data, period)) continue;
     const absentDates = autoLeaveAbsentDates(
       (entries[document.id]?.dailyLogs as never) ?? [],

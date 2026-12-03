@@ -22,18 +22,39 @@ import {
  */
 async function loadApprovedLoyalisCorrections(
   period: string,
+  employeeIds?: readonly string[],
 ): Promise<ApprovedLoyalisCorrection[]> {
-  const snapshot = await adminDb
-    .collection('LoyalisPresenceCorrections')
-    .where('status', '==', 'approved')
-    .get();
-  return snapshot.docs
+  if (employeeIds && employeeIds.length === 0) return [];
+  const snapshots: FirebaseFirestore.QuerySnapshot[] = [];
+  if (employeeIds && employeeIds.length <= 30) {
+    for (let offset = 0; offset < employeeIds.length; offset += 10) {
+      const batch = employeeIds.slice(offset, offset + 10);
+      snapshots.push(
+        await adminDb
+          .collection('LoyalisPresenceCorrections')
+          .where('employeeId', 'in', batch)
+          .get(),
+      );
+    }
+  } else {
+    snapshots.push(
+      await adminDb
+        .collection('LoyalisPresenceCorrections')
+        .where('status', '==', 'approved')
+        .get(),
+    );
+  }
+  const targetSet = employeeIds ? new Set(employeeIds) : null;
+  return snapshots
+    .flatMap((snapshot) => snapshot.docs)
     .map((doc) => ({
       correction: { id: doc.id, ...doc.data() } as ApprovedLoyalisCorrection,
       decidedAt: timestampToMillis(doc.data().updatedAt),
     }))
     .filter(
       ({ correction }) =>
+        correction.status === 'approved' &&
+        (!targetSet || targetSet.has(correction.employeeId)) &&
         String(correction.date || '').startsWith(`${period}-`) &&
         isApplicableApprovedCorrection(correction),
     )
@@ -52,12 +73,20 @@ async function loadApprovedLoyalisCorrections(
  */
 export async function applyApprovedLoyalisCorrectionsToPresence<
   T extends Record<string, unknown>,
->(period: string, presence: T | null): Promise<T | null> {
+>(
+  period: string,
+  presence: T | null,
+  options: { employeeIds?: readonly string[] } = {},
+): Promise<T | null> {
   if (!presence || !loyalisCorrectionOverlayApplies(period)) return presence;
+  if (options.employeeIds && options.employeeIds.length === 0) return presence;
+  const scopedIds = options.employeeIds
+    ? Array.from(new Set(options.employeeIds.filter(Boolean)))
+    : undefined;
   const [periodSnapshot, annualCalendar, corrections] = await Promise.all([
     adminDb.collection('PayrollPeriods').doc(period).get(),
     annualCalendarRef(period).get(),
-    loadApprovedLoyalisCorrections(period),
+    loadApprovedLoyalisCorrections(period, scopedIds),
   ]);
   if (isPeriodClosed(periodSnapshot.data())) return presence;
   if (corrections.length === 0) return presence;

@@ -25,7 +25,7 @@ import { Label } from '@/components/ui/label';
 import {
   Loader2, CheckCircle2, FileText, AlertCircle, Trash2, Plus, Save, Edit,
   Calendar, Check, ShieldCheck, FileSpreadsheet, Users, Info, Settings, Clock, Upload,
-  ChevronDown, ChevronUp, Wand2, Undo2
+  ChevronDown, ChevronUp, Wand2, Undo2, RefreshCw
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import {
@@ -43,6 +43,7 @@ import { normalizeName, MANUAL_OVERRIDES } from '@/utils/payrollLogic';
 import { isFridayDate, normalizeNipy } from '@/lib/payroll/attendance';
 import { employeeInPayrollPeriod, readConversionFromLink } from '@/lib/employeeConversion';
 import { parseLoyalisPresenceWorkbook } from '@/lib/payroll/loyalisPresenceWorkbook';
+import { mergeMovedLoyalisDailyLogs } from '@/lib/payroll/loyalisImportRows';
 import { recalculateLoyalisSummary as recalculateSummary } from '@/lib/payroll/loyalisPresenceSummary';
 import { loyalisNetPresence, summarizeLoyalisPresenceDelta } from '@/lib/payroll/loyalisPresencePay';
 import {
@@ -100,6 +101,26 @@ interface LoyalisDailyLogRow {
   scanPulangAuto?: boolean;
   appliedCorrectionId?: string;
   duration?: number;
+  [key: string]: unknown;
+}
+
+interface StoredPresenceEntry {
+  employeeId: string;
+  employeeName?: string | null;
+  excelName?: string;
+  nipy?: string;
+  isNotFoundInExcel?: boolean;
+  dailyLogs?: LoyalisDailyLogRow[];
+}
+
+interface WorkingPresenceRow {
+  excelName: string;
+  nipy: string;
+  employeeId: string | null;
+  employeeName: string | null;
+  movedFromPekarya?: boolean;
+  dailyLogs: LoyalisDailyLogRow[];
+  [key: string]: unknown;
 }
 
 /** Status of the background Firestore autosave (mirrors the KJM page's autosave UX). */
@@ -914,6 +935,8 @@ export default function PresensiLoyalisRawPage() {
   const draftHydratedRef = useRef(false);
   const hydratedDraftKeyRef = useRef<string | null>(null);
   const draftQuotaWarnedRef = useRef(false);
+  const draftSavedAtRef = useRef(0);
+  const syncedPekaryaMoveAtRef = useRef(0);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -949,6 +972,7 @@ export default function PresensiLoyalisRawPage() {
       // render; seeding the table from it here is the whole point of the
       // effect, and it runs once per period rather than on every render.
       hydratingRef.current = true;
+      draftSavedAtRef.current = Number(draft.savedAt || 0);
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setUploadedData(draftRows);
       if (draft.workingDays === '' || typeof draft.workingDays === 'number') {
@@ -972,9 +996,14 @@ export default function PresensiLoyalisRawPage() {
       // Switched period (or user) and the new one has no draft — drop the
       // previous period's table instead of letting it linger and be saved
       // under the wrong period.
+      draftSavedAtRef.current = 0;
+      syncedPekaryaMoveAtRef.current = 0;
       setUploadedData(null);
       setBulkFillSnapshots({});
       setPendingResolutionUpdates({});
+    } else {
+      draftSavedAtRef.current = 0;
+      syncedPekaryaMoveAtRef.current = 0;
     }
 
     hydratedDraftKeyRef.current = draftStorageKey;
@@ -989,10 +1018,12 @@ export default function PresensiLoyalisRawPage() {
     // every keystroke.
     const timer = window.setTimeout(() => {
       try {
+        const savedAt = Date.now();
+        draftSavedAtRef.current = savedAt;
         window.localStorage.setItem(
           draftStorageKey,
           JSON.stringify({
-            savedAt: Date.now(),
+            savedAt,
             uploadedData,
             workingDays,
             expectedHours,
@@ -1026,6 +1057,7 @@ export default function PresensiLoyalisRawPage() {
   ]);
 
   const clearPresenceDraft = useCallback(() => {
+    draftSavedAtRef.current = 0;
     if (typeof window === 'undefined') return;
     try {
       window.localStorage.removeItem(draftStorageKey);
@@ -1033,6 +1065,93 @@ export default function PresensiLoyalisRawPage() {
       console.error('Gagal menghapus draf presensi Loyalis:', err);
     }
   }, [draftStorageKey]);
+
+  // If a row was moved here from Presensi Pekarya after the local draft was
+  // written, fold those moved entries into the active table so the draft never
+  // hides newly moved attendance.
+  useEffect(() => {
+    if (!uploadedData || !existingPresence?.entries) return;
+    const moveMillis = timestampToMillis(existingPresence.lastPekaryaMoveAt);
+    const baselineMillis = Math.max(
+      draftSavedAtRef.current,
+      syncedPekaryaMoveAtRef.current,
+    );
+    if (!moveMillis || moveMillis <= baselineMillis) return;
+    syncedPekaryaMoveAtRef.current = moveMillis;
+    const movedIds: string[] = Array.isArray(
+      existingPresence.lastPekaryaMovedEmployeeIds,
+    )
+      ? existingPresence.lastPekaryaMovedEmployeeIds.filter(
+          (id: unknown): id is string => typeof id === 'string' && Boolean(id),
+        )
+      : [];
+    if (movedIds.length === 0) return;
+    const entriesToSync = (
+      movedIds
+        .map((id) => existingPresence.entries[id] as StoredPresenceEntry | undefined)
+        .filter(
+          (entry): entry is StoredPresenceEntry =>
+            Boolean(entry) && entry?.isNotFoundInExcel !== true,
+        )
+    );
+    if (entriesToSync.length === 0) return;
+
+    hydratingRef.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setUploadedData((prev) => {
+      if (!prev) return prev;
+      const byEmployeeId = new Map<string, WorkingPresenceRow>(
+        entriesToSync.map((entry) => [
+          entry.employeeId,
+          {
+            excelName: entry.excelName || entry.employeeName || '-',
+            nipy: entry.nipy || '',
+            employeeId: entry.employeeId,
+            employeeName: entry.employeeName ?? null,
+            ...recalculateSummary(
+              entry.dailyLogs || [],
+              expectedHours,
+              isOffDayTanggal,
+            ),
+          },
+        ]),
+      );
+      const next = prev.map((row) =>
+        row.employeeId && byEmployeeId.has(row.employeeId)
+          ? byEmployeeId.get(row.employeeId)!
+          : row,
+      );
+      const existingIds = new Set(
+        next.map((row) => row.employeeId).filter(Boolean),
+      );
+      for (const [id, syncedRow] of byEmployeeId) {
+        if (!existingIds.has(id)) {
+          next.push(syncedRow);
+        }
+      }
+      return applyApprovedPaidLeavesToRows(
+        applyApprovedCorrectionsToRows(
+          next,
+          approvedCorrections,
+          expectedHours,
+          isOffDayTanggal,
+        ),
+        approvedPaidLeaves,
+        expectedHours,
+        activeWorkingDays,
+        isOffDayIso,
+      );
+    });
+  }, [
+    activeWorkingDays,
+    approvedCorrections,
+    approvedPaidLeaves,
+    existingPresence,
+    expectedHours,
+    isOffDayIso,
+    isOffDayTanggal,
+    uploadedData,
+  ]);
 
   const matchExcelName = useCallback((excelName: string, employees: any[]) => {
     if (!excelName) return null;
@@ -1405,6 +1524,126 @@ export default function PresensiLoyalisRawPage() {
       text: `Koreksi presensi berhasil ditolak sementara. Silakan simpan untuk memperbarui database.`
     });
   }, []);
+
+  const handleReloadFromActiveImport = useCallback(async () => {
+    if (!usesSharedImport || !activeImport?.activeRevisionId) return;
+    setHydratingTable(true);
+    try {
+      const freshRows = (await fetchActiveImportLoyalisRows()) as WorkingPresenceRow[];
+      if (freshRows.length === 0) {
+        setMessage({
+          type: 'error',
+          text: 'File aktif tidak memuat baris presensi Loyalis untuk periode ini.',
+        });
+        return;
+      }
+      const existingEntries = Object.values(
+        (existingPresence?.entries || {}) as Record<string, StoredPresenceEntry>,
+      );
+      const currentRows: WorkingPresenceRow[] =
+        (uploadedData as WorkingPresenceRow[] | null) ||
+        existingEntries.map((entry) => ({
+          excelName: entry.excelName || '-',
+          nipy: entry.nipy || '',
+          employeeId: entry.isNotFoundInExcel ? null : entry.employeeId,
+          employeeName: entry.isNotFoundInExcel ? null : (entry.employeeName ?? null),
+          ...recalculateSummary(
+            entry.dailyLogs || [],
+            expectedHours,
+            isOffDayTanggal,
+          ),
+        }));
+      const sameRevision =
+        existingPresence?.sourceImportRevisionId === activeImport.activeRevisionId;
+      const byExcelName = new Map<string, WorkingPresenceRow>(
+        currentRows
+          .filter((row) => row.excelName && row.excelName !== '-' && row.employeeId)
+          .map((row) => [row.excelName, row]),
+      );
+      const byEmployeeId = new Map<string, WorkingPresenceRow>(
+        currentRows
+          .filter(
+            (row): row is WorkingPresenceRow & { employeeId: string } =>
+              Boolean(row.employeeId) && Boolean(row.excelName) && row.excelName !== '-',
+          )
+          .map((row) => [row.employeeId, row]),
+      );
+      const merged: WorkingPresenceRow[] = freshRows.map((fresh) => {
+        const linkedPrev = byExcelName.get(fresh.excelName);
+        const resolvedEmployeeId = fresh.employeeId || linkedPrev?.employeeId || null;
+        const resolvedEmployeeName =
+          fresh.employeeName || linkedPrev?.employeeName || null;
+        const prevRow =
+          (resolvedEmployeeId && byEmployeeId.get(resolvedEmployeeId)) ||
+          linkedPrev;
+        if (
+          sameRevision &&
+          prevRow &&
+          Array.isArray(prevRow.dailyLogs) &&
+          prevRow.dailyLogs.length > 0
+        ) {
+          return {
+            ...prevRow,
+            employeeId: resolvedEmployeeId,
+            employeeName: resolvedEmployeeName,
+            dailyLogs: mergeMovedLoyalisDailyLogs(
+              prevRow.dailyLogs,
+              fresh.dailyLogs || [],
+            ),
+          };
+        }
+        return {
+          ...fresh,
+          employeeId: resolvedEmployeeId,
+          employeeName: resolvedEmployeeName,
+        };
+      });
+      const recalculated = merged.map((emp) => ({
+        ...emp,
+        ...recalculateSummary(emp.dailyLogs || [], expectedHours, isOffDayTanggal),
+      }));
+      const withOverlays = applyApprovedPaidLeavesToRows(
+        applyApprovedCorrectionsToRows(
+          recalculated,
+          approvedCorrections,
+          expectedHours,
+          isOffDayTanggal,
+        ),
+        approvedPaidLeaves,
+        expectedHours,
+        activeWorkingDays,
+        isOffDayIso,
+      );
+      setUploadedData(withOverlays);
+      setBulkFillSnapshots({});
+      setMessage({
+        type: 'success',
+        text: `Berhasil memuat ${withOverlays.length} baris dari file presensi aktif. Periksa lalu klik Simpan Data Presensi.`,
+      });
+    } catch (error) {
+      setMessage({
+        type: 'error',
+        text:
+          error instanceof Error
+            ? error.message
+            : 'Gagal memuat data dari file presensi aktif.',
+      });
+    } finally {
+      setHydratingTable(false);
+    }
+  }, [
+    activeImport,
+    activeWorkingDays,
+    approvedCorrections,
+    approvedPaidLeaves,
+    existingPresence,
+    expectedHours,
+    fetchActiveImportLoyalisRows,
+    isOffDayIso,
+    isOffDayTanggal,
+    uploadedData,
+    usesSharedImport,
+  ]);
 
   const handleStartEdit = useCallback(() => {
     if (!existingPresence?.entries) return;
@@ -2476,6 +2715,23 @@ export default function PresensiLoyalisRawPage() {
                     ditutup.
                   </div>
                 )}
+                {existingPresence?.sourceImportStale && activeImport?.activeRevisionId && (
+                  <div className="flex flex-col gap-3 rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="font-semibold">
+                      File presensi bersama atau pemindahan baris dari Pekarya diperbarui sejak data Loyalis ini terakhir disimpan.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={savingPresence || hydratingTable}
+                      onClick={() => void handleReloadFromActiveImport()}
+                      className="min-h-10 shrink-0 rounded-sm border-amber-300 bg-white text-xs font-bold text-amber-900 hover:bg-amber-100"
+                    >
+                      <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${hydratingTable ? 'animate-spin' : ''}`} />
+                      Muat Baris Terbaru dari File Aktif
+                    </Button>
+                  </div>
+                )}
                 {importHistory.length > 0 && (
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
                     <p className="text-xs font-bold text-slate-700">Riwayat file presensi</p>
@@ -2642,7 +2898,14 @@ export default function PresensiLoyalisRawPage() {
                     <p className="mt-1 text-xs">
                       Tanpa scan, mereka terhitung tidak hadir sebulan penuh (potongan Rp250.000). Pastikan
                       departemen mereka di mesin absen sudah diganti dari TEKNISI/CS/SECURITY/DRIVER ke
-                      unitnya, lalu impor ulang, atau tautkan barisnya secara manual.
+                      unitnya, lalu impor ulang, atau pindahkan barisnya dari{' '}
+                      <Link
+                        href={`/dashboard/payroll/uraian/presensi-pekarya?month=${month}&year=${year}`}
+                        className="font-bold underline hover:text-amber-950"
+                      >
+                        Presensi Pekarya
+                      </Link>
+                      .
                     </p>
                   </div>
                 )}

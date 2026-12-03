@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import admin, { adminDb } from '@/lib/firebase-admin';
+import { employeeInPayrollPeriod, readConversionFromLink } from '@/lib/employeeConversion';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import {
   AttendanceDayCorrection,
   AttendanceNormalizedRow,
   attendanceDayKey,
+  attendanceManualLinkKey,
   classifyAttendanceDepartment,
   consolidateAttendanceDays,
   dropRetiredIdentifierConflict,
@@ -20,6 +22,10 @@ import {
   type DriverJourneyInterval,
 } from '@/lib/payroll/driverJourneyAttendance';
 import { MANUAL_OVERRIDES, normalizeName } from '@/lib/payroll/employeeNames';
+import {
+  matchesManualLoyalisLink,
+  type AttendanceManualLinkEntry,
+} from '@/lib/payroll/loyalisImportRows';
 import { applyAutomaticPekaryaLeave, type AutomaticAttendanceCredit } from '@/lib/payroll/pekaryaAutoLeave';
 import { createPromiseCache } from './promiseCache';
 
@@ -40,6 +46,9 @@ export interface AttendanceEmployeeIdentity {
   nipy: string;
   active: boolean;
   jobCategory: string | null;
+  departmentUnit?: string | null;
+  eligibleInPeriod?: boolean;
+  convertedThisPeriod?: boolean;
 }
 
 export function attendanceIdentityDocumentId(nipy: string): string {
@@ -54,20 +63,7 @@ export function pekaryaPublicationId(period: string, category: string): string {
   return `${period.replace('-', '_')}__${category.replace(/[^A-Za-z0-9_-]/g, '_')}`;
 }
 
-/**
- * The key a manual link is filed under: the raw identifier the scanner
- * exported for that worker, falling back to their name when the identifier
- * column is empty. Both are normalized so the same worker always resolves to
- * one link regardless of casing or spacing in the source file.
- */
-export function attendanceManualLinkKey(
-  sourceNipy: string,
-  sourceName: string,
-): string {
-  const nipy = normalizeNipy(sourceNipy);
-  if (nipy) return `nipy:${nipy}`;
-  return `name:${String(sourceName || '').trim().toUpperCase()}`;
-}
+export { attendanceManualLinkKey };
 
 export function attendanceManualLinkId(period: string, sourceKey: string): string {
   return createHash('sha256').update(`${period}|${sourceKey}`).digest('hex');
@@ -99,6 +95,8 @@ const NON_BLUE_IDENTITY_FIELDS = [
   'personal_info.name',
   'personal_info.status',
   'personal_info.employee_id_niy',
+  'employment_profile.department_unit',
+  'conversion',
 ] as const;
 
 export async function loadAttendanceEmployeeIdentities(period?: string): Promise<{
@@ -137,6 +135,13 @@ export async function loadAttendanceEmployeeIdentities(period?: string): Promise
       nipy: employeeNipy(data),
       active: data.personal_info?.status === 'AKTIF',
       jobCategory: 'LOYALIS',
+      departmentUnit: String(data.employment_profile?.department_unit || '').trim() || null,
+      eligibleInPeriod: period
+        ? employeeInPayrollPeriod('Employees_Loyalis', data, period)
+        : true,
+      convertedThisPeriod: period
+        ? readConversionFromLink(data)?.effectivePeriod === period
+        : false,
     });
   }
   for (const snapshot of whiteSnapshot.docs) {
@@ -331,19 +336,15 @@ export async function loadPeriodPremiumDates(period: string): Promise<{
   };
 }
 
-export interface AttendanceManualLink {
-  employeeId: string;
-  employeeCollection: string;
-  nipy: string;
-  sourceNipy: string;
-  sourceName: string;
-}
+export type AttendanceManualLink = AttendanceManualLinkEntry;
 
 /**
  * Manual identity links recorded for one period, keyed by
  * {@link attendanceManualLinkKey}. A link exists because the scanner's
  * identifier could not be resolved on its own — most blue-collar workers are
- * exported with the machine's short PIN rather than their payroll NIPY.
+ * exported with the machine's short PIN rather than their payroll NIPY — or
+ * because a worker moved to Loyalis while their scanner department stayed
+ * blue-collar.
  */
 export async function loadAttendanceManualLinks(
   period: string,
@@ -356,9 +357,12 @@ export async function loadAttendanceManualLinks(
   for (const doc of snapshot.docs) {
     const data = doc.data();
     const sourceKey = String(data.sourceKey || '');
+    const system = data.system === 'loyalis' ? 'loyalis' : 'pekarya';
     const employeeId = String(data.employeeId || '');
-    if (!sourceKey || !employeeId) continue;
+    if (!sourceKey) continue;
+    if (system === 'pekarya' && !employeeId) continue;
     bySourceKey.set(sourceKey, {
+      system,
       employeeId,
       employeeCollection: String(data.employeeCollection || ''),
       nipy: normalizeNipy(data.nipy),
@@ -471,6 +475,48 @@ export async function markDriverAttendancePublicationsStale(
   return rechecked;
 }
 
+/**
+ * Rewrites mis-identified import rows to their resolved NIPY (via manual link
+ * or unique blue-collar name match) and drops rows moved to Presensi Loyalis.
+ */
+export function resolveAttendanceManualAndNameLinks(
+  rows: readonly AttendanceNormalizedRow[],
+  manualLinks: ReadonlyMap<string, AttendanceManualLink>,
+  identities?: AttendanceIdentityIndex,
+): AttendanceNormalizedRow[] {
+  const resolveByName = (row: AttendanceNormalizedRow) => {
+    if (!identities) return null;
+    if (classifyAttendanceDepartment(row.department) !== 'pekarya') return null;
+    if ((identities.byNipy.get(row.nipy) || []).some(isActiveBlueCollar)) {
+      return null;
+    }
+    return resolveIdentityByName(identities, row.name, isActiveBlueCollar);
+  };
+  if (manualLinks.size === 0 && !identities) return [...rows];
+  return rows.flatMap((row) => {
+    const link = manualLinks.get(attendanceManualLinkKey(row.nipy, row.name));
+    if (matchesManualLoyalisLink(row, link)) {
+      return [];
+    }
+    // A manual link's stored `nipy` is already a real-or-synthetic join value
+    // (resolved once, at link time). A name match is resolved fresh here, so
+    // it needs the same treatment.
+    const matched = link ? null : resolveByName(row);
+    const resolvedNipy = link?.nipy || (matched ? attendanceJoinNipy(matched) : '');
+    if (!resolvedNipy || resolvedNipy === row.nipy) return [row];
+    return [
+      {
+        ...row,
+        nipy: resolvedNipy,
+        issues: row.issues.filter(
+          (issue) =>
+            issue !== 'IDENTIFIER_MISSING' && issue !== 'IDENTIFIER_CONFLICT',
+        ),
+      },
+    ];
+  });
+}
+
 export async function loadEffectiveAttendanceDays(
   period: string,
   options: {
@@ -534,36 +580,11 @@ export async function loadEffectiveAttendanceDays(
   // a manual link is somebody's decision, a matching NIPY is the file's own
   // claim, and only then is the name used to recover an unresolved row.
   const identities = options.identities;
-  const resolveByName = (row: AttendanceNormalizedRow) => {
-    if (!identities) return null;
-    if (classifyAttendanceDepartment(row.department) !== 'pekarya') return null;
-    if ((identities.byNipy.get(row.nipy) || []).some(isActiveBlueCollar)) {
-      return null;
-    }
-    return resolveIdentityByName(identities, row.name, isActiveBlueCollar);
-  };
-  const linkedRows =
-    manualLinks.size === 0 && !identities
-      ? rows
-      : rows.map((row) => {
-          const link = manualLinks.get(
-            attendanceManualLinkKey(row.nipy, row.name),
-          );
-          // A manual link's stored `nipy` is already a real-or-synthetic join
-          // value (resolved once, at link time). A name match is resolved
-          // fresh here, so it needs the same treatment.
-          const matched = link ? null : resolveByName(row);
-          const resolvedNipy = link?.nipy || (matched ? attendanceJoinNipy(matched) : '');
-          if (!resolvedNipy || resolvedNipy === row.nipy) return row;
-          return {
-            ...row,
-            nipy: resolvedNipy,
-            issues: row.issues.filter(
-              (issue) =>
-                issue !== 'IDENTIFIER_MISSING' && issue !== 'IDENTIFIER_CONFLICT',
-            ),
-          };
-        });
+  const linkedRows = resolveAttendanceManualAndNameLinks(
+    rows,
+    manualLinks,
+    identities,
+  );
   const consolidatedDays = consolidateAttendanceDays(
       linkedRows.filter(
         (row) =>

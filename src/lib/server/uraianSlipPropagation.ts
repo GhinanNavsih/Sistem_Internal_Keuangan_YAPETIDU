@@ -169,21 +169,48 @@ async function collectPekaryaTargets(
 async function collectLoyalisTargets(
   command: PropagationCommand,
   actor: AuthenticatedProfile,
+  options: PropagationOptions = {},
 ): Promise<SlipTarget[]> {
-  const [presence, employeeSnapshot] = await Promise.all([
-    reconcileAndLoadLoyalisPresence(command.periodToken, actor),
-    adminDb.collection('Employees_Loyalis').get(),
+  const targetIds = options.employeeIds
+    ? Array.from(
+        new Set(
+          options.employeeIds
+            .map((id) => String(id || '').trim())
+            .filter((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id)),
+        ),
+      )
+    : null;
+  if (targetIds && targetIds.length === 0) return [];
+
+  const [presence, employeeDocs] = await Promise.all([
+    reconcileAndLoadLoyalisPresence(
+      command.periodToken,
+      actor,
+      targetIds ? { employeeIds: targetIds } : {},
+    ),
+    targetIds
+      ? adminDb.getAll(
+          ...targetIds.map((id) =>
+            adminDb.collection('Employees_Loyalis').doc(id),
+          ),
+        )
+      : adminDb
+          .collection('Employees_Loyalis')
+          .get()
+          .then((snapshot) => snapshot.docs),
   ]);
 
   const earningsOwned = loyalisPresenceOwnedPredicate('earnings');
   const deductionsOwned = loyalisPresenceOwnedPredicate('deductions');
 
   const targets: SlipTarget[] = [];
-  for (const employeeDoc of employeeSnapshot.docs) {
+  for (const employeeDoc of employeeDocs) {
+    if (!employeeDoc.exists) continue;
     const employeeId = employeeDoc.id;
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(employeeId)) continue;
+    const data = employeeDoc.data();
+    if (!data || !/^[A-Za-z0-9_-]{1,128}$/.test(employeeId)) continue;
     // A record converted from Pekarya only has Loyalis slips from its switch month.
-    if (!employeeInPayrollPeriod('Employees_Loyalis', employeeDoc.data(), command.periodToken)) {
+    if (!employeeInPayrollPeriod('Employees_Loyalis', data, command.periodToken)) {
       continue;
     }
     const amounts = loyalisPresenceAmounts(presence, employeeId, command.periodToken);
@@ -194,7 +221,7 @@ async function collectLoyalisTargets(
       // The builder owns the label spelling; feeding it the presence amounts
       // keeps propagation and a manual Refresh byte-identical.
       freshEarnings: buildInitialEarnings(
-        employeeDoc.data(),
+        data,
         0,
         'loyalis',
         undefined,
@@ -208,7 +235,7 @@ async function collectLoyalisTargets(
         command.periodToken,
       ),
       freshDeductions: buildInitialDeductions(
-        employeeDoc.data(),
+        data,
         'loyalis',
         0,
         amounts.presenceDeduction,
@@ -259,7 +286,7 @@ export async function propagateUraianToDraftSlips(
     uraianBefore = collected.uraianSnapshot;
     targets = collected.targets;
   } else {
-    targets = await collectLoyalisTargets(command, actor);
+    targets = await collectLoyalisTargets(command, actor, options);
   }
   if (options.employeeIds) {
     const chosen = new Set(options.employeeIds);
