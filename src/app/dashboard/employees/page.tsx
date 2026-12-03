@@ -3690,7 +3690,20 @@ export default function EmployeesPage() {
                     {/* Potongan / Deductions */}
                     <div className="p-4 bg-rose-50/70 rounded-md border border-rose-100 space-y-3">
                       <h4 className="text-xs font-bold text-rose-800 uppercase tracking-wider">Potongan Tetap (Deduction)</h4>
-                      <div className="grid grid-cols-5 gap-3">
+                      <div className="grid grid-cols-3 gap-3">
+                        <div className="space-y-2">
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Koperasi Rochmad (Rp)</Label>
+                          <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
+                            <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
+                            <input
+                              type="text"
+                              value={formData.deductions?.koperasiRochmad ? formatNumberWithDots(formData.deductions.koperasiRochmad) : ''}
+                              onChange={e => updateNestedField('deductions', 'koperasiRochmad', parseDotsToNumber(e.target.value))}
+                              placeholder="0"
+                              className="w-full bg-transparent border-none p-0 h-full text-right text-sm outline-none focus:outline-none focus:ring-0 focus:border-none tabular-nums text-slate-900 font-sans"
+                            />
+                          </div>
+                        </div>
                         <div className="space-y-2">
                           <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan BPJS (Rp)</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
