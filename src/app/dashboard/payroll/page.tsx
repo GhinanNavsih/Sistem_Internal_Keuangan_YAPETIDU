@@ -3865,13 +3865,6 @@ export default function PayrollValidationDashboard() {
                 <TableBody>
                   {displayEmployees.map((emp) => {
                     const slip = slipStates[emp.id];
-                    const isDraft = slip?.status === 'draft' || (
-                      !slip && attendancePeriodStatus === 'open' && isPayrollEmployeeEligible(
-                        payrollCollar === 'loyalis' ? 'Employees_Loyalis' : 'Employees_BlueCollar',
-                        emp.raw,
-                        currentPekaryaPreviewPeriod,
-                      )
-                    );
                     const previewUnavailable =
                       payrollCollar !== 'loyalis' &&
                       !slip &&
@@ -3902,11 +3895,6 @@ export default function PayrollValidationDashboard() {
                               />
                             )}
                             <span className="block truncate" title={emp.name}>{emp.name}</span>
-                            {isDraft && (
-                              <Badge variant="outline" className="shrink-0 rounded-sm border-amber-200 bg-amber-50 text-[10px] text-amber-700">
-                                Draf
-                              </Badge>
-                            )}
                             {previewUnavailable && (
                               <Badge variant="outline" className="rounded-sm border-rose-200 bg-rose-50 text-[10px] text-rose-600">
                                 Preview tidak tersedia
