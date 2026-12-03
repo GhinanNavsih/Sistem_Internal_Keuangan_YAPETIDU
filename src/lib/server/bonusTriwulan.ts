@@ -13,6 +13,7 @@ import {
   bonusTriwulanWindow,
   evaluateBonusTriwulan,
   isBonusTriwulanSeedPeriod,
+  isSenamPagiRecorded,
   isValidPeriod,
   parseSenamPagiDoc,
   periodLabel,
@@ -207,6 +208,12 @@ export async function evaluateAndSyncBonusTriwulan(
         periodSnapshot.data(),
         `Periode ${periodLabel(period)} sudah ditutup; Bonus Triwulan bulan ini tidak dapat dihitung ulang.`,
       );
+      const resultData = resultSnapshot.data();
+      // An archived payout was posted outside the automatic Vakasi event.
+      // Recalculation must leave both its recipients and its existing payment alone.
+      if (resultData?.source === 'paper') {
+        return { archivedRecipients: storedBonusTriwulanRecipients(resultData)?.length ?? 0 };
+      }
       if (Number(senamSnapshot.data()?.revision || 0) !== senamRevision) {
         return { retry: true as const };
       }
@@ -214,10 +221,10 @@ export async function evaluateAndSyncBonusTriwulan(
       if (before && before.sourceKind !== BONUS_TRIWULAN_SOURCE_KIND) {
         throw new HttpError(409, `Dokumen ${eventRef.id} sudah dipakai kegiatan lain.`);
       }
-      const storedResult = resultSnapshot.exists
+      const storedResult = resultData
         ? {
-            recipients: storedBonusTriwulanRecipients(resultSnapshot.data()) || [],
-            missing: storedBonusTriwulanMissing(resultSnapshot.data()),
+            recipients: storedBonusTriwulanRecipients(resultData) || [],
+            missing: storedBonusTriwulanMissing(resultData),
           }
         : null;
 
@@ -316,6 +323,9 @@ export async function evaluateAndSyncBonusTriwulan(
       return { retry: false as const, changed: true, affectedEmployeeIds, revision };
     });
 
+    if (typeof outcome.archivedRecipients === 'number') {
+      return { period, changed: false, recipients: outcome.archivedRecipients, missing: [], propagation: {} };
+    }
     if (outcome.retry) {
       if (attempt >= 3) {
         throw new HttpError(409, 'Senam Pagi sedang diubah; coba hitung ulang sebentar lagi.');
@@ -361,10 +371,17 @@ export async function evaluateAndSyncBonusTriwulan(
  */
 export async function bonusTriwulanCloseBlocker(period: string): Promise<string | null> {
   if (period < BONUS_TRIWULAN_START_PERIOD) return null;
-  const [{ evaluation }, stored] = await Promise.all([
-    computeBonusTriwulan(period),
-    resultRef(period).get(),
-  ]);
+  const stored = await resultRef(period).get();
+  const data = stored.data();
+  if (data?.source === 'paper') {
+    if (!isSenamPagiRecorded(await loadSenamPagiMonth(period))) {
+      return `Senam Pagi ${periodLabel(period)} belum dicatat.`;
+    }
+    return storedBonusTriwulanRecipients(data) === null
+      ? 'Arsip penerima Bonus Triwulan belum lengkap.'
+      : null;
+  }
+  const { evaluation } = await computeBonusTriwulan(period);
   if (evaluation.missing.length > 0) {
     return `Bonus Triwulan belum dapat dihitung: ${evaluation.missing.join(' ')}`;
   }
@@ -471,7 +488,7 @@ export async function getBonusTriwulanView(period: string): Promise<BonusTriwula
     amount: BONUS_TRIWULAN_AMOUNT,
     stored: storedView,
   };
-  if (period < BONUS_TRIWULAN_START_PERIOD) {
+  if (period < BONUS_TRIWULAN_START_PERIOD || data?.source === 'paper') {
     return { ...base, paper: true, evaluation: null, stale: false };
   }
   const { evaluation } = await computeBonusTriwulan(period);

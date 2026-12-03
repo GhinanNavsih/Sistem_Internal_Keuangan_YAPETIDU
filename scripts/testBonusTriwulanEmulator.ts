@@ -223,6 +223,39 @@ async function main() {
   await expectStatus(await senamWrite(employeeAdmin.authorization, { action: 'delete_session', date: day1 }), 409, 'closed: no senam');
   await expectStatus(await recalculate(superAdmin.authorization), 409, 'closed: no recalculation');
 
+  // An archived payout can be recorded after automation began. The manual Vakasi
+  // event remains the payment source even when current inputs would award someone else.
+  const resultRef = adminDb.doc(`BonusTriwulan/${period}`);
+  const manualEvent = adminDb.doc(`VakasiTambahan/${period}_manual_bonus`);
+  await adminDb.doc(`PayrollPeriods/${period}`).set({ attendanceStatus: 'open' });
+  await adminDb.doc(eventPath).delete();
+  const archived = { period, source: 'paper', recipients: { Loyalis_902: { employeeName: 'Bayu' } }, missing: [], revision: 3 };
+  await resultRef.set(archived);
+  await manualEvent.set({
+    period, eventName: 'Bonus Triwulan', status: 'approved',
+    eventWorkers: { Loyalis_902: { employeeName: 'Bayu', payGiven: 500_000 } },
+  });
+  const manualBefore = (await manualEvent.get()).data();
+  bonus = await expectStatus(await get(bonusApi, 'bonus-triwulan', finance.authorization), 200);
+  assert.equal(bonus.paper, true);
+  assert.equal(bonus.evaluation, null);
+  assert.equal(bonus.stale, false);
+  assert.deepEqual(bonus.stored.recipients, [{ employeeId: 'Loyalis_902', employeeName: 'Bayu' }]);
+  const archivedRefresh = await expectStatus(await recalculate(finance.authorization), 200);
+  assert.equal(archivedRefresh.result.changed, false);
+  assert.equal(archivedRefresh.result.recipients, 1);
+  written = await expectStatus(await senamWrite(employeeAdmin.authorization, {
+    action: 'save_session', date: day1, presentEmployeeIds: all,
+  }), 200);
+  assert.equal(written.bonusNote, null);
+  assert.equal(written.bonus.changed, false);
+  assert.equal((await adminDb.doc(eventPath).get()).exists, false);
+  assert.deepEqual((await resultRef.get()).data(), archived);
+  assert.deepEqual((await manualEvent.get()).data(), manualBefore);
+  assert.equal(await bonusTriwulanCloseBlocker(period), null);
+  await adminDb.doc(`SenamPagi/${period}`).delete();
+  assert.match(String(await bonusTriwulanCloseBlocker(period)), /Senam Pagi .* belum dicatat/);
+
   const audits = await adminDb.collection('FinancialAuditLogs').where('entityType', 'in', ['SenamPagi', 'BonusTriwulan']).get();
   assert.ok(audits.size >= 5, `every change is audited (${audits.size})`);
   console.log('Bonus Triwulan integration passed: access, missing data, paper/future refusals, payout on save, fresh-start, strata and three-month miss-limit rules, stale revision, no-op recalculation, stale result + close blocker, removal from slip, locked slip, editor and rules guards, closed period.');
