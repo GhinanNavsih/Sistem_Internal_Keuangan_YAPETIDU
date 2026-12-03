@@ -59,7 +59,7 @@ import {
   RotateCcw,
   FileCode,
 } from 'lucide-react';
-import { collection, getDocs, getDocsFromServer, doc, getDoc, getDocFromServer, setDoc, query, where, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, getDocsFromServer, doc, getDoc, getDocFromServer, setDoc, query, where, writeBatch, type DocumentData } from 'firebase/firestore';
 import { db, secondaryDb } from '@/lib/firebase';
 import { useAuth } from '@/lib/AuthContext';
 import { canVerifyPayroll } from '@/lib/payroll/roles';
@@ -98,6 +98,7 @@ import CetakKebutuhanDanaGajiDialog from '@/components/CetakKebutuhanDanaGajiDia
 import CetakCoretaxDialog from '@/components/CetakCoretaxDialog';
 import { generatePayrollStatementPdf, PayrollStatementData, PayrollStatementEmployee } from '@/utils/generatePayrollStatementPdf';
 import {
+  ApiError,
   authenticatedJson,
   authenticatedProgressJson,
   createFinancialRequestId,
@@ -165,10 +166,15 @@ interface PayrollTarget {
   raw: EmployeeRow['raw'];
 }
 
-interface BulkPayrollProgress {
-  phase: 'preparing';
+interface DraftPreparationProgress {
   completed: number;
   total: number;
+}
+
+interface PayrollDraftIssue {
+  employeeId: string;
+  name: string;
+  message: string;
 }
 
 type ClosePeriodDialogStatus = 'loading' | 'success' | 'warning' | 'error';
@@ -179,6 +185,10 @@ interface ClosePeriodDialogState {
   message: string;
   /** What the server has finished so far while the status is `loading`. */
   progress?: StreamedProgress;
+  draftProgress?: DraftPreparationProgress;
+  failures?: PayrollDraftIssue[];
+  warnings?: PayrollDraftIssue[];
+  outcomeUnknown?: boolean;
 }
 
 interface BulkChange {
@@ -241,6 +251,33 @@ async function runWithConcurrency<T>(
     },
   );
   await Promise.all(runners);
+}
+
+function readPayrollSlipState(data: DocumentData): SlipState {
+  return {
+    status: data.status === 'confirmed' ? 'locked' : (data.status || 'draft'),
+    revision: Number(data.revision || 0),
+    earnings: data.earnings || [],
+    deductions: data.deductions || [],
+    taxes: normalizeTaxFields(data.taxes),
+    taxApplied: data.taxApplied,
+    taxMethod: data.taxMethod,
+    ptkpStatus: data.ptkpStatus,
+    terCategory: data.terCategory,
+    terRate: data.terRate,
+    generatedAt: data.generatedAt,
+    lockedAt: data.lockedAt || data.confirmedAt,
+    emailSent: data.emailSent || false,
+    emailSentAt: data.emailSentAt,
+  };
+}
+
+async function loadSavedPayrollSlips(period: string): Promise<Record<string, SlipState>> {
+  const snapshot = await getDocsFromServer(query(collection(db, 'PayrollSlipStates'), where('period', '==', period)));
+  const prefix = `${period}_`;
+  return Object.fromEntries(snapshot.docs.filter((document) => document.id.startsWith(prefix)).map(
+    (document) => [document.id.slice(prefix.length), readPayrollSlipState(document.data())],
+  ));
 }
 
 function replaceClientKoperasiDeduction(
@@ -336,9 +373,8 @@ export default function PayrollValidationDashboard() {
   const [kepangkatanDesignations, setKepangkatanDesignations] = useState<Record<number, string>>({});
   const [localLoading, setLocalLoading] = useState(false);
   const [confirmingBulk, setConfirmingBulk] = useState(false);
-  const [preparingAllDrafts, setPreparingAllDrafts] = useState(false);
   const [bulkPayrollProgress, setBulkPayrollProgress] =
-    useState<BulkPayrollProgress | null>(null);
+    useState<DraftPreparationProgress | null>(null);
   const loading = contextLoading || localLoading;
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' | null }>({ key: '', direction: null });
 
@@ -514,6 +550,8 @@ export default function PayrollValidationDashboard() {
   const [isSubmittingModal, setIsSubmittingModal] = useState(false);
   const [closePeriodDialog, setClosePeriodDialog] =
     useState<ClosePeriodDialogState | null>(null);
+  const closePeriodInFlight = useRef(false);
+  const closingPeriod = closePeriodDialog?.status === 'loading';
 
   const modalYear = targetDate.getFullYear();
   const modalMonth = targetDate.getMonth(); // 0-indexed
@@ -563,7 +601,7 @@ export default function PayrollValidationDashboard() {
     let cancelled = false;
     getDoc(doc(db, 'PayrollPeriods', previousPeriod))
       .then((snapshot) => {
-        if (cancelled) return;
+        if (cancelled || defaultPeriodResolvedRef.current) return;
         defaultPeriodResolvedRef.current = true;
         const previousClosed = snapshot.data()?.attendanceStatus === 'closed';
         if (defaultPayrollPeriodToken(now, previousClosed) !== previousPeriod) return;
@@ -633,24 +671,75 @@ export default function PayrollValidationDashboard() {
     };
   }, [profile, targetDate]);
 
-  const handleSetAttendancePeriod = async (_attendanceStatus: 'closed') => {
-    const period = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
-    if (missingPayrollDraftCount > 0) {
-      setClosePeriodDialog({
-        status: 'error',
-        period,
-        message: `${missingPayrollDraftCount} pegawai payroll belum memiliki draf. Klik “Siapkan Semua Draf” dan selesaikan seluruh kegagalan sebelum menutup periode.`,
-      });
-      return;
-    }
-    if (!window.confirm(`Apakah Anda yakin ingin menutup periode ${period} secara permanen?`)) return;
+  const handleClosePeriod = async () => {
+    if (closePeriodInFlight.current || loading || !payrollPeriodDataReady || attendancePeriodStatus !== 'open') return;
+    const period = currentPekaryaPreviewPeriod;
+    const slipPeriod = period.replace('-', '_');
+    if (!window.confirm(`Tutup periode ${period} secara permanen? Draf yang belum ada akan disiapkan dan seluruh draf akan divalidasi terlebih dahulu.`)) return;
 
+    closePeriodInFlight.current = true;
+    defaultPeriodResolvedRef.current = true;
     setClosePeriodDialog({
       status: 'loading',
       period,
-      message: `Sedang memvalidasi draf dan menyegel periode ${period}.`,
+      message: `Memeriksa draf tersimpan untuk periode ${period}.`,
     });
+    let warnings: PayrollDraftIssue[] = [];
+    let closeRequested = false;
     try {
+      const periodRef = doc(db, 'PayrollPeriods', period);
+      const [periodSnapshot, savedSlips] = await Promise.all([
+        getDocFromServer(periodRef),
+        loadSavedPayrollSlips(slipPeriod),
+      ]);
+      setSlipStates(savedSlips);
+      if (periodSnapshot.data()?.attendanceStatus === 'closed') {
+        setAttendancePeriodStatus('closed');
+        void invalidatePayrollPeriod(period);
+        setClosePeriodDialog({ status: 'warning', period, message: `Periode ${period} sudah ditutup sebelumnya.` });
+        return;
+      }
+
+      if (allPayrollTargets.some((target) => !savedSlips[target.id])) {
+        setClosePeriodDialog({ status: 'loading', period, message: `Menyiapkan draf yang belum tersimpan untuk periode ${period}.` });
+        let previews: Record<string, PekaryaSlipPreview> = {};
+        let previewError: string | undefined;
+        if (allPayrollTargets.some((target) => target.collar === 'pekarya' && !savedSlips[target.id])) {
+          try {
+            previews = await fetchPekaryaPreviews();
+          } catch (error) {
+            previewError = error instanceof Error ? error.message : 'Gagal memuat pratinjau perhitungan Pekarya.';
+          }
+        }
+        const prepared = await prepareMissingPayrollDrafts('save_draft', savedSlips, {
+          previews,
+          previewError,
+          onProgress: (draftProgress) => {
+            setClosePeriodDialog((current) => current?.status === 'loading' ? { ...current, draftProgress } : current);
+          },
+        });
+        warnings = prepared.warnings;
+        let failures = prepared.failures;
+        setSlipStates(prepared.states);
+        if (failures.length > 0) {
+          // A concurrent save or an interrupted response may have created a draft.
+          const latestSlips = await loadSavedPayrollSlips(slipPeriod).catch(() => null);
+          if (latestSlips) {
+            setSlipStates(latestSlips);
+            failures = failures.filter(({ employeeId }) => !latestSlips[employeeId]);
+          }
+        }
+        if (failures.length > 0) {
+          setClosePeriodDialog({
+            status: 'error', period, failures, warnings,
+            message: `${failures.length} draf belum dapat disiapkan. Draf yang sudah tersimpan tetap tersedia saat Anda mencoba lagi.`,
+          });
+          return;
+        }
+      }
+
+      setClosePeriodDialog({ status: 'loading', period, message: `Memvalidasi draf dan menyegel periode ${period}.` });
+      closeRequested = true;
       const result = await authenticatedProgressJson<{
         idempotent?: boolean;
         rosterSealRepaired?: boolean;
@@ -666,6 +755,8 @@ export default function PayrollValidationDashboard() {
             current?.status === 'loading' ? { ...current, progress } : current,
           ),
       );
+      const closedSlips = await loadSavedPayrollSlips(slipPeriod).catch(() => null);
+      if (closedSlips) setSlipStates(closedSlips);
       setAttendancePeriodStatus('closed');
       // Proposal Kegiatan reads this period doc from cache to decide whether
       // edits are still allowed, so a close has to drop it immediately.
@@ -673,7 +764,9 @@ export default function PayrollValidationDashboard() {
       const responseWarnings = Array.isArray(result.warnings)
         ? result.warnings.filter(Boolean).join(' ')
         : '';
-      const warningMessage = responseWarnings || (
+      const warningMessage = responseWarnings || (!closedSlips
+        ? `Periode ${period} ditutup permanen. Muat ulang halaman untuk melihat slip tersimpan terbaru.`
+        : null) || (
         result.rosterSealRepaired
           ? `Periode ${period} ditutup permanen, tetapi segel roster payroll diperbaiki dari data penutupan sebelumnya.`
           : result.idempotent
@@ -681,16 +774,38 @@ export default function PayrollValidationDashboard() {
             : null
       );
       setClosePeriodDialog({
-        status: warningMessage ? 'warning' : 'success',
+        status: warningMessage || warnings.length > 0 ? 'warning' : 'success',
         period,
+        warnings,
         message: warningMessage || `Periode ${period} ditutup permanen; verifikasi payroll kini dapat dimulai.`,
       });
-    } catch (error: any) {
+    } catch (error) {
+      const outcomeUnknown = closeRequested && (!(error instanceof ApiError) || error.status >= 500);
+      if (outcomeUnknown) {
+        const latestPeriod = await getDocFromServer(doc(db, 'PayrollPeriods', period)).catch(() => null);
+        if (latestPeriod?.data()?.attendanceStatus === 'closed') {
+          setAttendancePeriodStatus('closed');
+          void invalidatePayrollPeriod(period);
+          setClosePeriodDialog({ status: 'warning', period, warnings, message: `Periode ${period} sudah ditutup; status telah diperiksa kembali.` });
+          return;
+        }
+        if (!latestPeriod) {
+          setClosePeriodDialog({
+            status: 'error', period, warnings, outcomeUnknown,
+            message: 'Status penutupan belum dapat diperiksa. Muat ulang halaman untuk memeriksa status periode.',
+          });
+          return;
+        }
+      }
       setClosePeriodDialog({
         status: 'error',
         period,
-        message: error.message || 'Gagal menutup periode.',
+        warnings,
+        failures: error instanceof ApiError && Array.isArray(error.details) ? error.details : undefined,
+        message: error instanceof Error ? error.message : 'Gagal menutup periode.',
       });
+    } finally {
+      closePeriodInFlight.current = false;
     }
   };
 
@@ -1375,8 +1490,7 @@ export default function PayrollValidationDashboard() {
    * a Gaji Pokok of 0 and empty attendance rows, which reads as a genuine
    * figure. Exports and totals wait for this instead.
    */
-  // Deliberately independent of the selected tab: "Siapkan Semua Draf" and
-  // the bulk lock cover both collars, so a Loyalis tab is no reason to let a
+  // Period closure and bulk locking cover both payroll groups, so a Loyalis tab is no reason to let a
   // Pekarya draft be built before its preview has arrived.
   const payrollPeriodDataReady =
     periodDataLoadedFor === currentPekaryaPreviewPeriod;
@@ -1578,11 +1692,11 @@ export default function PayrollValidationDashboard() {
 
   const buildPayrollTargetDraftData = (
     target: PayrollTarget,
-    states: Record<string, SlipState>,
+    previews: Record<string, PekaryaSlipPreview>,
   ) => buildDashboardSlipData(
     { ...target.raw, id: target.id },
     target.collar,
-    states[target.id],
+    undefined,
     {
       targetDate,
       salaryMatrix:
@@ -1596,7 +1710,7 @@ export default function PayrollValidationDashboard() {
       koperasiSavings,
       koperasiInitialSavings,
       loyalisPresenceData,
-      pekaryaPreviews: effectivePekaryaPreviews,
+      pekaryaPreviews: previews,
     },
   );
 
@@ -1835,24 +1949,8 @@ export default function PayrollValidationDashboard() {
         slipStatesSnapshot.docs.forEach(d => {
           // Document ID format: {period}_{employeeId}
           if (d.id.startsWith(period + '_')) {
-            const data = d.data();
             const empId = d.id.substring(period.length + 1);
-            
-            // Legacy confirmed records remain read-only and are never rewritten.
-            const status = data.status === 'confirmed' ? 'locked' : (data.status || 'draft');
-            
-            persistedStates[empId] = {
-              status: status,
-              revision: Number(data.revision || 0),
-              earnings: data.earnings || [],
-              deductions: data.deductions || [],
-              taxes: normalizeTaxFields(data.taxes),
-              taxApplied: data.taxApplied,
-              generatedAt: data.generatedAt,
-              lockedAt: data.lockedAt || data.confirmedAt,
-              emailSent: data.emailSent || false,
-              emailSentAt: data.emailSentAt || undefined,
-            };
+            persistedStates[empId] = readPayrollSlipState(d.data());
           }
         });
         setSlipStates(persistedStates);
@@ -3149,36 +3247,38 @@ export default function PayrollValidationDashboard() {
   const prepareMissingPayrollDrafts = async (
     action: 'save_draft' | 'repair_missing_draft',
     startingStates: Record<string, SlipState>,
+    {
+      onProgress,
+      previews = effectivePekaryaPreviews,
+      previewError,
+    }: {
+      onProgress: (progress: DraftPreparationProgress) => void;
+      previews?: Record<string, PekaryaSlipPreview>;
+      previewError?: string;
+    },
   ): Promise<{
     states: Record<string, SlipState>;
-    failures: Array<{ name: string; message: string }>;
-    warnings: Array<{ name: string; message: string }>;
+    failures: PayrollDraftIssue[];
+    warnings: PayrollDraftIssue[];
   }> => {
     const missingTargets = allPayrollTargets.filter(
       (target) => !startingStates[target.id],
     );
     const nextStates = { ...startingStates };
-    const failures: Array<{ name: string; message: string }> = [];
-    // Non-blocking: the draft for this employee was still created below. A
-    // server-side warning (currently: Gaji Pokok unresolved from the active
-    // matrix) is reported here so it can be reviewed, not to undo the save.
-    const warnings: Array<{ name: string; message: string }> = [];
+    const failures: PayrollDraftIssue[] = [];
+    const warnings: PayrollDraftIssue[] = [];
     const period = `${targetDate.getFullYear()}_${String(
       targetDate.getMonth() + 1,
     ).padStart(2, '0')}`;
     let completed = 0;
-    setBulkPayrollProgress({
-      phase: 'preparing',
-      completed,
-      total: missingTargets.length,
-    });
+    onProgress({ completed, total: missingTargets.length });
 
     await runWithConcurrency(missingTargets, 4, async (target) => {
       try {
-        const targetPreview = effectivePekaryaPreviews[target.id];
+        const targetPreview = previews[target.id];
         if (target.collar === 'pekarya' && !targetPreview) {
           throw new Error(
-            'Pratinjau perhitungan Pekarya belum tersedia untuk pegawai ini.',
+            previewError || 'Pratinjau perhitungan Pekarya belum tersedia untuk pegawai ini.',
           );
         }
         const blockingWarning = targetPreview?.meta.warnings.find(
@@ -3193,7 +3293,7 @@ export default function PayrollValidationDashboard() {
               'Pratinjau Pekarya belum memenuhi syarat untuk membuat slip baru.',
           );
         }
-        const draftData = buildPayrollTargetDraftData(target, startingStates);
+        const draftData = buildPayrollTargetDraftData(target, previews);
         const result = await authenticatedJson<{
           koperasiPlan?: {
             loanCount: number;
@@ -3213,6 +3313,7 @@ export default function PayrollValidationDashboard() {
             action,
             employeeId: target.id,
             period,
+            expectedRevision: null,
             requestId: createFinancialRequestId(
               action === 'save_draft' ? 'prepare_draft' : 'repair_draft',
             ),
@@ -3239,24 +3340,20 @@ export default function PayrollValidationDashboard() {
           generatedAt: new Date().toISOString(),
         };
         if (result.warnings?.[0]) {
-          warnings.push({ name: target.name, message: result.warnings[0] });
+          warnings.push({ employeeId: target.id, name: target.name, message: result.warnings[0] });
         }
       } catch (error) {
         failures.push({
+          employeeId: target.id,
           name: target.name,
           message: error instanceof Error ? error.message : 'Operasi gagal',
         });
       } finally {
         completed += 1;
-        setBulkPayrollProgress({
-          phase: 'preparing',
-          completed,
-          total: missingTargets.length,
-        });
+        onProgress({ completed, total: missingTargets.length });
       }
     });
 
-    setSlipStates(nextStates);
     return { states: nextStates, failures, warnings };
   };
 
@@ -3273,46 +3370,6 @@ export default function PayrollValidationDashboard() {
   ) => {
     if (warnings.length === 0) return;
     setWarningsDialog({ title, warnings });
-  };
-
-  const handlePrepareAllDrafts = async () => {
-    if (!requirePekaryaPreviews()) return;
-    if (attendancePeriodStatus === 'closed') {
-      alert('Periode sudah ditutup; gunakan Verifikasi & Kunci untuk perbaikan transisi Juli 2026.');
-      return;
-    }
-    if (missingPayrollDraftCount === 0) {
-      alert('Seluruh pegawai payroll sudah memiliki draf. Periode siap ditutup.');
-      return;
-    }
-    if (!window.confirm(
-      `Siapkan ${missingPayrollDraftCount} draf yang belum ada? Draf yang sudah tersimpan tidak akan ditimpa.`,
-    )) return;
-
-    setPreparingAllDrafts(true);
-    try {
-      const result = await prepareMissingPayrollDrafts('save_draft', slipStates);
-      if (result.failures.length > 0) {
-        setNotification({
-          show: true,
-          type: 'error',
-          message: `${result.failures.length} draf gagal disiapkan; periode belum boleh ditutup.`,
-        });
-        showPayrollFailures('Sebagian draf gagal disiapkan:', result.failures);
-        return;
-      }
-      setNotification({
-        show: true,
-        type: result.warnings.length > 0 ? 'warning' : 'success',
-        message: result.warnings.length > 0
-          ? `${missingPayrollDraftCount} draf berhasil disiapkan, ${result.warnings.length} dengan peringatan Gaji Pokok. Seluruh roster siap ditutup.`
-          : `${missingPayrollDraftCount} draf berhasil disiapkan. Seluruh roster siap ditutup.`,
-      });
-      showPayrollWarnings('Draf tersimpan dengan peringatan Gaji Pokok:', result.warnings);
-    } finally {
-      setPreparingAllDrafts(false);
-      setBulkPayrollProgress(null);
-    }
   };
 
   const handleBulkVerifyAndLock = async () => {
@@ -3350,8 +3407,10 @@ export default function PayrollValidationDashboard() {
         const repair = await prepareMissingPayrollDrafts(
           'repair_missing_draft',
           workingStates,
+          { onProgress: setBulkPayrollProgress },
         );
         workingStates = repair.states;
+        setSlipStates(workingStates);
         // Non-blocking: these drafts were repaired and proceed to the lock
         // loop below like any other. Shown now so the caveat isn't buried
         // under whatever notification the lock loop ends with.
@@ -3499,7 +3558,7 @@ export default function PayrollValidationDashboard() {
                     <input
                       type="month"
                       value={`${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}`}
-                      disabled={refreshingBulk}
+                      disabled={refreshingBulk || closingPeriod}
                       onChange={(e) => {
                         if (e.target.value) {
                           const [y, m] = e.target.value.split('-');
@@ -3526,17 +3585,13 @@ export default function PayrollValidationDashboard() {
                         {attendancePeriodStatus === 'closed' ? 'DITUTUP' : 'DIBUKA'}
                       </Badge>
                       {canVerifyPayroll(profile?.role) &&
-                        attendancePeriodStatus !== 'closed' && (
+                        attendancePeriodStatus === 'open' && (
                           <Button
                             type="button"
                             variant="outline"
                             className="h-7 rounded-sm px-2 text-[11px]"
-                            onClick={() => handleSetAttendancePeriod('closed')}
-                            disabled={
-                              preparingAllDrafts ||
-                              missingPayrollDraftCount > 0 ||
-                              closePeriodDialog?.status === 'loading'
-                            }
+                            onClick={handleClosePeriod}
+                            disabled={loading || !payrollPeriodDataReady || closingPeriod || refreshingBulk}
                           >
                             Tutup Permanen
                           </Button>
@@ -3614,26 +3669,6 @@ export default function PayrollValidationDashboard() {
             <div className="px-8 py-4 flex flex-wrap justify-between items-center gap-4 border-b border-slate-100">
               <span className="font-semibold text-lg">Validasi Gaji</span>
               <div className="flex items-center gap-3">
-                {attendancePeriodStatus !== 'closed' && (
-                  <button
-                    type="button"
-                    onClick={handlePrepareAllDrafts}
-                    disabled={preparingAllDrafts || loading || !pekaryaPreviewsReady || missingPayrollDraftCount === 0}
-                    className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-sm border border-amber-200 text-amber-700 bg-amber-50 hover:bg-amber-100 hover:shadow-sm transition-all duration-150 cursor-pointer shadow-sm ${(preparingAllDrafts || loading || !pekaryaPreviewsReady || missingPayrollDraftCount === 0) ? 'opacity-50 cursor-not-allowed' : ''}`}
-                  >
-                    {preparingAllDrafts ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
-                        Menyiapkan ({bulkPayrollProgress?.completed || 0}/{bulkPayrollProgress?.total || missingPayrollDraftCount})
-                      </>
-                    ) : (
-                      <>
-                        <FileText className="w-4 h-4 text-amber-600" />
-                        Siapkan Semua Draf ({missingPayrollDraftCount})
-                      </>
-                    )}
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={handleBulkVerifyAndLock}
@@ -3650,7 +3685,7 @@ export default function PayrollValidationDashboard() {
                   ) : confirmingBulk ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
-                      {bulkPayrollProgress?.phase === 'preparing'
+                      {bulkPayrollProgress
                         ? `Memperbaiki draf (${bulkPayrollProgress.completed}/${bulkPayrollProgress.total})`
                         : 'Memproses seluruh roster...'}
                     </>
@@ -3826,6 +3861,13 @@ export default function PayrollValidationDashboard() {
                 <TableBody>
                   {displayEmployees.map((emp) => {
                     const slip = slipStates[emp.id];
+                    const isDraft = slip?.status === 'draft' || (
+                      !slip && attendancePeriodStatus === 'open' && isPayrollEmployeeEligible(
+                        payrollCollar === 'loyalis' ? 'Employees_Loyalis' : 'Employees_BlueCollar',
+                        emp.raw,
+                        currentPekaryaPreviewPeriod,
+                      )
+                    );
                     const previewUnavailable =
                       payrollCollar !== 'loyalis' &&
                       !slip &&
@@ -3856,6 +3898,11 @@ export default function PayrollValidationDashboard() {
                               />
                             )}
                             <span className="block truncate" title={emp.name}>{emp.name}</span>
+                            {isDraft && (
+                              <Badge variant="outline" className="shrink-0 rounded-sm border-amber-200 bg-amber-50 text-[10px] text-amber-700">
+                                Draf
+                              </Badge>
+                            )}
                             {previewUnavailable && (
                               <Badge variant="outline" className="rounded-sm border-rose-200 bg-rose-50 text-[10px] text-rose-600">
                                 Preview tidak tersedia
@@ -4584,6 +4631,8 @@ export default function PayrollValidationDashboard() {
                   ? 'Periode Berhasil Ditutup'
                   : closePeriodDialog?.status === 'warning'
                     ? 'Periode Ditutup dengan Catatan'
+                  : closePeriodDialog?.outcomeUnknown
+                    ? 'Status Penutupan Belum Diketahui'
                     : 'Periode Belum Ditutup'}
             </DialogTitle>
             <DialogDescription className="text-slate-500 text-sm pt-2">
@@ -4599,7 +4648,8 @@ export default function PayrollValidationDashboard() {
               className="space-y-3 rounded-md border border-indigo-100 bg-indigo-50/60 px-4 py-4"
             >
               {(() => {
-                const progress = closePeriodDialog.progress;
+                const draftProgress = closePeriodDialog.draftProgress;
+                const progress = draftProgress ?? closePeriodDialog.progress;
                 const percent =
                   progress && progress.total > 0
                     ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
@@ -4608,9 +4658,11 @@ export default function PayrollValidationDashboard() {
                   <>
                     <div className="flex items-center justify-between text-xs font-semibold text-indigo-700">
                       <span>
-                        {progress
-                          ? `Langkah ${Math.min(progress.completed + 1, progress.total)} dari ${progress.total}`
-                          : 'Menghubungkan ke server'}
+                        {draftProgress
+                          ? `${draftProgress.completed} dari ${draftProgress.total} pegawai diperiksa`
+                          : progress
+                            ? `Langkah ${Math.min(progress.completed + 1, progress.total)} dari ${progress.total}`
+                            : 'Menghubungkan ke server'}
                       </span>
                       <span className="tabular-nums">{percent}%</span>
                     </div>
@@ -4629,7 +4681,7 @@ export default function PayrollValidationDashboard() {
                     </div>
                     <div className="flex items-center gap-2 text-xs font-semibold text-indigo-700">
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      {progress?.label || 'Menghubungkan ke server...'}
+                      {draftProgress ? 'Menyiapkan draf' : closePeriodDialog.progress?.label || 'Menghubungkan ke server...'}
                     </div>
                   </>
                 );
@@ -4653,10 +4705,33 @@ export default function PayrollValidationDashboard() {
                   ? 'Penutupan periode selesai dan verifikasi payroll dapat dimulai.'
                   : closePeriodDialog?.status === 'warning'
                     ? 'Penutupan periode selesai. Tinjau catatan di atas sebelum melanjutkan.'
-                    : 'Penutupan periode dibatalkan oleh server. Perbaiki masalah di atas lalu coba lagi.'}
+                    : closePeriodDialog?.outcomeUnknown
+                      ? 'Periksa status periode sebelum mencoba lagi.'
+                      : 'Perbaiki masalah yang ditampilkan, lalu coba tutup periode lagi.'}
               </p>
             </div>
           )}
+
+          {(closePeriodDialog?.failures?.length || closePeriodDialog?.warnings?.length) ? (
+            <div className="max-h-60 space-y-3 overflow-y-auto text-sm">
+              {([
+                ['Draf yang perlu diperbaiki', closePeriodDialog.failures],
+                ['Catatan draf tersimpan', closePeriodDialog.warnings],
+              ] as const).map(([title, issues]) => issues?.length ? (
+                <div key={title} className="rounded-md border border-slate-200 px-4 py-3">
+                  <h3 className="font-semibold text-slate-800">{title}</h3>
+                  <ul className="mt-2 space-y-2">
+                    {issues.map(({ employeeId, name, message }) => (
+                      <li key={employeeId}>
+                        <p className="font-medium text-slate-800">{name}</p>
+                        <p className="text-slate-600">{message}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null)}
+            </div>
+          ) : null}
 
           {closePeriodDialog?.status !== 'loading' && (
             <DialogFooter className="rounded-b-md pt-2">

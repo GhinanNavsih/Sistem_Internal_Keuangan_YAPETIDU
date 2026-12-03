@@ -21,7 +21,7 @@ const { act } = React;
 const T = globalThis.__payrollRefreshTest = {};
 globalThis.alert = text => T.alerts.push(text);
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'payroll-refresh-test-'));
-let PaySlipDialog, BulkProbe, app;
+let PaySlipDialog, BulkProbe, ClosePeriodProbe, app;
 const fields = amount => [{ label: 'Gaji Pokok', amount }];
 const clone = structuredClone;
 function reset() { Object.assign(T, { writes: [], alerts: [], states: {}, changes: [], errors: {}, notification: null, closed: false, period: '2026_11', errorsUI: {}, gate: null }); }
@@ -79,6 +79,65 @@ before(async () => {
       b.onLoad({filter:/.*/,namespace:'ui'},()=>({contents:ui,loader:'js',resolveDir:rootDir}));
     }}] });
   BulkProbe = require(path.join(directory, 'bulk.cjs')).default;
+
+  const take = (from, to) => {
+    const first = page.indexOf(from);
+    const last = page.indexOf(to, first);
+    assert.ok(first >= 0 && last > first);
+    return page.slice(first, last);
+  };
+  await build({ stdin: { contents: `import React,{useRef,useState} from 'react';
+    import {normalizeTaxFields} from '@/lib/payroll/payrollTax';
+    import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription,DialogFooter} from '@/components/ui/dialog';
+    import {Button} from '@/components/ui/button';
+    import {AlertCircle,AlertTriangle,CheckCircle2,Loader2} from 'lucide-react';
+    const T = globalThis.__payrollRefreshTest;
+    class ApiError extends Error { constructor(message, status, details) { super(message); this.status=status; this.details=details; } }
+    const doc=()=>({}), db={}, invalidatePayrollPeriod=()=>{}, createFinancialRequestId=()=> 'close-fixture-request';
+    const getDocFromServer=async()=>({data:()=>({attendanceStatus:T.dbPeriodStatus})});
+    const loadSavedPayrollSlips=async()=>structuredClone(T.savedDrafts);
+    const buildPayrollTargetDraftData=()=>({earnings:[{label:'Gaji Pokok',amount:2000000}],deductions:[]});
+    const fetchPekaryaPreviews=async()=>T.previews;
+    const replaceClientKoperasiDeduction=(deductions)=>deductions;
+    const authenticatedJson=async(url,options)=>{
+      const body=JSON.parse(options.body);
+      T.writes.push(body);
+      const concurrent=T.concurrentDrafts[body.employeeId];
+      if (concurrent) T.savedDrafts[body.employeeId]=concurrent;
+      if (T.savedDrafts[body.employeeId]) throw new ApiError('Draft already saved',409);
+      const draft={status:'draft',revision:1,earnings:body.earnings,deductions:body.deductions};
+      T.savedDrafts[body.employeeId]=draft;
+      return draft;
+    };
+    const authenticatedProgressJson=async(url,options,onProgress)=>{
+      T.periodWrites.push(JSON.parse(options.body));
+      onProgress({completed:0,total:1,label:'Validasi draf'});
+      if (T.serverIssues) throw new ApiError('Validasi gagal.',409,T.serverIssues);
+      T.dbPeriodStatus='closed';
+      if (T.loseCloseResponse) throw new TypeError('Connection lost after commit');
+      return {};
+    };
+    ${take('async function runWithConcurrency', 'function readPayrollSlipState')}
+    export default function ClosePeriodProbe(){
+      const [attendancePeriodStatus,setAttendancePeriodStatus]=useState('open');
+      const [closePeriodDialog,setClosePeriodDialog]=useState(null);
+      const [slips,setSlipStates]=useState({});
+      const closePeriodInFlight=useRef(false),defaultPeriodResolvedRef=useRef(false);
+      const allPayrollTargets=T.targets,effectivePekaryaPreviews=T.previews;
+      const currentPekaryaPreviewPeriod='2026-11',targetDate=new Date(2026,10,1),loading=false,payrollPeriodDataReady=true;
+      ${take('  const handleClosePeriod =', '  const handleOpenCalendarEditor =')}
+      ${take('  const prepareMissingPayrollDrafts =', '  const showPayrollFailures =')}
+      T.closeHandler=handleClosePeriod;T.localStates=slips;
+      return <><button onClick={handleClosePeriod}>Tutup Permanen</button>
+        <button disabled={attendancePeriodStatus!=='closed'}>Verifikasi &amp; Kunci Semua</button>
+        ${take('      {/* ─── Permanent period close progress/result', '      {/* ─── Bulk Email Confirmation Dialog')}
+      </>;
+    }`, loader:'tsx', resolveDir:rootDir }, bundle:true, packages:'external', platform:'node', format:'cjs',
+    outfile:path.join(directory,'close.cjs'), tsconfig:path.join(rootDir,'tsconfig.json'), plugins:[{name:'ui',setup(b){
+      b.onResolve({filter:/^@\/components\/ui\//},args=>({path:args.path,namespace:'ui'}));
+      b.onLoad({filter:/.*/,namespace:'ui'},()=>({contents:ui,loader:'js',resolveDir:rootDir}));
+    }}] });
+  ClosePeriodProbe = require(path.join(directory, 'close.cjs')).default;
 });
 after(() => fs.rmSync(directory, { recursive: true, force: true }));
 async function mount(Component, props = {}) {
@@ -236,4 +295,66 @@ test('bulk confirmation cannot run twice and selection controls stay disabled wh
     assert.ok([...document.querySelectorAll('input[type="checkbox"]')].every(input=>input.disabled));
     await act(async()=>finish());
   } finally { T.gate=null;await unmount(); }
+});
+
+function resetClose() {
+  reset();
+  Object.assign(T, {
+    savedDrafts:{saved:{status:'draft',revision:9,earnings:[{label:'Manual',amount:30}],deductions:[]}},
+    targets:[{id:'saved',name:'Existing employee',collar:'loyalis'}, {id:'new',name:'New Loyalis',collar:'loyalis'}, {id:'pekarya',name:'Pekarya employee',collar:'pekarya'}],
+    periodWrites:[], concurrentDrafts:{}, previews:{}, serverIssues:null, dbPeriodStatus:'open', loseCloseResponse:false,
+  });
+  window.confirm=()=>true;
+}
+
+test('closing prepares missing drafts across both groups and resumes after a named blocker', async () => {
+  resetClose();
+  const saved = clone(T.savedDrafts.saved);
+  try {
+    await mount(ClosePeriodProbe);
+    await act(async()=>Promise.all([T.closeHandler(),T.closeHandler()]));
+    assert.deepEqual(T.writes.map(body=>body.employeeId), ['new']);
+    assert.ok(T.writes.every(body=>body.action==='save_draft' && body.expectedRevision===null));
+    assert.equal(T.periodWrites.length,0);
+    assert.match(document.body.textContent,/Pekarya employee.*Pratinjau perhitungan Pekarya belum tersedia/);
+    assert.ok(document.querySelector('button[disabled]').textContent.includes('Verifikasi'));
+
+    await click('Tutup');
+    T.previews.pekarya={meta:{canCreateSlip:true,warnings:[]}};
+    await click('Tutup Permanen');
+    assert.deepEqual(T.writes.map(body=>body.employeeId), ['new','pekarya'], 'a retry saves only the remaining draft');
+    assert.deepEqual(T.savedDrafts.saved,saved);
+    assert.deepEqual(T.periodWrites,[{period:'2026-11',attendanceStatus:'closed'}]);
+    assert.match(document.body.textContent,/Periode Berhasil Ditutup/);
+    assert.equal(document.querySelector('button[disabled]'),null);
+  } finally { await unmount(); }
+});
+
+test('closing preserves a concurrently saved draft and shows the server’s employee-specific validation error', async () => {
+  resetClose();
+  T.targets=T.targets.filter(({id})=>id!=='pekarya');
+  T.concurrentDrafts.new={status:'draft',revision:2,earnings:[{label:'Manual',amount:70}],deductions:[]};
+  T.serverIssues=[{employeeId:'new',name:'New Loyalis',message:'Rencana cicilan belum valid.'}];
+  try {
+    await mount(ClosePeriodProbe);
+    await click('Tutup Permanen');
+    assert.equal(T.periodWrites.length,1,'the close request proceeds after a concurrent create');
+    assert.deepEqual(T.localStates.new,T.concurrentDrafts.new);
+    assert.match(document.body.textContent,/New Loyalis.*Rencana cicilan belum valid/);
+    assert.equal(T.dbPeriodStatus,'open');
+  } finally { await unmount(); }
+});
+
+test('a lost closure response is reconciled with the period saved in Firestore', async () => {
+  resetClose();
+  T.targets=T.targets.filter(({id})=>id==='saved');
+  T.loseCloseResponse=true;
+  try {
+    await mount(ClosePeriodProbe);
+    await click('Tutup Permanen');
+    assert.equal(T.periodWrites.length,1);
+    assert.equal(T.writes.length,0);
+    assert.match(document.body.textContent,/sudah ditutup; status telah diperiksa kembali/);
+    assert.equal(document.querySelector('button[disabled]'),null);
+  } finally { await unmount(); }
 });

@@ -24,6 +24,7 @@ export class HttpError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly details?: unknown,
   ) {
     super(message);
     this.name = 'HttpError';
@@ -121,7 +122,7 @@ export function requireSatkerHeadPage(
 
 export function errorResponse(error: unknown): Response {
   if (error instanceof HttpError) {
-    return Response.json({ error: error.message }, { status: error.status });
+    return Response.json({ error: error.message, details: error.details }, { status: error.status });
   }
   const message = error instanceof Error ? error.message : 'Terjadi kesalahan internal.';
   console.error('Protected API error:', error);

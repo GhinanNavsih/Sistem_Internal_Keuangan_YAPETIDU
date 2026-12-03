@@ -555,8 +555,11 @@ Confirm that:
 ### Closing
 
 1. Click **Tutup Permanen**.
-2. Enter a meaningful closure reason.
-3. Confirm that the status changes to **DITUTUP**.
+2. Confirm the closure. Payroll saves missing drafts for eligible Loyalis and
+   Pekarya employees and validates the complete roster. Existing drafts keep
+   their saved edits.
+3. Confirm that the status changes to **DITUTUP**. If the dialog lists employees
+   with errors, fix their data and retry. Drafts already saved will be reused.
 4. Click **Verifikasi & Kunci** for each saved draft (or use the bulk action).
    Each successful employee advances all loans in the sealed plan exactly once;
    a final installment also marks the loan `Lunas`. A failed employee remains a

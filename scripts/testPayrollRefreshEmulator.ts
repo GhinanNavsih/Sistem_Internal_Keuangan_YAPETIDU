@@ -86,6 +86,41 @@ async function main() {
     assert.equal((await adminDb.collection('FinancialAuditLogs').where('action', '==', 'SAVE_DRAFT').get()).size, 3,
       'only the three successful writes create financial audit records');
     console.log('PASS refresh API: persistence, canonical response, tax selection, idempotent retry, stale/new-draft conflicts, concurrent saves, authorization, immutable slips and closed periods');
+
+    const { POST: closePeriod } = await import('../src/app/api/payroll/periods/route');
+    const close = (stream = false) => closePeriod(new NextRequest('http://localhost/api/payroll/periods', {
+      method: 'POST', headers: { ...headers, ...(stream ? { 'x-progress-stream': '1' } : {}) },
+      body: JSON.stringify({ period: '2026-06', attendanceStatus: 'closed' }),
+    }));
+    const closePeriodRef = adminDb.doc('PayrollPeriods/2026-06');
+    const savedRef = adminDb.doc('PayrollSlipStates/2026_06_Loyalis_Refresh');
+    await adminDb.doc('Employees_Loyalis/Loyalis_Missing').set({ personal_info: { name: 'Missing employee', status: 'AKTIF' } });
+    await savedRef.set({ ...(await ref.get()).data(), period: '2026_06', revision: 7, koperasiInstallmentPlan: null });
+
+    const missing = (await (await close(true)).text()).trim().split('\n').map(line => JSON.parse(line)).at(-1);
+    assert.equal(missing.status, 409);
+    assert.deepEqual(missing.details.map(({ name }: { name: string }) => name), ['Missing employee']);
+    assert.equal((await closePeriodRef.get()).exists, false, 'missing drafts prevent closure');
+
+    const prepare = { period: '2026_06', employeeId: 'Loyalis_Missing', expectedRevision: null };
+    assert.equal((await call('close-create-draft-001', prepare)).status, 201);
+    const invalid = await close();
+    assert.equal(invalid.status, 409);
+    assert.deepEqual((await invalid.json()).details.map(({ name }: { name: string }) => name), ['Refresh test']);
+    assert.equal((await closePeriodRef.get()).exists, false, 'an invalid saved plan prevents closure');
+    assert.equal((await call('close-resave-draft-002', { period: '2026_06', expectedRevision: 7 })).status, 201);
+    const existingDraft = (await savedRef.get()).data();
+
+    assert.equal((await close()).status, 201);
+    const closed = await closePeriodRef.get();
+    assert.equal(closed.get('attendanceStatus'), 'closed');
+    assert.deepEqual(closed.get('payrollRosterSeal.employeeIds'), ['Loyalis_Missing', 'Loyalis_Refresh']);
+    assert.deepEqual((await savedRef.get()).data(), existingDraft, 'closure preserves the existing draft and its revision');
+    const createdDraft = await adminDb.doc('PayrollSlipStates/2026_06_Loyalis_Missing').get();
+    assert.equal(createdDraft.get('status'), 'draft');
+    assert.equal(createdDraft.get('lockedSnapshot'), undefined);
+    assert.equal((await close()).status, 200, 'repeated closure succeeds without rewriting the seal');
+    console.log('PASS period closure API: named missing and invalid drafts, roster seal, preserved drafts, and idempotency');
   } finally {
     globalThis.fetch = originalFetch;
   }

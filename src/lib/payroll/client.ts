@@ -132,7 +132,7 @@ export async function authenticatedProgressJson<T>(
     // Refused before the stream began, or a server that does not stream.
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new ApiError(payload.error || `Permintaan gagal (${response.status}).`, response.status);
+      throw new ApiError(payload.error || `Permintaan gagal (${response.status}).`, response.status, { details: payload.details });
     }
     return payload as T;
   }
@@ -163,6 +163,7 @@ export async function authenticatedProgressJson<T>(
       failure = new ApiError(
         String(event.message || 'Permintaan gagal.'),
         Number(event.status) || 500,
+        { details: event.details },
       );
     }
   };

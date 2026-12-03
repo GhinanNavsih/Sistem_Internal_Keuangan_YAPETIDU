@@ -155,6 +155,7 @@ export async function POST(request: NextRequest) {
             type: 'error',
             status: response.status,
             message: payload?.error || `Permintaan gagal (${response.status}).`,
+            details: payload?.details,
           });
         }
       } catch (error) {
@@ -238,20 +239,40 @@ async function handlePeriodPost(
     const validatedKoperasiPlans = new Map<string, string>();
     if (attendanceStatus === 'closed') {
       const drafts = await adminDb.collection('PayrollSlipStates').where('period', '==', period.replace('-', '_')).get();
+      const invalidPlans: Array<{ employeeId: string; name: string; message: string }> = [];
+      let bridgeUnavailable = false;
       for (let offset = 0; offset < drafts.docs.length; offset += 10) {
         await Promise.all(drafts.docs.slice(offset, offset + 10).filter(doc => doc.data().status === 'draft' && doc.data().koperasiInstallmentPlan && (doc.data().koperasiInstallmentPlan.schemaVersion === 2 || period >= '2026-11')).map(async doc => {
           const data = doc.data();
           const plan = data.koperasiInstallmentPlan as KoperasiInstallmentPlan;
-          const [blue, loyalis] = await adminDb.getAll(adminDb.doc(`Employees_BlueCollar/${data.employeeId}`), adminDb.doc(`Employees_Loyalis/${data.employeeId}`));
+          const employeeId = String(data.employeeId || doc.id.slice(period.length + 1));
+          const [blue, loyalis] = await adminDb.getAll(adminDb.doc(`Employees_BlueCollar/${employeeId}`), adminDb.doc(`Employees_Loyalis/${employeeId}`));
           const employee = blue.exists ? blue.data()! : loyalis.data();
-          if (!employee) throw new HttpError(409, 'Pegawai payroll tidak ditemukan.');
+          if (!employee) {
+            invalidPlans.push({ employeeId, name: employeeId, message: 'Pegawai payroll tidak ditemukan.' });
+            return;
+          }
+          const name = employee.name || employee.personal_info?.name || '';
           try { await validateKoperasiPayrollPlan({ operationId: `validate_${createHash('sha256').update(doc.id).digest('hex').slice(0, 40)}`, slipId: doc.id,
-            payrollPeriod: period, employee: { id: data.employeeId, name: employee.name || employee.personal_info?.name || '',
+            payrollPeriod: period, employee: { id: employeeId, name,
               koperasiAuthUid: employee.koperasiAuthUid || null, koperasiUserId: employee.koperasiUserId || null },
             expectedDeduction: plan.expectedDeduction, plan, actor: { uid: actor.uid, name: actor.displayName, role: actor.role } }); }
-          catch (error) { if (error instanceof KoperasiBridgeError) throw new HttpError(error.status >= 500 ? 503 : 409, error.message); throw error; }
+          catch (error) {
+            if (!(error instanceof KoperasiBridgeError)) throw error;
+            bridgeUnavailable ||= error.status >= 500;
+            invalidPlans.push({ employeeId, name: name || employeeId, message: error.message });
+            return;
+          }
           validatedKoperasiPlans.set(doc.id, plan.planHash);
         }));
+        if (bridgeUnavailable) break;
+      }
+      if (invalidPlans.length > 0) {
+        throw new HttpError(
+          bridgeUnavailable ? 503 : 409,
+          bridgeUnavailable ? 'Validasi Koperasi belum selesai. Coba lagi setelah layanan tersedia.' : 'Validasi rencana Koperasi gagal untuk pegawai di bawah ini.',
+          invalidPlans,
+        );
       }
     }
 
@@ -533,13 +554,10 @@ async function handlePeriodPost(
           new Set(slipsByEmployeeId.keys()),
         );
         if (missingEntries.length > 0) {
-          const examples = missingEntries
-            .slice(0, 8)
-            .map((entry) => `${entry.name || entry.employeeId} (${entry.employeeId})`)
-            .join(', ');
           throw new HttpError(
             409,
-            `${missingEntries.length} pegawai payroll belum memiliki draf: ${examples}${missingEntries.length > 8 ? ', …' : ''}. Siapkan seluruh draf sebelum menutup periode.`,
+            `${missingEntries.length} pegawai payroll belum memiliki draf tersimpan. Coba tutup periode lagi untuk menyiapkan draf yang kurang.`,
+            missingEntries.map(({ employeeId, name }) => ({ employeeId, name: name || employeeId, message: 'Draf slip belum tersimpan.' })),
           );
         }
 
@@ -554,6 +572,7 @@ async function handlePeriodPost(
           throw new HttpError(
             409,
             `${invalidStatuses.length} slip memiliki status yang tidak sesuai untuk penyegelan roster payroll.`,
+            invalidStatuses.map(({ employeeId, name }) => ({ employeeId, name: name || employeeId, message: 'Status slip tidak sesuai untuk penutupan periode.' })),
           );
         }
 
@@ -591,9 +610,14 @@ async function handlePeriodPost(
           }
         });
         if (invalidDrafts.length > 0) {
+          const namesById = new Map(roster.entries.map(({ employeeId, name }) => [employeeId, name]));
           throw new HttpError(
             409,
-            `${invalidDrafts.length} draf belum memiliki rencana cicilan Koperasi yang valid. Simpan ulang seluruh draf sebelum menutup periode.`,
+            `${invalidDrafts.length} draf belum memiliki rencana cicilan Koperasi yang valid. Simpan ulang draf yang tercantum sebelum menutup periode.`,
+            invalidDrafts.map((document) => {
+              const employeeId = String(document.data().employeeId || document.id.slice(slipIdPrefix.length));
+              return { employeeId, name: namesById.get(employeeId) || employeeId, message: 'Rencana cicilan Koperasi belum valid.' };
+            }),
           );
         }
 
