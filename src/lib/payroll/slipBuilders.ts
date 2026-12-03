@@ -3,6 +3,7 @@ import type { MoneyField } from '@/lib/payroll/domain';
 import { getRekapColumns, computeSlipAmount } from '@/utils/rekapConfig';
 import { eligibleFamilyMetrics, familyAllowancePercentage, familyAllowancePeriodDate } from './familyAllowance';
 import { loyalisNetPresenceApplies } from './loyalisPresencePay';
+import { normalizeLabel } from './slipPropagation';
 import { DEVELOPER_ALLOWANCE_LABEL, developerAllowanceAmount } from './developerAllowance';
 import {
   isSatpamLegacyBonusColumn,
@@ -167,8 +168,9 @@ export function buildInitialEarnings(
     // Piket
     earnings.push({ label: 'Piket', amount: 0 });
 
-    // Lembur
-    earnings.push({ label: 'Lembur', amount: 0 });
+    if (!vakasiTambahanList?.some((event) => normalizeLabel(event.eventName) === 'lembur')) {
+      earnings.push({ label: 'Lembur', amount: 0 });
+    }
 
     // Struktural
     const positions = emp.employment_profile?.structural_positions || [];

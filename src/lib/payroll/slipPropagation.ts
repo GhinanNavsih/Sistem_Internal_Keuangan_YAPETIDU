@@ -88,8 +88,8 @@ export type OwnedLabelPredicate = (label: string) => boolean;
  *
  * Mirrors the merge the Refresh Massal flow already applies, so automatic
  * propagation and a manual refresh can never produce different arrays:
- * owned label in both -> overwrite; in fresh only -> append; in stored only ->
- * remove; anything else -> untouched, including its position in the array.
+ * An owned label gets one canonical row. Replace its first stored row, remove
+ * any duplicates, and append missing labels. Keep unowned rows in place.
  *
  * The ownership predicate is supplied by the caller so every propagation
  * source (employee profile, Uraian rekap, Loyalis presence) shares one merge
@@ -118,9 +118,7 @@ export function mergeOwnedFields(
     }
     const key = normalizeLabel(field.label);
     const replacement = freshOwned.get(key);
-    if (!replacement) {
-      // The source no longer produces this row — a removed structural
-      // position, or an allowance that dropped to zero and is no longer pushed.
+    if (!replacement || seen.has(key)) {
       changes.push({ kind, label: field.label, oldValue: field.amount, newValue: null });
       continue;
     }

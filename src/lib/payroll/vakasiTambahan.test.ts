@@ -9,6 +9,24 @@ import {
   VAKASI_FALLBACK_EARNING_LABEL,
   type VakasiTambahanEventLike,
 } from './vakasiTambahan';
+import { mergeOwnedFields } from './slipPropagation';
+
+test('Vakasi propagation replaces duplicate stored Lembur rows with one approved total', () => {
+  const events = [{
+    eventName: 'Lembur', status: 'approved', eventWorkers: { emp1: { payGiven: 40_000 } },
+  }];
+  const owned = vakasiOwnedEarningPredicate(vakasiEventNamesForEmployee(events, 'emp1'));
+  const fresh = vakasiApprovedEarningsForEmployee(events, 'emp1');
+  const manual = { label: 'Koreksi manual', amount: 15_000 };
+
+  for (const firstAmount of [0, 40_000]) {
+    const stored = [{ label: 'Lembur', amount: firstAmount }, manual, { label: ' lembur ', amount: 40_000 }];
+    const { merged, changes } = mergeOwnedFields(stored, fresh, owned, 'earnings');
+    assert.deepEqual(merged, [{ label: 'Lembur', amount: 40_000 }, manual]);
+    assert.ok(changes.some(change => change.oldValue === 40_000 && change.newValue === null));
+    assert.deepEqual(mergeOwnedFields(merged, fresh, owned, 'earnings').changes, []);
+  }
+});
 
 test('isPayableVakasiTambahan accepts approved and status-less records, rejects sandbox and other statuses', () => {
   assert.equal(isPayableVakasiTambahan({ status: 'approved' }), true);

@@ -13,6 +13,14 @@ import { calculatePayrollTotals } from './domain';
 const amountOf = (fields: { label: string; amount: number }[], label: string) =>
   fields.find((field) => field.label === label)?.amount;
 
+test('a Loyalis draft keeps the Lembur placeholder only when there is no Lembur event', () => {
+  const lembur = (fields: { label: string; amount: number }[]) => fields.filter(field => /^lembur$/i.test(field.label.trim()));
+  assert.deepEqual(lembur(buildInitialEarnings({}, 4_000_000, 'loyalis')), [{ label: 'Lembur', amount: 0 }]);
+  assert.deepEqual(lembur(buildInitialEarnings({}, 4_000_000, 'loyalis', undefined, 40_000, [
+    { eventName: 'Lembur', payGiven: 40_000 },
+  ])), [{ label: 'Lembur', amount: 40_000 }]);
+});
+
 test('a saved zero Gaji Pokok overrides the calculated fallback', () => {
   assert.equal(
     resolveGapokFromSlip([{ label: 'Gaji Pokok', amount: 0 }], 139_750),

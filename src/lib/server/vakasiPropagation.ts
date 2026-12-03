@@ -44,6 +44,8 @@ export interface VakasiPropagationCommand {
   requestId: string;
 }
 
+export const MAX_VAKASI_PROPAGATION_EMPLOYEES = 200;
+
 interface EmployeeOutcome {
   employeeId: string;
   outcome: PropagationOutcome;
@@ -74,8 +76,8 @@ export function parseVakasiPropagationCommand(raw: unknown): VakasiPropagationCo
         (id): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id),
       )
     : [];
-  if (employeeIds.length === 0 || employeeIds.length > 200) {
-    throw new HttpError(400, 'Daftar pegawai wajib berisi 1 sampai 200 id.');
+  if (employeeIds.length === 0 || employeeIds.length > MAX_VAKASI_PROPAGATION_EMPLOYEES) {
+    throw new HttpError(400, `Daftar pegawai wajib berisi 1 sampai ${MAX_VAKASI_PROPAGATION_EMPLOYEES} id.`);
   }
   if (new Set(employeeIds).size !== employeeIds.length) {
     throw new HttpError(400, 'Daftar pegawai tidak boleh duplikat.');

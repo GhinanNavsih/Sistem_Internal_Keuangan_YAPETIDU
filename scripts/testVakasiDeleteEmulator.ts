@@ -29,6 +29,56 @@ async function main() {
  await adminDb.doc('VakasiTambahan/legacy').set({period:'2026-11',eventName:'Legacy',eventWorkers:{Loyalis_1:{employeeName:'Test',employeeCollection:'Employees_Loyalis',payGiven:50000}},revision:0,submittedBy:satker.localId});
  await adminDb.doc('PayrollSlipStates/2026_11_Loyalis_1').update({status:'locked'});
  r=await del(satker,'legacy',7); assert.equal(r.status,409);
+
+ const draftId = '2026_11_Loyalis_Draft';
+ const lockedId = '2026_11_Loyalis_1';
+ const draftRef = adminDb.doc(`PayrollSlipStates/${draftId}`);
+ const lockedRef = adminDb.doc(`PayrollSlipStates/${lockedId}`);
+ await adminDb.doc('Employees_Loyalis/Loyalis_Draft').set({ personal_info: { name: 'Draft worker', status: 'AKTIF' } });
+ const manual = { label: 'Koreksi manual', amount: 15_000 };
+ const deductions = [{ label: 'Koperasi Rochmad', amount: 10_000 }];
+ const duplicate = [{ label: 'Lembur', amount: 40_000 }, manual, { label: 'Lembur', amount: 40_000 }];
+ await draftRef.set({ employeeId: 'Loyalis_Draft', period: '2026_11', status: 'draft', revision: 1, earnings: duplicate, deductions });
+ await lockedRef.update({ earnings: duplicate });
+ const lockedBefore = (await lockedRef.get()).data();
+ const workers = [{ employeeId: 'Loyalis_Draft', payGiven: 40_000 }, { employeeId: 'Loyalis_1', payGiven: 40_000 }];
+ await adminDb.doc('VakasiTambahan/lembur').set({
+   period: '2026-11', eventName: 'Lembur', status: 'approved', revision: 1,
+   eventWorkers: Object.fromEntries(workers.map(worker => [worker.employeeId, { ...worker, employeeCollection: 'Employees_Loyalis' }])),
+ });
+ const save = (actor: typeof finance, revision: number, requestId: string, amount = 40_000, lockedAmount = 40_000) => POST(new NextRequest('http://localhost/api/payroll/vakasi-events', {
+   method: 'POST', headers: { authorization: `Bearer ${actor.idToken}`, 'content-type': 'application/json' },
+   body: JSON.stringify({ action: 'save', eventId: 'lembur', expectedRevision: revision, requestId, desiredStatus: 'approved',
+     snapshot: { eventName: 'Lembur', period: '2026-11', isEndOfMonth: true,
+       workers: [{ ...workers[0], payGiven: amount }, { ...workers[1], payGiven: lockedAmount }],
+     },
+   }),
+ }));
+ const repaired = await save(finance, 1, 'save_lembur_repair');
+ const repairedBody = await repaired.json();
+ assert.equal(repaired.status, 200, repairedBody.error);
+ assert.deepEqual(repairedBody.affectedEmployeeIds, [], 'the event payout stayed the same');
+ assert.equal(repairedBody.propagationSummary.updated, 1, 'saving the unchanged event repairs its duplicate draft');
+ const repairedDraft = (await draftRef.get()).data();
+ assert.deepEqual(repairedDraft?.earnings, [{ label: 'Lembur', amount: 40_000 }, manual]);
+ assert.deepEqual(repairedDraft?.deductions, deductions);
+ assert.equal(repairedDraft?.revision, 2);
+ assert.deepEqual((await lockedRef.get()).data(), lockedBefore);
+
+ const retry = await save(finance, 1, 'save_lembur_repair');
+ assert.equal(retry.status, 200);
+ assert.equal((await retry.json()).idempotent, true);
+ assert.equal((await draftRef.get()).get('revision'), 2);
+ const edited = await save(admin, 2, 'save_lembur_amount', 45_000);
+ assert.equal(edited.status, 200, await edited.text());
+ assert.deepEqual((await draftRef.get()).get('earnings'), [{ label: 'Lembur', amount: 45_000 }, manual]);
+ const lockedEdit = await save(admin, 3, 'save_lembur_lock', 45_000, 45_000);
+ assert.equal(lockedEdit.status, 409, 'financial changes to a locked recipient still fail');
+ await adminDb.doc('PayrollPeriods/2026-11').update({ attendanceStatus: 'closed' });
+ assert.equal((await save(admin, 3, 'save_lembur_closed', 45_000)).status, 409);
+ assert.equal((await draftRef.get()).get('revision'), 3);
+ assert.deepEqual((await lockedRef.get()).data(), lockedBefore);
  console.log('Vakasi deletion roles, ownership, payroll and audit checks passed');
+ console.log('Vakasi save checks passed for duplicate drafts, unchanged pay, retries, and closed or locked payroll');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

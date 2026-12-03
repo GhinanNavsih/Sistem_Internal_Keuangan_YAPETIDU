@@ -4,6 +4,7 @@ import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import { assertRequestId } from '@/lib/payroll/domain';
 import { FINANCE_ROLES, canVerifyPayroll } from '@/lib/payroll/roles';
+import { classifySlipForPropagation, normalizeLabel } from '@/lib/payroll/slipPropagation';
 import { BANSOS_EVENT_SOURCE_KIND, isBansosEventId } from '@/lib/payroll/santunan';
 import { BONUS_TRIWULAN_SOURCE_KIND, isBonusTriwulanEventId } from '@/lib/payroll/bonusTriwulan';
 import {
@@ -34,6 +35,7 @@ import {
   writeVakasiPekaryaProjections,
 } from '@/lib/server/vakasiEventWrite';
 import { POST as propagateVakasiRoute } from '@/app/api/payroll/vakasi-propagation/route';
+import { MAX_VAKASI_PROPAGATION_EMPLOYEES } from '@/lib/server/vakasiPropagation';
 
 export const dynamic = 'force-dynamic';
 
@@ -437,6 +439,9 @@ export async function POST(request: NextRequest) {
           affectedEmployeeIds: Array.isArray(previous.affectedEmployeeIds)
             ? previous.affectedEmployeeIds as string[]
             : [],
+          propagationEmployeeIds: Array.isArray(previous.propagationEmployeeIds)
+            ? previous.propagationEmployeeIds as string[]
+            : undefined,
           idempotent: true,
         };
       }
@@ -606,6 +611,31 @@ export async function POST(request: NextRequest) {
         affectedEmployeeIds,
         (employeeId) => directories.get(employeeId)?.employeeName || employeeId,
       );
+      const propagationEmployeeIds = [...affectedEmployeeIds];
+      if (command.action === 'save' && willBePayable) {
+        // A metadata-only save can repair this event's duplicate draft rows.
+        // Keep these recipients out of the financial-change lock check.
+        const affected = new Set(affectedEmployeeIds);
+        const candidates = currentWorkers.filter((worker) =>
+          worker.employeeCollection === 'Employees_Loyalis' && !affected.has(worker.employeeId),
+        );
+        if (candidates.length > 0) {
+          const periodKey = period.replace('-', '_');
+          const slips = await transaction.getAll(...candidates.map(({ employeeId }) =>
+            adminDb.doc(`PayrollSlipStates/${periodKey}_${employeeId}`),
+          ));
+          const label = normalizeLabel(currentEventName);
+          slips.forEach((slip, index) => {
+            if (classifySlipForPropagation(slip.exists, slip.get('status'), false) !== 'eligible') return;
+            const earnings: unknown = slip.get('earnings');
+            if (Array.isArray(earnings) && earnings.filter(field =>
+              typeof field?.label === 'string' && normalizeLabel(field.label) === label,
+            ).length > 1) {
+              propagationEmployeeIds.push(candidates[index].employeeId);
+            }
+          });
+        }
+      }
 
       const now = admin.firestore.FieldValue.serverTimestamp();
       const eventName = snapshot?.eventName || normalizedText(before?.eventName, 180);
@@ -720,6 +750,7 @@ export async function POST(request: NextRequest) {
         resultingStatus: nextStatus,
         period,
         affectedEmployeeIds,
+        propagationEmployeeIds,
         createdAt: now,
       });
 
@@ -729,12 +760,14 @@ export async function POST(request: NextRequest) {
         revision: Number(after.revision),
         status: nextStatus,
         affectedEmployeeIds,
+        propagationEmployeeIds,
         idempotent: false,
       };
     });
 
-    let propagation: { summary: Record<string, number> } = { summary: {} };
-    if (result.affectedEmployeeIds.length > 0) {
+    const { propagationEmployeeIds = result.affectedEmployeeIds, ...eventResult } = result;
+    const propagationSummary: Record<string, number> = {};
+    for (let start = 0; start < propagationEmployeeIds.length; start += MAX_VAKASI_PROPAGATION_EMPLOYEES) {
       const propagationRequest = new NextRequest(
         new URL('/api/payroll/vakasi-propagation', request.url),
         {
@@ -742,7 +775,7 @@ export async function POST(request: NextRequest) {
           headers: request.headers,
           body: JSON.stringify({
             period: result.period,
-            employeeIds: result.affectedEmployeeIds,
+            employeeIds: propagationEmployeeIds.slice(start, start + MAX_VAKASI_PROPAGATION_EMPLOYEES),
             requestId: `vakasi_auto_${createHash('sha256')
               .update(command.requestId)
               .digest('hex')
@@ -761,12 +794,14 @@ export async function POST(request: NextRequest) {
           propagationPayload.error || 'Vakasi tersimpan, tetapi propagasi SPJ gagal.',
         );
       }
-      propagation = { summary: propagationPayload.summary || {} };
+      for (const [outcome, count] of Object.entries(propagationPayload.summary || {})) {
+        propagationSummary[outcome] = (propagationSummary[outcome] || 0) + count;
+      }
     }
 
     return Response.json({
-      ...result,
-      propagationSummary: propagation.summary,
+      ...eventResult,
+      propagationSummary,
     }, {
       status: command.eventId ? 200 : 201,
       headers: { 'Cache-Control': 'no-store' },
