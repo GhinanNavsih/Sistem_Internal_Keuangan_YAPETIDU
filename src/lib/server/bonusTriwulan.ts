@@ -86,21 +86,23 @@ export interface LoyalisRosterEntry {
   unit: string;
 }
 
+function loyalisRosterEntry(doc: FirebaseFirestore.DocumentSnapshot): LoyalisRosterEntry {
+  const data = doc.data();
+  return {
+    employeeId: doc.id,
+    employeeName: String(data?.personal_info?.name || doc.id),
+    nipy: normalizeNipy(data?.nipy || data?.personal_info?.employee_id_niy || ''),
+    unit: String(data?.employment_profile?.department_unit || ''),
+  };
+}
+
 /** Loyalis on the payroll in `period`, sorted by name. */
 export async function loadLoyalisRoster(period: string): Promise<LoyalisRosterEntry[]> {
   const snapshot = await adminDb.collection('Employees_Loyalis').get();
   return snapshot.docs
     .filter((doc) => /^[A-Za-z0-9_-]{1,128}$/.test(doc.id) &&
       isPayrollEmployeeEligible('Employees_Loyalis', doc.data(), period))
-    .map((doc) => {
-      const data = doc.data();
-      return {
-        employeeId: doc.id,
-        employeeName: String(data.personal_info?.name || doc.id),
-        nipy: normalizeNipy(data.nipy || data.personal_info?.employee_id_niy || ''),
-        unit: String(data.employment_profile?.department_unit || ''),
-      };
-    })
+    .map(loyalisRosterEntry)
     .sort((left, right) => left.employeeName.localeCompare(right.employeeName, 'id-ID'));
 }
 
@@ -415,6 +417,8 @@ export interface SenamPagiView {
    * the miss limit applies (the earlier months are read as they are saved).
    */
   roster: Array<LoyalisRosterEntry & { standing: SenamPagiStanding; window: SenamPagiWindowStanding }>;
+  /** Attendees in the archive who are outside the payroll roster for this month. */
+  archivedAttendees: LoyalisRosterEntry[];
 }
 
 export async function getSenamPagiView(period: string): Promise<SenamPagiView> {
@@ -425,6 +429,16 @@ export async function getSenamPagiView(period: string): Promise<SenamPagiView> {
     periodRef(period).get(),
   ]);
   const month = windowMonths[windowMonths.length - 1];
+  let archivedAttendees: LoyalisRosterEntry[] = [];
+  if (month?.source === 'paper') {
+    const payrollIds = new Set(roster.map((entry) => entry.employeeId));
+    const extraIds = [...new Set(month.sessions.flatMap((session) => session.presentEmployeeIds))]
+      .filter((id) => !payrollIds.has(id));
+    if (extraIds.length > 0) {
+      const employees = await adminDb.getAll(...extraIds.map((id) => adminDb.collection('Employees_Loyalis').doc(id)));
+      archivedAttendees = employees.map(loyalisRosterEntry);
+    }
+  }
   const periodClosed = isPeriodClosed(periodSnapshot.data());
   let readOnlyReason: string | null = null;
   if (month?.source === 'paper') {
@@ -438,6 +452,7 @@ export async function getSenamPagiView(period: string): Promise<SenamPagiView> {
     period,
     periodClosed,
     readOnlyReason,
+    archivedAttendees,
     month: month
       ? { source: month.source, noSessions: month.noSessions, sessions: month.sessions, revision: month.revision }
       : null,

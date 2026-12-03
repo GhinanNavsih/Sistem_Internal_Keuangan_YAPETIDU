@@ -37,11 +37,14 @@ import { cn } from '@/lib/utils';
  * from /api/payroll/senam-pagi and /api/payroll/bonus-triwulan.
  */
 
-interface RosterEntry {
+interface SessionEmployee {
   employeeId: string;
   employeeName: string;
   nipy: string;
   unit: string;
+}
+
+interface RosterEntry extends SessionEmployee {
   /** This month. */
   standing: SenamPagiStanding;
   /** The three months ending here, where the miss limit applies. */
@@ -59,6 +62,7 @@ interface SenamView {
     revision: number;
   } | null;
   roster: RosterEntry[];
+  archivedAttendees?: SessionEmployee[];
 }
 
 interface BonusView {
@@ -140,7 +144,6 @@ export default function SenamPagiPage() {
   const month = parseInt(searchParams.get('month') || String(new Date().getMonth() + 1), 10);
   const year = parseInt(searchParams.get('year') || String(new Date().getFullYear()), 10);
   const period = `${year}-${String(month).padStart(2, '0')}`;
-  const isPaperOrEarlier = period < BONUS_TRIWULAN_START_PERIOD;
 
   const [tab, setTab] = useState<Tab>('absensi');
   const [loadedSenam, setSenam] = useState<SenamView | null>(null);
@@ -252,6 +255,9 @@ export default function SenamPagiPage() {
   };
 
   const sessions = senam?.month?.sessions ?? [];
+  const selectedSession = sessions.find((session) => session.date === rollCall?.date);
+  const archivedInSession = (senam?.archivedAttendees ?? [])
+    .filter((entry) => selectedSession?.presentEmployeeIds.includes(entry.employeeId));
 
   return (
     <div className="space-y-6">
@@ -314,7 +320,6 @@ export default function SenamPagiPage() {
           <AttendanceSection
             view={senam}
             canEdit={canEdit}
-            isPaperOrEarlier={isPaperOrEarlier}
             savingNoSessions={savingNoSessions}
             onOpenSession={(date) => setRollCall({ date })}
             onSetNoSessions={setNoSessions}
@@ -331,11 +336,11 @@ export default function SenamPagiPage() {
         />
       ) : null}
 
-      {senam && rollCall && (
+      {senam && rollCall && (rollCall.date === null ? canEdit : selectedSession) && (
         <RollCallDialog
           period={period}
           date={rollCall.date}
-          roster={senam.roster}
+          roster={[...senam.roster, ...archivedInSession]}
           sessions={sessions}
           readOnly={!canEdit}
           onClose={() => setRollCall(null)}
@@ -496,14 +501,12 @@ function FilterChip({
 function AttendanceSection({
   view,
   canEdit,
-  isPaperOrEarlier,
   savingNoSessions,
   onOpenSession,
   onSetNoSessions,
 }: {
   view: SenamView;
   canEdit: boolean;
-  isPaperOrEarlier: boolean;
   savingNoSessions: boolean;
   onOpenSession: (date: string) => void;
   onSetNoSessions: (noSessions: boolean) => void;
@@ -513,6 +516,7 @@ function AttendanceSection({
   const sessions = view.month?.sessions ?? [];
   const isPaper = view.month?.source === 'paper';
   const rosterSize = view.roster.length;
+  const archivedIds = new Set((view.archivedAttendees ?? []).map((entry) => entry.employeeId));
   const notMet = view.roster.filter((entry) => entry.window.failed).length;
   const rows = view.roster.filter((entry) =>
     matchesSearch(entry, query) && (!onlyProblems || entry.window.failed),
@@ -526,57 +530,58 @@ function AttendanceSection({
     <div className="bg-white rounded-md border border-slate-200 p-4 sm:p-6 space-y-6">
       {view.readOnlyReason && <Callout tone="info">{view.readOnlyReason}</Callout>}
 
-      {!isPaper && !isPaperOrEarlier && (
-        <section className="space-y-3">
-          <h2 className="text-base font-semibold text-slate-900">Sesi Bulan Ini</h2>
-          {view.month?.noSessions ? (
-            <div className="flex flex-col gap-3 text-sm text-slate-700 sm:flex-row sm:items-center">
-              <StatusDot tone="neutral">Tidak ada Senam Pagi bulan ini</StatusDot>
-              {canEdit && (
-                <Button
-                  variant="outline"
-                  className={markButtonClass}
-                  disabled={savingNoSessions}
-                  onClick={() => onSetNoSessions(false)}
-                >
-                  Batalkan tanda
-                </Button>
-              )}
-            </div>
-          ) : sessions.length === 0 ? (
-            <div className="flex flex-col gap-3 text-sm text-slate-500 sm:flex-row sm:items-center">
-              <span>Belum ada sesi yang dicatat.</span>
-              {canEdit && (
-                <Button
-                  variant="outline"
-                  className={markButtonClass}
-                  disabled={savingNoSessions}
-                  onClick={() => onSetNoSessions(true)}
-                >
-                  {savingNoSessions ? <Loader2 className="animate-spin" /> : null}
-                  Tandai tidak ada Senam Pagi bulan ini
-                </Button>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              {sessions.map((session) => (
-                <button
-                  key={session.date}
-                  type="button"
-                  onClick={() => onOpenSession(session.date)}
-                  className="min-h-14 rounded-md border border-slate-200 px-3 py-2 text-left transition-colors cursor-pointer hover:border-indigo-300 hover:bg-indigo-50/40 active:bg-indigo-50"
-                >
-                  <span className="block text-sm font-medium text-slate-800">{formatSessionDate(session.date)}</span>
-                  <span className="block text-xs text-slate-500 tabular-nums">
-                    {session.presentEmployeeIds.length} dari {rosterSize} hadir
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+      <section className="space-y-3">
+        <h2 className="text-base font-semibold text-slate-900">Sesi Bulan Ini</h2>
+        {view.month?.noSessions ? (
+          <div className="flex flex-col gap-3 text-sm text-slate-700 sm:flex-row sm:items-center">
+            <StatusDot tone="neutral">Tidak ada Senam Pagi bulan ini</StatusDot>
+            {canEdit && (
+              <Button
+                variant="outline"
+                className={markButtonClass}
+                disabled={savingNoSessions}
+                onClick={() => onSetNoSessions(false)}
+              >
+                Batalkan tanda
+              </Button>
+            )}
+          </div>
+        ) : sessions.length === 0 ? (
+          <div className="flex flex-col gap-3 text-sm text-slate-500 sm:flex-row sm:items-center">
+            <span>{isPaper ? 'Rincian per sesi belum tersedia di arsip ini.' : 'Belum ada sesi yang dicatat.'}</span>
+            {canEdit && (
+              <Button
+                variant="outline"
+                className={markButtonClass}
+                disabled={savingNoSessions}
+                onClick={() => onSetNoSessions(true)}
+              >
+                {savingNoSessions ? <Loader2 className="animate-spin" /> : null}
+                Tandai tidak ada Senam Pagi bulan ini
+              </Button>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+            {sessions.map((session) => (
+              <button
+                key={session.date}
+                type="button"
+                onClick={() => onOpenSession(session.date)}
+                className="min-h-14 rounded-md border border-slate-200 px-3 py-2 text-left transition-colors cursor-pointer hover:border-indigo-300 hover:bg-indigo-50/40 active:bg-indigo-50"
+              >
+                <time dateTime={session.date} className="block text-sm font-medium text-slate-800">
+                  {formatSessionDate(session.date)}
+                </time>
+                <span className="block text-xs text-slate-500 tabular-nums">
+                  {session.presentEmployeeIds.length} dari{' '}
+                  {rosterSize + session.presentEmployeeIds.filter((id) => archivedIds.has(id)).length} hadir
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
 
       <section className="space-y-3">
         <h2 className="text-base font-semibold text-slate-900">Rekap Pegawai</h2>
@@ -652,7 +657,7 @@ function RollCallRow({
   disabled,
   onToggle,
 }: {
-  entry: RosterEntry;
+  entry: SessionEmployee;
   checked: boolean;
   disabled: boolean;
   onToggle: (employeeId: string, checked: boolean) => void;
@@ -700,7 +705,7 @@ function RollCallDialog({
 }: {
   period: string;
   date: string | null;
-  roster: RosterEntry[];
+  roster: SessionEmployee[];
   sessions: Array<{ date: string; presentEmployeeIds: string[] }>;
   readOnly: boolean;
   onClose: () => void;
