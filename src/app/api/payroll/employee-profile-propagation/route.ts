@@ -1,11 +1,15 @@
 import { NextRequest } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import {
-  calculatePayrollTotals,
   previousPayrollPeriodToken,
   validateMoneyFields,
 } from '@/lib/payroll/domain';
-import { recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
+import {
+  recalculateSlipAmounts,
+  resolveEmployeePtkpStatus,
+  savedTerPtkpStatus,
+  usesAutomaticLoyalisTer,
+} from '@/lib/payroll/payrollTax';
 import { EMPLOYEE_PROFILE_EDITOR_ROLES } from '@/lib/payroll/roles';
 import {
   buildInitialDeductions,
@@ -257,10 +261,12 @@ export async function POST(request: NextRequest) {
           'deductions',
         );
         const changes = [...earningsMerge.changes, ...deductionsMerge.changes];
+        const ptkpStatus = isLoyalis && usesAutomaticLoyalisTer(periodToken)
+          ? resolveEmployeePtkpStatus(raw, periodToken)
+          : undefined;
+        const taxProfileChanged = ptkpStatus !== undefined && savedTerPtkpStatus(before) !== ptkpStatus;
 
-        // The slip already agrees with the profile — true for an edit that
-        // touched nothing pay-related, which is the common case.
-        if (changes.length === 0) {
+        if (changes.length === 0 && !taxProfileChanged) {
           return {
             period: periodToken,
             outcome: 'unchanged' as PropagationOutcome,
@@ -296,15 +302,11 @@ export async function POST(request: NextRequest) {
           'deductions',
         );
 
-        const taxes = recalculateSlipTaxes(
+        const amounts = recalculateSlipAmounts(
           before,
           earningsMerge.merged,
           deductionsMerge.merged,
-        );
-        const totals = calculatePayrollTotals(
-          earningsMerge.merged,
-          deductionsMerge.merged,
-          taxes,
+          ptkpStatus ? { employee: raw, period: periodToken, ptkpStatus } : undefined,
         );
         const timestamp = admin.firestore.FieldValue.serverTimestamp();
         const after = {
@@ -312,10 +314,7 @@ export async function POST(request: NextRequest) {
           employeeId: command.employeeId,
           period: periodKey,
           status: 'draft',
-          earnings: earningsMerge.merged,
-          deductions: deductionsMerge.merged,
-          taxes,
-          ...totals,
+          ...amounts,
           revision: Number(before?.revision || 0) + 1,
           generatedAt: before?.generatedAt || timestamp,
           updatedAt: timestamp,
@@ -334,7 +333,7 @@ export async function POST(request: NextRequest) {
             requestId: command.requestId,
             before,
             after,
-            metadata: { changes, sourceFields: command.changedFields ?? [] },
+            metadata: { changes, taxProfileChanged, sourceFields: command.changedFields ?? [] },
           }),
         );
         transaction.create(idempotencyRef, {

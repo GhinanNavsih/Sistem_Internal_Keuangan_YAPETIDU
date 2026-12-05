@@ -1,7 +1,7 @@
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { REFERRAL_AMOUNT, REFERRAL_LABEL, REFERRAL_SOURCE, type ReferralDelivery } from '@/lib/loyalis-referral-contract';
-import { calculatePayrollTotals, validateMoneyFields, type MoneyField } from '@/lib/payroll/domain';
-import { recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
+import { validateMoneyFields, type MoneyField } from '@/lib/payroll/domain';
+import { recalculateSlipAmounts, savedTerPtkpStatus, usesAutomaticLoyalisTer } from '@/lib/payroll/payrollTax';
 import { HttpError, type AuthenticatedProfile } from './auth';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from './audit';
 import { annualCalendarRef, annualDatesFrom, buildPeriodMaterialization, isPeriodClosed, jakartaToday, shiftPeriod } from './payrollPeriod';
@@ -16,9 +16,22 @@ const eventRef = (period: string) => adminDb.collection('VakasiTambahan').doc(`$
 const normalize = (s: string) => s.trim().toLocaleLowerCase('id-ID');
 export const recoveryLabel = (claimId: string) => `Pengembalian Bonus Rekomendasi (${claimId})`;
 
-function writeSlip(tx: FirebaseFirestore.Transaction, ref: FirebaseFirestore.DocumentReference, before: FirebaseFirestore.DocumentData, earnings: MoneyField[], deductions: MoneyField[], actor = SYSTEM) {
-  const taxes = recalculateSlipTaxes(before, earnings, deductions);
-  const after = { ...before, earnings, deductions, taxes, ...calculatePayrollTotals(earnings, deductions, taxes), revision: Number(before.revision || 0) + 1, updatedAt: admin.firestore.FieldValue.serverTimestamp(), updatedBy: actor.uid };
+function writeSlip(
+  tx: FirebaseFirestore.Transaction,
+  ref: FirebaseFirestore.DocumentReference,
+  before: FirebaseFirestore.DocumentData,
+  earnings: MoneyField[],
+  deductions: MoneyField[],
+  period: string,
+  employee: FirebaseFirestore.DocumentSnapshot,
+  actor = SYSTEM,
+) {
+  const ptkpStatus = employee.exists ? undefined : savedTerPtkpStatus(before);
+  if (usesAutomaticLoyalisTer(period) && !employee.exists && !ptkpStatus) {
+    throw new HttpError(409, 'Profil pajak penerima bonus rekomendasi tidak ditemukan.');
+  }
+  const amounts = recalculateSlipAmounts(before, earnings, deductions, { employee: employee.data(), period, ptkpStatus });
+  const after = { ...before, ...amounts, revision: Number(before.revision || 0) + 1, updatedAt: admin.firestore.FieldValue.serverTimestamp(), updatedBy: actor.uid };
   tx.set(ref, after);
   tx.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, { action: 'LOYALIS_REFERRAL_PAYROLL', entityType: 'PayrollSlipState', entityId: ref.id, reason: 'Sinkronisasi bonus atau pengembalian rekomendasi PMB', before, after }));
 }
@@ -81,7 +94,8 @@ export async function applyReferralDelivery(payload: ReferralDelivery) {
             const slip = target.slip.data()!;
             const earnings = validateMoneyFields(slip.earnings || [], 'earnings').filter(row => normalize(row.label) !== normalize(REFERRAL_LABEL));
             earnings.push({ label: REFERRAL_LABEL, amount });
-            writeSlip(tx, target.slip.ref, slip, earnings, validateMoneyFields(slip.deductions || [], 'deductions'));
+            writeSlip(tx, target.slip.ref, slip, earnings,
+              validateMoneyFields(slip.deductions || [], 'deductions'), target.period, employee);
           }
           next.postedPeriod = target.period; next.status = 'posted';
         }
@@ -95,7 +109,8 @@ export async function applyReferralDelivery(payload: ReferralDelivery) {
           const current = slip.data()!;
           const earnings = validateMoneyFields(current.earnings || [], 'earnings').filter(row => normalize(row.label) !== normalize(REFERRAL_LABEL));
           if (amount) earnings.push({ label: REFERRAL_LABEL, amount });
-          writeSlip(tx, slip.ref, current, earnings, validateMoneyFields(current.deductions || [], 'deductions'));
+          writeSlip(tx, slip.ref, current, earnings,
+            validateMoneyFields(current.deductions || [], 'deductions'), period, employee);
         }
       } else {
         next.status = 'recovery_required';
@@ -149,17 +164,18 @@ export async function applyReferralRecovery(claimId: string, actor: Authenticate
     const start = [data.targetFrom, jakartaToday().slice(0, 7)].sort().at(-1)!;
     const target = await editableTarget(tx, data.employeeId, start, true);
     if (!target) throw new HttpError(409, 'Slip draf belum tersedia. Flag tetap menunggu Finance.');
-    const annual = await tx.get(annualCalendarRef(target.period));
+    const [annual, employee] = await tx.getAll(
+      annualCalendarRef(target.period),
+      adminDb.doc(`Employees_Loyalis/${data.employeeId}`),
+    );
     const materialized = buildPeriodMaterialization({ period: target.period, periodData: target.calendar.data(), annualDates: annualDatesFrom(annual), actorUid: actor.uid, reason: 'Pengembalian bonus rekomendasi PMB' });
     const slip = target.slip.data()!, label = recoveryLabel(claimId);
     const deductions = validateMoneyFields(slip.deductions || [], 'deductions');
     if (deductions.some(row => row.label === label)) throw new HttpError(409, 'Potongan sudah tercantum; periksa rekonsiliasi sumber.');
     deductions.push({ label, amount: data.amount });
     const earnings = validateMoneyFields(slip.earnings || [], 'earnings');
-    const totals = calculatePayrollTotals(earnings, deductions, recalculateSlipTaxes(slip, earnings, deductions));
-    if (totals.netSalary < 0) throw new HttpError(409, 'Penghasilan belum cukup untuk potongan penuh; flag tetap menunggu Finance.');
     if (materialized) tx.set(target.calendar.ref, materialized, { merge: true });
-    writeSlip(tx, target.slip.ref, slip, earnings, deductions, actor);
+    writeSlip(tx, target.slip.ref, slip, earnings, deductions, target.period, employee, actor);
     const after = { ...data, status: 'applied', targetSlipId: target.slip.id, targetPeriod: target.period, appliedBy: actor.uid, appliedAt: new Date().toISOString() };
     tx.set(ref, after); tx.update(adminDb.collection(REFERRAL_BONUSES).doc(claimId), { status: 'recovery_applied' });
     tx.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, { action: 'LOYALIS_REFERRAL_RECOVERY_APPLIED', entityType: REFERRAL_RECOVERIES, entityId: claimId, reason: 'Finance menerapkan potongan pengembalian', before: data, after })); return after;

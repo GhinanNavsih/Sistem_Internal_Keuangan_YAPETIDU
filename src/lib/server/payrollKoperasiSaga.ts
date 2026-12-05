@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import { assertSlipAutoLeaveReady } from './automaticLeavePosting';
-import { calculatePayrollTotals, validateMoneyFields } from '@/lib/payroll/domain';
-import { recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
+import { readPayrollSlipLedger, validateMoneyFields, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
+import { recalculateSlipAmounts, savedTerPtkpStatus } from '@/lib/payroll/payrollTax';
 import { canVerifyPayroll } from '@/lib/payroll/roles';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
 import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
@@ -151,15 +151,21 @@ async function recordOperationFailure(
   });
 }
 
-export async function verifyAndLockWithKoperasi(
-  command: PayrollCommandLike,
-  actor: AuthenticatedProfile,
-): Promise<{
-  slipId: string;
-  status: 'locked';
-  idempotent: boolean;
-  koperasi: KoperasiProgressionReceipt;
-}> {
+function lockResult(
+  slipId: string,
+  slip: PayrollSlipStateDocument,
+  receipt: KoperasiProgressionReceipt,
+  idempotent: boolean,
+) {
+  const { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision } =
+    readPayrollSlipLedger(slip);
+  return {
+    slipId, status: 'locked' as const, idempotent, koperasi: receipt,
+    slip: { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision },
+  };
+}
+
+export async function verifyAndLockWithKoperasi(command: PayrollCommandLike, actor: AuthenticatedProfile) {
   if (!canVerifyPayroll(actor.role)) {
     throw new HttpError(
       403,
@@ -196,7 +202,7 @@ export async function verifyAndLockWithKoperasi(
       }
       const receipt = operationSnapshot.data()?.receipt as KoperasiProgressionReceipt | undefined;
       if (!receipt) throw new HttpError(409, 'Receipt Koperasi untuk operasi idempoten tidak ditemukan.');
-      return { completed: true as const, plan: null, employee: null, receipt };
+      return { completed: true as const, result: lockResult(slipId, slipSnapshot.data()!, receipt, true) };
     }
     if (periodSnapshot.data()?.attendanceStatus !== 'closed') {
       throw new HttpError(409, 'Tutup periode payroll sebelum verifikasi dan penguncian.');
@@ -220,9 +226,7 @@ export async function verifyAndLockWithKoperasi(
     if (before?.status === 'locked' && existingOperation?.status === 'completed') {
       return {
         completed: true as const,
-        plan: null,
-        employee: null,
-        receipt: existingOperation.receipt as KoperasiProgressionReceipt,
+        result: lockResult(slipId, before, existingOperation.receipt as KoperasiProgressionReceipt, true),
       };
     }
     if (!slipSnapshot.exists || before?.status !== 'draft') {
@@ -273,7 +277,7 @@ export async function verifyAndLockWithKoperasi(
   });
 
   if (prepared.completed) {
-    return { slipId, status: 'locked', idempotent: true, koperasi: prepared.receipt };
+    return prepared.result;
   }
 
   let receipt: KoperasiProgressionReceipt;
@@ -314,7 +318,7 @@ export async function verifyAndLockWithKoperasi(
       if (previous.requestHash !== commandHash || previous.entityId !== slipId) {
         throw new HttpError(409, 'requestId sudah digunakan untuk perintah berbeda.');
       }
-      return { slipId, status: 'locked' as const, idempotent: true, koperasi: receipt };
+      return lockResult(slipId, slipSnapshot.data()!, receipt, true);
     }
     if (periodSnapshot.data()?.attendanceStatus !== 'closed') {
       throw new HttpError(409, 'Periode payroll tidak lagi tertutup.');
@@ -333,12 +337,7 @@ export async function verifyAndLockWithKoperasi(
     const before = slipSnapshot.data();
     const operation = operationSnapshot.data();
     if (before?.status === 'locked' && operation?.status === 'completed') {
-      return {
-        slipId,
-        status: 'locked' as const,
-        idempotent: true,
-        koperasi: operation.receipt as KoperasiProgressionReceipt,
-      };
+      return lockResult(slipId, before, operation.receipt as KoperasiProgressionReceipt, true);
     }
     if (!before || before.status !== 'draft') {
       throw new HttpError(409, 'Draf berubah sebelum penguncian dapat diselesaikan.');
@@ -378,10 +377,12 @@ export async function verifyAndLockWithKoperasi(
     const deductions = validateMoneyFields(before.deductions, 'deductions');
     assertReferralDeductions(deductions, referralRecoveries);
     assertReferralEarning(earnings, referralEarning);
-    // Sealing re-derives the tax from the rows being sealed, so the locked
-    // snapshot's hash covers a Gaji Bersih that is internally consistent.
-    const taxes = recalculateSlipTaxes(before, earnings, deductions);
-    const totals = calculatePayrollTotals(earnings, deductions, taxes);
+    // Use the PTKP saved on the reviewed draft. Older drafts without TER
+    // metadata use the employee profile when they are finalized.
+    const amounts = recalculateSlipAmounts(before, earnings, deductions,
+      !blueSnapshot.exists && loyalisSnapshot.exists
+        ? { employee: loyalisSnapshot.data(), period: command.period, ptkpStatus: savedTerPtkpStatus(before) }
+        : undefined);
     const now = admin.firestore.FieldValue.serverTimestamp();
     const immutableSnapshot = {
       // v5 adds the `taxes` category and its `totalTax`; a v4 snapshot has
@@ -389,16 +390,13 @@ export async function verifyAndLockWithKoperasi(
       schemaVersion: 5,
       employeeId: before.employeeId,
       period: before.period,
-      earnings,
-      deductions,
-      taxes,
+      ...amounts,
       ...(loyalisSnapshot.exists ? {
         familyAllowanceSnapshot: createFamilyAllowanceSnapshot(
           loyalisSnapshot.data()?.family_allowance_metrics,
           command.period,
         ),
       } : {}),
-      ...totals,
       koperasiInstallmentPlan: plan,
       koperasiProgressionReceipt: receipt,
       verifiedAndLockedBy: actor.uid,
@@ -408,11 +406,8 @@ export async function verifyAndLockWithKoperasi(
     const lockedSnapshotHash = hashPayload(immutableSnapshot);
     const after = {
       ...before,
-      status: 'locked',
-      earnings,
-      deductions,
-      taxes,
-      ...totals,
+      status: 'locked' as const,
+      ...amounts,
       koperasiProgressionReceipt: receipt,
       verifiedAt: now,
       verifiedBy: actor.uid,
@@ -457,6 +452,6 @@ export async function verifyAndLockWithKoperasi(
       resultingStatus: 'locked',
       createdAt: now,
     });
-    return { slipId, status: 'locked' as const, idempotent: false, koperasi: receipt };
+    return lockResult(slipId, after, receipt, false);
   });
 }

@@ -6,7 +6,7 @@
  */
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { calculatePayrollTotals, validateMoneyFields } from '@/lib/payroll/domain';
-import { recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
+import { recalculateSlipAmounts, recalculateSlipTaxes, usesAutomaticLoyalisTer } from '@/lib/payroll/payrollTax';
 import {
   allowsHistoricalPaperSpjEntry,
   allowsManualSpjEntry,
@@ -223,19 +223,19 @@ async function propagateLoyalisEmployee(input: {
 
     assertOnlyOwnedChanged(storedEarnings, merged, earningsOwned);
     const storedDeductions = validateMoneyFields(before?.deductions ?? [], 'deductions');
-    // Moving an earning moves the tax base with it, so a taxed slip is
-    // re-charged 5% of its new Gaji Bersih rather than keeping a stale figure.
-    const taxes = recalculateSlipTaxes(before, merged, storedDeductions);
-    const totals = calculatePayrollTotals(merged, storedDeductions, taxes);
+    const employee = usesAutomaticLoyalisTer(command.period)
+      ? await transaction.get(adminDb.doc(`Employees_Loyalis/${employeeId}`))
+      : null;
+    if (employee && !employee.exists) throw new HttpError(404, 'Pegawai Loyalis tidak ditemukan.');
+    const amounts = recalculateSlipAmounts(before, merged, storedDeductions, employee
+      ? { employee: employee.data(), period: command.period }
+      : undefined);
     const after = {
       ...before,
       employeeId,
       period: command.periodKey,
       status: 'draft',
-      earnings: merged,
-      deductions: storedDeductions,
-      taxes,
-      ...totals,
+      ...amounts,
       revision: Number(before?.revision || 0) + 1,
       generatedAt: before?.generatedAt || timestamp,
       updatedAt: timestamp,

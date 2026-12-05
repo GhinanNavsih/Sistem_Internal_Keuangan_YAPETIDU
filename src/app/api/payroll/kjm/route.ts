@@ -6,9 +6,9 @@ import { parseKjmWorkbook } from '@/lib/payroll/kjmWorkbook';
 import { kjmHash, loadKjmMaster, parseKjmEdits } from '@/lib/server/kjm';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole } from '@/lib/server/auth';
 import { assertPeriodAcceptsInput } from '@/lib/server/payrollPeriod';
-import { calculatePayrollTotals, validateMoneyFields } from '@/lib/payroll/domain';
+import { validateMoneyFields } from '@/lib/payroll/domain';
 import { classifySlipForPropagation, mergeOwnedFields, assertOnlyOwnedChanged } from '@/lib/payroll/slipPropagation';
-import { recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
+import { recalculateSlipAmounts, savedTerPtkpStatus, usesAutomaticLoyalisTer } from '@/lib/payroll/payrollTax';
 import { vakasiApprovedEarningsForEmployee, vakasiEventNamesForEmployee, vakasiOwnedEarningPredicate } from '@/lib/payroll/vakasiTambahan';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 
@@ -169,19 +169,29 @@ export async function POST(request: NextRequest) {
         // and slip locking cannot leave approval committed with a stale payslip.
         const events = await tx.get(adminDb.collection('VakasiTambahan').where('period', '==', before.period));
         const projected = [...events.docs.filter(d => d.id !== `KJM_${id}`).map(d => d.data()), event];
-        for (const slip of slips) {
-          if (!slip.exists) continue; // Future slips read the approved projection.
+        const existingSlips = slips.flatMap((slip, index) =>
+          slip.exists ? [{ slip, employeeId: employeeIds[index] }] : []);
+        const taxProfiles = usesAutomaticLoyalisTer(before.period) && existingSlips.length
+          ? await tx.getAll(...existingSlips.map(({ employeeId }) => adminDb.doc(`Employees_Loyalis/${employeeId}`)))
+          : [];
+        for (const [index, { slip, employeeId }] of existingSlips.entries()) {
           const old = slip.data()!;
-          const employeeId = employeeIds[slips.indexOf(slip)];
           const owned = vakasiOwnedEarningPredicate(vakasiEventNamesForEmployee(projected, employeeId));
           const stored = validateMoneyFields(old.earnings ?? [], 'earnings');
           const { merged, changes } = mergeOwnedFields(stored, vakasiApprovedEarningsForEmployee(projected, employeeId), owned, 'earnings');
           if (!changes.length) continue;
           assertOnlyOwnedChanged(stored, merged, owned);
           const deductions = validateMoneyFields(old.deductions ?? [], 'deductions');
-          const taxes = recalculateSlipTaxes(old, merged, deductions);
+          const profile = taxProfiles[index];
+          const previousPtkp = profile && !profile.exists ? savedTerPtkpStatus(old) : undefined;
+          if (profile && !profile.exists && !previousPtkp) {
+            throw new HttpError(409, 'Profil pajak penerima KJM tidak ditemukan.');
+          }
+          const amounts = recalculateSlipAmounts(old, merged, deductions, profile
+            ? { employee: profile.data(), period: before.period, ptkpStatus: previousPtkp }
+            : undefined);
           slipWrites.push({ ref: slip.ref, changes, data: { ...old, employeeId, period: before.period.replace('-', '_'), status: 'draft',
-            earnings: merged, deductions, taxes, ...calculatePayrollTotals(merged, deductions, taxes),
+            ...amounts,
             revision: Number(old.revision || 0) + 1, updatedAt: now, updatedBy: actor.uid } });
         }
       }

@@ -3,6 +3,7 @@ import nodemailer, { SendMailOptions } from 'nodemailer';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import {
   isTransferEligibleStatus,
+  readPayrollSlipLedger,
   type PayrollSlipStateDocument,
 } from '@/lib/payroll/domain';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
@@ -160,7 +161,7 @@ export async function POST(request: NextRequest) {
     if (!slipSnapshot.exists || !isTransferEligibleStatus(slipSnapshot.data()?.status)) {
       throw new HttpError(409, 'Email hanya dapat dikirim untuk slip terkunci.');
     }
-    const slip = slipSnapshot.data()! as PayrollSlipStateDocument;
+    const slip = readPayrollSlipLedger<PayrollSlipStateDocument>(slipSnapshot.data()!);
     const employee = await getPayrollEmployee(employeeId, dbPeriod.replace('_', '-'));
     if (!employee.email || !employee.name) {
       throw new HttpError(409, 'Nama atau email resmi karyawan belum lengkap.');

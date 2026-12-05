@@ -24,17 +24,14 @@ import { ATTENDANCE_HOLD_MESSAGE, isAttendanceHeld } from '@/lib/payroll/pekarya
 import {
   calculateTaxBase,
   describeTaxIneligibility,
-  getTerRate,
   hasTerTax,
   isPtkpStatus,
+  resolveAutomaticLoyalisTaxState,
   resolveEmployeePtkpStatus,
   resolveSlipTaxes,
   resolveTaxSelection,
-  resolveTerCategory,
-  resolveTerSlipTaxes,
-  sumMoneyFields,
+  resolveTerSlipTaxState,
   type PtkpStatus,
-  type TerCategory,
 } from '@/lib/payroll/payrollTax';
 import {
   resolveGapokFromMatrix,
@@ -359,6 +356,8 @@ export async function POST(request: NextRequest) {
             deductions: before.deductions,
             taxes: before.taxes || [],
             taxApplied: before.taxApplied,
+            totalTax: before.totalTax,
+            netSalary: before.netSalary,
             taxMethod: before.taxMethod,
             ptkpStatus: before.ptkpStatus,
             terCategory: before.terCategory,
@@ -830,38 +829,31 @@ export async function POST(request: NextRequest) {
               );
             }
           }
-          // Tax calculation: Supports both the automated government TER system
-          // (PP 58/2023) and the legacy flat 5% selection for backward compatibility.
-          let taxes: MoneyField[];
-          let taxApplied: boolean;
-          let taxMethod: 'ter' | 'legacy_5pct' | undefined;
-          let ptkpStatus: PtkpStatus | undefined;
-          let terCategory: TerCategory | undefined;
-          let terRate: number | undefined;
-
+          const autoLoyalisTax = !blueEmployeeSnapshot.exists && loyalisEmployeeSnapshot.exists
+            ? resolveAutomaticLoyalisTaxState({ employee: loyalisEmployeeSnapshot.data(), period: command.period }, earnings)
+            : null;
           const isTerTax =
             effectiveCommand.taxMethod === 'ter' ||
             before?.taxMethod === 'ter' ||
             hasTerTax(before?.taxes);
 
-          if (isTerTax) {
-            taxMethod = 'ter';
+          let taxState: ReturnType<typeof resolveTerSlipTaxState> |
+            { taxes: MoneyField[]; taxApplied: boolean; taxMethod?: 'legacy_5pct' };
+          if (autoLoyalisTax) {
+            taxState = autoLoyalisTax;
+          } else if (isTerTax) {
             const employeeData = blueEmployeeSnapshot.exists
               ? blueEmployeeSnapshot.data()!
               : loyalisEmployeeSnapshot.data()!;
-            ptkpStatus =
+            const ptkpStatus =
               (isPtkpStatus(effectiveCommand.ptkpStatus) ? effectiveCommand.ptkpStatus : undefined) ||
               (isPtkpStatus(before?.ptkpStatus) ? before.ptkpStatus : undefined) ||
               resolveEmployeePtkpStatus(employeeData, command.period);
-            terCategory = resolveTerCategory(ptkpStatus);
-            const gross = sumMoneyFields(earnings);
-            terRate = getTerRate(terCategory, gross);
-            taxes = resolveTerSlipTaxes(earnings, terCategory);
-            taxApplied = taxes.length > 0;
+            taxState = resolveTerSlipTaxState(earnings, ptkpStatus);
           } else {
             const previousTaxApplied = resolveTaxSelection(before);
-            taxApplied = effectiveCommand.taxApplied ?? previousTaxApplied;
-            taxes = resolveSlipTaxes(earnings, deductions, taxApplied);
+            const taxApplied = effectiveCommand.taxApplied ?? previousTaxApplied;
+            const taxes = resolveSlipTaxes(earnings, deductions, taxApplied);
             if (taxApplied && !previousTaxApplied && taxes.length === 0) {
               throw new HttpError(
                 409,
@@ -869,21 +861,16 @@ export async function POST(request: NextRequest) {
                   'Slip ini tidak memenuhi syarat pajak penghasilan.',
               );
             }
-            if (taxApplied) taxMethod = 'legacy_5pct';
+            taxState = { taxes, taxApplied, ...(taxApplied ? { taxMethod: 'legacy_5pct' } : {}) };
           }
-          const totals = calculatePayrollTotals(earnings, deductions, taxes);
+          const totals = calculatePayrollTotals(earnings, deductions, taxState.taxes);
           after = {
             employeeId: command.employeeId,
             period: command.period,
             status: 'draft',
             earnings,
             deductions,
-            taxes,
-            taxApplied,
-            ...(taxMethod ? { taxMethod } : {}),
-            ...(ptkpStatus ? { ptkpStatus } : {}),
-            ...(terCategory ? { terCategory } : {}),
-            ...(terRate !== undefined ? { terRate } : {}),
+            ...taxState,
             ...totals,
             revision: Number(before?.revision || 0) + 1,
             generatedAt: before?.generatedAt || now,

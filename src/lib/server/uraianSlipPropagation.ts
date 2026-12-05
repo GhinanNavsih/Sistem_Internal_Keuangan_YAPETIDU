@@ -1,7 +1,7 @@
 import admin, { adminDb } from '@/lib/firebase-admin';
 import type { RekapColumn, UraianEntry } from '@/types';
-import { calculatePayrollTotals, validateMoneyFields } from '@/lib/payroll/domain';
-import { recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
+import { validateMoneyFields } from '@/lib/payroll/domain';
+import { recalculateSlipAmounts, usesAutomaticLoyalisTer } from '@/lib/payroll/payrollTax';
 import {
   buildInitialDeductions,
   buildInitialEarnings,
@@ -298,6 +298,7 @@ export async function propagateUraianToDraftSlips(
   }
 
   const outcomes: EmployeeOutcome[] = [];
+  const automaticTer = command.scope === 'loyalis' && usesAutomaticLoyalisTer(command.periodToken);
 
   for (let offset = 0; offset < targets.length; offset += CHUNK_SIZE) {
     const chunk = targets.slice(offset, offset + CHUNK_SIZE);
@@ -325,10 +326,13 @@ export async function propagateUraianToDraftSlips(
       // The seal is read in the same transaction as every draft write. If a
       // close races this propagation, Firestore retries against the closed
       // period and no historical value can move.
-      const [periodSnapshot, ...slipSnapshots] = await transaction.getAll(
-        periodRef,
-        ...slipRefs,
-      );
+      const [periodSnapshot, slipSnapshots, employeeSnapshots] = await Promise.all([
+        transaction.get(periodRef),
+        transaction.getAll(...slipRefs),
+        automaticTer
+          ? transaction.getAll(...chunk.map(({ employeeId }) => adminDb.doc(`Employees_Loyalis/${employeeId}`)))
+          : Promise.resolve([]),
+      ]);
       const periodClosed =
         periodSnapshot.data()?.attendanceStatus === 'closed';
       if (command.scope === 'pekarya' && !periodClosed) {
@@ -415,17 +419,13 @@ export async function propagateUraianToDraftSlips(
           target.deductionsOwned,
         );
 
-        // The rekap owns earnings and deductions; the tax rides on both,
-        // so it is re-derived from the merged rows instead of carried over.
-        const taxes = recalculateSlipTaxes(
+        const employee = employeeSnapshots[index];
+        if (employee && !employee.exists) throw new HttpError(404, 'Pegawai Loyalis tidak ditemukan.');
+        const amounts = recalculateSlipAmounts(
           before,
           earningsMerge.merged,
           deductionsMerge.merged,
-        );
-        const totals = calculatePayrollTotals(
-          earningsMerge.merged,
-          deductionsMerge.merged,
-          taxes,
+          employee ? { employee: employee.data(), period: command.periodToken } : undefined,
         );
         const timestamp = admin.firestore.FieldValue.serverTimestamp();
         transaction.set(slipRef, {
@@ -433,10 +433,7 @@ export async function propagateUraianToDraftSlips(
           employeeId: target.employeeId,
           period: command.periodKey,
           status: 'draft',
-          earnings: earningsMerge.merged,
-          deductions: deductionsMerge.merged,
-          taxes,
-          ...totals,
+          ...amounts,
           revision: Number(before?.revision || 0) + 1,
           generatedAt: before?.generatedAt || timestamp,
           updatedAt: timestamp,

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
-import { isTransferEligibleStatus } from '@/lib/payroll/domain';
+import { isTransferEligibleStatus, readPayrollSlipLedger } from '@/lib/payroll/domain';
 import {
   buildInitialDeductions,
   buildInitialEarnings,
@@ -231,13 +231,18 @@ export async function GET(request: NextRequest) {
       bonusDeduction: presenceAmounts.bonusDeduction,
       imported: presenceAmounts.imported,
     };
+    const savedSlip = savedSlipSnapshot.data();
+    const finalized = savedSlip && isTransferEligibleStatus(savedSlip.status)
+      ? readPayrollSlipLedger(savedSlip)
+      : null;
 
     return Response.json(
       {
         employeeId,
         period,
-        earnings,
-        deductions,
+        earnings: finalized?.earnings ?? earnings,
+        deductions: finalized?.deductions ?? deductions,
+        ...(finalized ? { taxes: finalized.taxes ?? [] } : {}),
         presence: presenceAmounts,
         presenceInfo,
         vakasiEvents: vakasiTambahanList,
