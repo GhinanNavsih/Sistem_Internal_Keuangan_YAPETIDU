@@ -6,6 +6,8 @@ import QueryProvider from "@/lib/queries/QueryProvider";
 import ImpersonationBanner from "@/components/ImpersonationBanner";
 import { AccountSwitchStatus } from "@/components/AccountSwitcher";
 import { LogoutConfirmProvider } from "@/components/LogoutConfirmProvider";
+import { PayrollCloseJobProvider } from "@/lib/PayrollCloseJobContext";
+import PayrollCloseGlobalUI from "@/components/PayrollCloseGlobalUI";
 import Script from "next/script";
 
 const inter = Inter({
@@ -51,9 +53,14 @@ export default function RootLayout({
         <QueryProvider>
           <AuthProvider>
             <LogoutConfirmProvider>
-              <ImpersonationBanner />
-              <AccountSwitchStatus />
-              {children}
+              {/* Above every layout, so a permanent period close keeps
+                  running whichever page the person moves to. */}
+              <PayrollCloseJobProvider>
+                <ImpersonationBanner />
+                <AccountSwitchStatus />
+                {children}
+                <PayrollCloseGlobalUI />
+              </PayrollCloseJobProvider>
             </LogoutConfirmProvider>
           </AuthProvider>
         </QueryProvider>

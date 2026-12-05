@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePayrollLockJob } from '@/lib/PayrollLockJobContext';
+import { usePayrollCloseJob } from '@/lib/PayrollCloseJobContext';
 import { lockJobPercent } from '@/lib/payroll/lockJob';
 import { Button } from '@/components/ui/button';
 import {
@@ -27,6 +28,9 @@ import {
  */
 export default function PayrollLockGlobalUI() {
   const { job, stopPayrollLockJob, dismissPayrollLockJob } = usePayrollLockJob();
+  // The period close bar sits at the bottom too; this one rides above it.
+  const { job: closeJob } = usePayrollCloseJob();
+  const closeBarShown = Boolean(closeJob && !closeJob.expanded);
   const [confirmingStop, setConfirmingStop] = useState(false);
   const [showFailures, setShowFailures] = useState(false);
 
@@ -88,7 +92,7 @@ export default function PayrollLockGlobalUI() {
   return (
     <>
       <div
-        className={`fixed inset-x-0 bottom-0 flex justify-center px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pointer-events-none ${
+        className={`fixed inset-x-0 ${closeBarShown ? 'bottom-[4.5rem]' : 'bottom-0'} flex justify-center px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pointer-events-none ${
           !running && hasProblem ? 'z-[2147483646]' : 'z-[9997]'
         }`}
       >

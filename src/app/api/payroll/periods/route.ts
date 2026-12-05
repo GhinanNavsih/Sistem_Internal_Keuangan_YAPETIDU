@@ -50,6 +50,9 @@ import {
 } from '@/lib/server/payrollPeriod';
 
 export const dynamic = 'force-dynamic';
+// A close validates every Koperasi plan and syncs automatic leave, each of
+// which can take minutes on a full roster.
+export const maxDuration = 300;
 
 type AttendanceStatus = 'open' | 'closed';
 const LEGACY_ROSTER_REPAIR_PERIOD = '2026-07';
@@ -117,9 +120,14 @@ export async function GET(request: NextRequest) {
 interface PeriodProgress {
   plan(total: number): void;
   step(label: string): void;
+  /** Items the running step has finished out of `of`, for a long step. */
+  detail(done: number, of: number): void;
 }
 
-const NO_PROGRESS: PeriodProgress = { plan() {}, step() {} };
+const NO_PROGRESS: PeriodProgress = { plan() {}, step() {}, detail() {} };
+
+/** Koperasi plan checks run at once; each is one call to the Koperasi app. */
+const KOPERASI_VALIDATION_CONCURRENCY = 10;
 
 export async function POST(request: NextRequest) {
   // A client that wants progress asks for one JSON event per line; everyone
@@ -129,20 +137,40 @@ export async function POST(request: NextRequest) {
   }
 
   const encoder = new TextEncoder();
+  // Once the person's browser goes away the close still runs to the end, so a
+  // period is never left half checked; only the reporting stops.
+  let listening = true;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (event: Record<string, unknown>) => {
-        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        if (!listening) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          listening = false;
+        }
       };
       let total = 0;
-      let finished = 0;
+      let started = 0;
+      let currentLabel = '';
       const progress: PeriodProgress = {
         plan(count) {
           total = count;
         },
         step(label) {
-          send({ type: 'progress', completed: finished, total, label });
-          finished += 1;
+          currentLabel = label;
+          send({ type: 'progress', completed: started, total, label });
+          started += 1;
+        },
+        detail(done, of) {
+          send({
+            type: 'progress',
+            completed: Math.max(0, started - 1),
+            total,
+            label: currentLabel,
+            stepCompleted: done,
+            stepTotal: of,
+          });
         },
       };
       try {
@@ -165,8 +193,17 @@ export async function POST(request: NextRequest) {
           message: error instanceof Error ? error.message : 'Terjadi kesalahan internal.',
         });
       } finally {
-        controller.close();
+        if (listening) {
+          try {
+            controller.close();
+          } catch {
+            // Already cancelled by the client.
+          }
+        }
       }
+    },
+    cancel() {
+      listening = false;
     },
   });
   return new Response(stream, {
@@ -239,34 +276,60 @@ async function handlePeriodPost(
     const validatedKoperasiPlans = new Map<string, string>();
     if (attendanceStatus === 'closed') {
       const drafts = await adminDb.collection('PayrollSlipStates').where('period', '==', period.replace('-', '_')).get();
+      const plannedDrafts = drafts.docs.filter((doc) => {
+        const data = doc.data();
+        return data.status === 'draft' && data.koperasiInstallmentPlan &&
+          (data.koperasiInstallmentPlan.schemaVersion === 2 || period >= '2026-11');
+      });
       const invalidPlans: Array<{ employeeId: string; name: string; message: string }> = [];
       let bridgeUnavailable = false;
-      for (let offset = 0; offset < drafts.docs.length; offset += 10) {
-        await Promise.all(drafts.docs.slice(offset, offset + 10).filter(doc => doc.data().status === 'draft' && doc.data().koperasiInstallmentPlan && (doc.data().koperasiInstallmentPlan.schemaVersion === 2 || period >= '2026-11')).map(async doc => {
-          const data = doc.data();
-          const plan = data.koperasiInstallmentPlan as KoperasiInstallmentPlan;
-          const employeeId = String(data.employeeId || doc.id.slice(period.length + 1));
-          const [blue, loyalis] = await adminDb.getAll(adminDb.doc(`Employees_BlueCollar/${employeeId}`), adminDb.doc(`Employees_Loyalis/${employeeId}`));
-          const employee = blue.exists ? blue.data()! : loyalis.data();
-          if (!employee) {
-            invalidPlans.push({ employeeId, name: employeeId, message: 'Pegawai payroll tidak ditemukan.' });
-            return;
-          }
-          const name = employee.name || employee.personal_info?.name || '';
-          try { await validateKoperasiPayrollPlan({ operationId: `validate_${createHash('sha256').update(doc.id).digest('hex').slice(0, 40)}`, slipId: doc.id,
-            payrollPeriod: period, employee: { id: employeeId, name,
-              koperasiAuthUid: employee.koperasiAuthUid || null, koperasiUserId: employee.koperasiUserId || null },
-            expectedDeduction: plan.expectedDeduction, plan, actor: { uid: actor.uid, name: actor.displayName, role: actor.role } }); }
-          catch (error) {
-            if (!(error instanceof KoperasiBridgeError)) throw error;
-            bridgeUnavailable ||= error.status >= 500;
-            invalidPlans.push({ employeeId, name: name || employeeId, message: error.message });
-            return;
-          }
-          validatedKoperasiPlans.set(doc.id, plan.planHash);
-        }));
-        if (bridgeUnavailable) break;
-      }
+      let halted = false;
+      let nextIndex = 0;
+      let checked = 0;
+      progress.detail(0, plannedDrafts.length);
+      // A pool rather than fixed batches, so one slow Koperasi answer does not
+      // hold up the nine calls beside it.
+      const validateDraft = async (doc: FirebaseFirestore.QueryDocumentSnapshot) => {
+        const data = doc.data();
+        const plan = data.koperasiInstallmentPlan as KoperasiInstallmentPlan;
+        const employeeId = String(data.employeeId || doc.id.slice(period.length + 1));
+        const [blue, loyalis] = await adminDb.getAll(adminDb.doc(`Employees_BlueCollar/${employeeId}`), adminDb.doc(`Employees_Loyalis/${employeeId}`));
+        const employee = blue.exists ? blue.data()! : loyalis.data();
+        if (!employee) {
+          invalidPlans.push({ employeeId, name: employeeId, message: 'Pegawai payroll tidak ditemukan.' });
+          return;
+        }
+        const name = employee.name || employee.personal_info?.name || '';
+        try { await validateKoperasiPayrollPlan({ operationId: `validate_${createHash('sha256').update(doc.id).digest('hex').slice(0, 40)}`, slipId: doc.id,
+          payrollPeriod: period, employee: { id: employeeId, name,
+            koperasiAuthUid: employee.koperasiAuthUid || null, koperasiUserId: employee.koperasiUserId || null },
+          expectedDeduction: plan.expectedDeduction, plan, actor: { uid: actor.uid, name: actor.displayName, role: actor.role } }); }
+        catch (error) {
+          if (!(error instanceof KoperasiBridgeError)) throw error;
+          bridgeUnavailable ||= error.status >= 500;
+          invalidPlans.push({ employeeId, name: name || employeeId, message: error.message });
+          return;
+        }
+        validatedKoperasiPlans.set(doc.id, plan.planHash);
+      };
+      await Promise.all(
+        Array.from(
+          { length: Math.min(KOPERASI_VALIDATION_CONCURRENCY, plannedDrafts.length) },
+          async () => {
+            while (!bridgeUnavailable && !halted && nextIndex < plannedDrafts.length) {
+              const doc = plannedDrafts[nextIndex++];
+              try {
+                await validateDraft(doc);
+              } catch (error) {
+                halted = true;
+                throw error;
+              }
+              checked += 1;
+              progress.detail(checked, plannedDrafts.length);
+            }
+          },
+        ),
+      );
       if (invalidPlans.length > 0) {
         throw new HttpError(
           bridgeUnavailable ? 503 : 409,
@@ -594,7 +657,8 @@ async function handlePeriodPost(
                   0,
                 )
               : -1;
-            const employee = [...blueEmployeesSnapshot.docs, ...loyalisEmployeesSnapshot.docs].find(doc => doc.id === data.employeeId)?.data();
+            const draftEmployeeId = String(data.employeeId || document.id.slice(slipIdPrefix.length));
+            const employee = [...blueEmployeesSnapshot.docs, ...loyalisEmployeesSnapshot.docs].find(doc => doc.id === draftEmployeeId)?.data();
             return !plan ||
               Boolean(plan.savings && (employee?.koperasiUserId !== plan.savings.memberId || employee?.koperasiAuthUid !== plan.savings.uid)) ||
               (plan.schemaVersion === 2 && validatedKoperasiPlans.get(document.id) !== plan.planHash) ||

@@ -111,6 +111,10 @@ export interface StreamedProgress {
   total: number;
   /** The step now running. */
   label: string;
+  /** Items the running step has finished, when it reports them. */
+  stepCompleted?: number;
+  /** Items the running step will check in all. */
+  stepTotal?: number;
 }
 
 /**
@@ -152,10 +156,14 @@ export async function authenticatedProgressJson<T>(
       return;
     }
     if (event.type === 'progress') {
+      const stepTotal = Number(event.stepTotal);
       onProgress({
         completed: Number(event.completed) || 0,
         total: Number(event.total) || 0,
         label: String(event.label || ''),
+        ...(Number.isFinite(stepTotal) && stepTotal > 0
+          ? { stepCompleted: Number(event.stepCompleted) || 0, stepTotal }
+          : {}),
       });
     } else if (event.type === 'done') {
       result = { value: event.result as T };

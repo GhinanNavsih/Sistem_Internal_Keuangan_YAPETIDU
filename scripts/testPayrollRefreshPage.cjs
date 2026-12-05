@@ -86,11 +86,13 @@ before(async () => {
     assert.ok(first >= 0 && last > first);
     return page.slice(first, last);
   };
-  await build({ stdin: { contents: `import React,{useRef,useState} from 'react';
+  await build({ stdin: { contents: `import React,{useEffect,useRef,useState} from 'react';
     import {normalizeTaxFields} from '@/lib/payroll/payrollTax';
     import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription,DialogFooter} from '@/components/ui/dialog';
     import {Button} from '@/components/ui/button';
-    import {AlertCircle,AlertTriangle,CalendarDays,CheckCircle2,Loader2} from 'lucide-react';
+    import {AlertCircle,AlertTriangle,CalendarDays,CheckCheck,CheckCircle2,Loader2} from 'lucide-react';
+    import {PayrollCloseJobProvider,usePayrollCloseJob} from '@/lib/PayrollCloseJobContext';
+    import PayrollCloseGlobalUI from '@/components/PayrollCloseGlobalUI';
     const T = globalThis.__payrollRefreshTest;
     class ApiError extends Error { constructor(message, status, details) { super(message); this.status=status; this.details=details; } }
     const doc=()=>({}), db={}, invalidatePayrollPeriod=()=>{}, createFinancialRequestId=()=> 'close-fixture-request';
@@ -112,31 +114,59 @@ before(async () => {
     const authenticatedProgressJson=async(url,options,onProgress)=>{
       T.periodWrites.push(JSON.parse(options.body));
       onProgress({completed:0,total:1,label:'Validasi draf'});
+      if (T.closeGate) await T.closeGate;
       if (T.serverIssues) throw new ApiError('Validasi gagal.',409,T.serverIssues);
       T.dbPeriodStatus='closed';
       if (T.loseCloseResponse) throw new TypeError('Connection lost after commit');
       return {};
     };
+    // The app-wide close provider calls the server through this fake.
+    T.authenticatedProgressJson=authenticatedProgressJson;
     ${take('async function runWithConcurrency', 'function readPayrollSlipState')}
-    export default function ClosePeriodProbe(){
-      const [attendancePeriodStatus,setAttendancePeriodStatus]=useState('open');
+    function ClosePeriodPage(){
+      const [attendancePeriodStatus,setAttendancePeriodStatus]=useState(T.dbPeriodStatus);
       const [closePeriodConfirmation,setClosePeriodConfirmation]=useState(null);
-      const [closePeriodDialog,setClosePeriodDialog]=useState(null);
+      const {job:closeJob,isPayrollCloseRunning,startPayrollCloseJob}=usePayrollCloseJob();
       const [slips,setSlipStates]=useState({});
-      const closePeriodInFlight=useRef(false),defaultPeriodResolvedRef=useRef(false);
+      const [bulkLockConfirmation,setBulkLockConfirmation]=useState(null);
+      const bulkLockInFlight=useRef(false);
+      const [,setConfirmingBulk]=useState(false);
+      const setBulkPayrollProgress=()=>{},setNotification=()=>{},showPayrollWarnings=()=>{},showPayrollFailures=()=>{};
+      const isPayrollLockRunning=false,slipStates=T.savedDrafts;
+      const missingPayrollDraftCount=T.targets.filter(target=>!slipStates[target.id]).length;
+      const pendingPayrollLockCount=T.targets.filter(target=>!slipStates[target.id] || slipStates[target.id].status==='draft').length;
+      const startPayrollLockJob=job=>{T.lockJobs.push(job);return true;};
+      const getPayrollPeriod=()=> 'November 2026';
+      const defaultPeriodResolvedRef=useRef(false);
       const allPayrollTargets=T.targets,effectivePekaryaPreviews=T.previews;
       const currentPekaryaPreviewPeriod='2026-11',targetDate=new Date(2026,10,1),loading=false,payrollPeriodDataReady=true;
       ${take('  const handleClosePeriod =', '  const handleOpenCalendarEditor =')}
       ${take('  const prepareMissingPayrollDrafts =', '  const showPayrollFailures =')}
+      ${take('  const checkBulkLockReady =', '  // ─── Stats')}
       T.closeHandler=handleClosePeriod;T.localStates=slips;
       return <><button onClick={()=>setClosePeriodConfirmation(currentPekaryaPreviewPeriod)}>Tutup Permanen</button>
-        <button disabled={attendancePeriodStatus!=='closed'}>Verifikasi &amp; Kunci Semua</button>
-        ${take('      {/* ─── Permanent period close progress/result', '      {/* ─── Bulk Email Confirmation Dialog')}
+        <button disabled={attendancePeriodStatus!=='closed'} onClick={handleBulkVerifyAndLock}>Verifikasi &amp; Kunci Semua</button>
+        ${take('      {/* ─── Permanent period close confirmation', '      {/* ─── Bulk Email Confirmation Dialog')}
       </>;
+    }
+    // The real app-wide provider and dialog, so leaving the page is testable.
+    export default function ClosePeriodProbe(){
+      const [showPage,setShowPage]=useState(true);T.setShowPage=setShowPage;
+      return <PayrollCloseJobProvider>{showPage?<ClosePeriodPage/>:<p>Halaman lain</p>}<PayrollCloseGlobalUI/></PayrollCloseJobProvider>;
     }`, loader:'tsx', resolveDir:rootDir }, bundle:true, packages:'external', platform:'node', format:'cjs',
     outfile:path.join(directory,'close.cjs'), tsconfig:path.join(rootDir,'tsconfig.json'), plugins:[{name:'ui',setup(b){
       b.onResolve({filter:/^@\/components\/ui\/(button|dialog)$/},args=>({path:args.path,namespace:'ui'}));
       b.onLoad({filter:/.*/,namespace:'ui'},()=>({contents:ui,loader:'js',resolveDir:rootDir}));
+    }},{name:'close-boundaries',setup(b){
+      const stubs={
+        '@/lib/firebase':'exports.db={};exports.auth={};',
+        'firebase/firestore':"exports.doc=()=>({});exports.getDocFromServer=async()=>({data:()=>({attendanceStatus:globalThis.__payrollRefreshTest.dbPeriodStatus})});",
+        '@/lib/AuthContext':"exports.useAuth=()=>({user:{uid:'tester'}});",
+        '@/lib/payroll/client':'exports.authenticatedProgressJson=(...args)=>globalThis.__payrollRefreshTest.authenticatedProgressJson(...args);',
+        '@/lib/queries/hooks':'exports.usePayrollCacheInvalidation=()=>({invalidatePayrollPeriod:async()=>{}});',
+      };
+      b.onResolve({filter:/^(@\/lib\/firebase|firebase\/firestore|@\/lib\/AuthContext|@\/lib\/payroll\/client|@\/lib\/queries\/hooks)$/},args=>({path:args.path,namespace:'close-stub'}));
+      b.onLoad({filter:/.*/,namespace:'close-stub'},args=>({contents:stubs[args.path],loader:'js',resolveDir:rootDir}));
     }}] });
   ClosePeriodProbe = require(path.join(directory, 'close.cjs')).default;
 });
@@ -146,6 +176,10 @@ async function mount(Component, props = {}) {
   await act(async () => app.render(React.createElement(Component, props)));
 }
 async function unmount() { if (app) await act(async () => app.unmount()); app = null; }
+/** Lets a background run (the period close) finish its awaited steps. */
+async function settle() {
+  for (let i = 0; i < 20; i += 1) await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+}
 async function click(text) {
   const button = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === text);
   assert.ok(button, `Button ${text} exists`);
@@ -303,7 +337,7 @@ function resetClose() {
   Object.assign(T, {
     savedDrafts:{saved:{status:'draft',revision:9,earnings:[{label:'Manual',amount:30}],deductions:[]}},
     targets:[{id:'saved',name:'Existing employee',collar:'loyalis'}, {id:'new',name:'New Loyalis',collar:'loyalis'}, {id:'pekarya',name:'Pekarya employee',collar:'pekarya'}],
-    periodWrites:[], concurrentDrafts:{}, previews:{}, serverIssues:null, dbPeriodStatus:'open', loseCloseResponse:false,
+    periodWrites:[], lockJobs:[], concurrentDrafts:{}, previews:{}, serverIssues:null, dbPeriodStatus:'open', loseCloseResponse:false,
   });
 }
 
@@ -320,6 +354,7 @@ test('closing prepares missing drafts across both groups and resumes after a nam
     assert.doesNotMatch(document.body.textContent,/Tutup Periode Payroll/);
     await click('Tutup Permanen');
     await act(async()=>Promise.all([T.closeHandler(),T.closeHandler()]));
+    await settle();
     assert.deepEqual(T.writes.map(body=>body.employeeId), ['new']);
     assert.ok(T.writes.every(body=>body.action==='save_draft' && body.expectedRevision===null));
     assert.equal(T.periodWrites.length,0);
@@ -330,6 +365,7 @@ test('closing prepares missing drafts across both groups and resumes after a nam
     T.previews.pekarya={meta:{canCreateSlip:true,warnings:[]}};
     await click('Tutup Permanen');
     await click('Tutup Periode');
+    await settle();
     assert.deepEqual(T.writes.map(body=>body.employeeId), ['new','pekarya'], 'a retry saves only the remaining draft');
     assert.deepEqual(T.savedDrafts.saved,saved);
     assert.deepEqual(T.periodWrites,[{period:'2026-11',attendanceStatus:'closed'}]);
@@ -347,6 +383,7 @@ test('closing preserves a concurrently saved draft and shows the server’s empl
     await mount(ClosePeriodProbe);
     await click('Tutup Permanen');
     await click('Tutup Periode');
+    await settle();
     assert.equal(T.periodWrites.length,1,'the close request proceeds after a concurrent create');
     assert.deepEqual(T.localStates.new,T.concurrentDrafts.new);
     assert.match(document.body.textContent,/New Loyalis.*Rencana cicilan belum valid/);
@@ -362,9 +399,73 @@ test('a lost closure response is reconciled with the period saved in Firestore',
     await mount(ClosePeriodProbe);
     await click('Tutup Permanen');
     await click('Tutup Periode');
+    await settle();
     assert.equal(T.periodWrites.length,1);
     assert.equal(T.writes.length,0);
     assert.match(document.body.textContent,/sudah ditutup; status telah diperiksa kembali/);
     assert.equal(document.querySelector('button[disabled]'),null);
+  } finally { await unmount(); }
+});
+
+test('bulk lock shows its period and slip count before starting, and cancellation starts no job', async () => {
+  resetClose();
+  T.dbPeriodStatus='closed';
+  T.targets=T.targets.filter(({id})=>id==='saved');
+  try {
+    await mount(ClosePeriodProbe);
+    await click('Verifikasi & Kunci Semua');
+    assert.match(document.body.textContent,/Periode 2026-11.*1 slip akan dikunci/);
+    assert.deepEqual(T.lockJobs,[]);
+    await click('Batal');
+    assert.deepEqual(T.lockJobs,[]);
+    await click('Verifikasi & Kunci Semua');
+    await click('Verifikasi & Kunci');
+    assert.deepEqual(T.lockJobs,[{
+      periodToken:'2026-11',periodLabel:'November 2026',targets:[{id:'saved',name:'Existing employee'}],
+    }]);
+  } finally { await unmount(); }
+});
+
+test('a close sent to the background finishes and reports after the payroll page is left', async () => {
+  resetClose();
+  T.targets=T.targets.filter(({id})=>id==='saved');
+  let release;
+  T.closeGate=new Promise(resolve=>{release=resolve;});
+  try {
+    await mount(ClosePeriodProbe);
+    await click('Tutup Permanen');
+    await click('Tutup Periode');
+    await settle();
+    assert.match(document.body.textContent,/Menutup Periode Permanen.*Langkah 1 dari 1/);
+    await click('Jalankan di Latar Belakang');
+    assert.doesNotMatch(document.body.textContent,/Jalankan di Latar Belakang/);
+    assert.match(document.body.textContent,/Menutup Periode Permanen.*2026-11/,'the floating bar keeps reporting');
+    await act(async()=>T.setShowPage(false));
+    assert.match(document.body.textContent,/Halaman lain/);
+    release();
+    await settle();
+    assert.deepEqual(T.periodWrites,[{period:'2026-11',attendanceStatus:'closed'}]);
+    assert.match(document.body.textContent,/Periode Berhasil Ditutup/);
+    await act(async()=>document.querySelector('[aria-label="Lihat detail"]').click());
+    await click('Selesai');
+    assert.doesNotMatch(document.body.textContent,/Periode Berhasil Ditutup/);
+  } finally { T.closeGate=null; await unmount(); }
+});
+
+test('a result that replaces the progress view under the pointer is kept in the bar, not cleared', async () => {
+  resetClose();
+  T.targets=T.targets.filter(({id})=>id==='saved');
+  try {
+    await mount(ClosePeriodProbe);
+    await click('Tutup Permanen');
+    await click('Tutup Periode');
+    await settle();
+    assert.match(document.body.textContent,/Periode Berhasil Ditutup/);
+    await click('Selesai');
+    assert.match(document.body.textContent,/Periode Berhasil Ditutup/,'a click meant for the running view keeps the result');
+    assert.doesNotMatch(document.body.textContent,/Selesai/,'the result moved to the floating bar');
+    await act(async()=>document.querySelector('[aria-label="Lihat detail"]').click());
+    await click('Selesai');
+    assert.doesNotMatch(document.body.textContent,/Periode Berhasil Ditutup/,'a result opened on purpose closes normally');
   } finally { await unmount(); }
 });
