@@ -8,6 +8,15 @@
  */
 
 import * as XLSX from 'xlsx';
+import { isImmutablePayrollStatus, readPayrollSlipLedger, type MoneyField, type PayrollSlipStateDocument } from './domain';
+import {
+  extractTerCategoryFromTaxes,
+  isTerCategory,
+  resolveEmployeePtkpStatus,
+  resolveTerCategory,
+  savedTerPtkpStatus,
+  sumMoneyFields,
+} from './payrollTax';
 
 export interface CoretaxBpmpRow {
   no: number;
@@ -34,6 +43,26 @@ export interface CoretaxExportParams {
   withholderNitku?: string;
   withholderName?: string;
   rows: CoretaxBpmpRow[];
+}
+
+export function resolveCoretaxWithholding(
+  employee: unknown,
+  period: string,
+  amounts: { earnings: MoneyField[]; taxes?: MoneyField[] },
+  slip?: PayrollSlipStateDocument,
+): Pick<CoretaxBpmpRow, 'ptkp' | 'terCategory' | 'penghasilanBruto' | 'pphDipotong' | 'tarifPersen'> {
+  const final = slip && isImmutablePayrollStatus(slip.status) ? readPayrollSlipLedger(slip) : undefined;
+  const taxes = final?.taxes ?? amounts.taxes;
+  const ptkp = savedTerPtkpStatus(final ?? slip) ?? resolveEmployeePtkpStatus(employee, period);
+  const terCategory = isTerCategory(final?.terCategory)
+    ? final.terCategory
+    : extractTerCategoryFromTaxes(taxes) ?? resolveTerCategory(ptkp);
+  const penghasilanBruto = sumMoneyFields(final?.earnings ?? amounts.earnings);
+  const pphDipotong = Math.round(sumMoneyFields(taxes));
+  const terRate = final?.taxMethod === 'ter' ? final.terRate : undefined;
+  const tarifPersen = pphDipotong <= 0 || penghasilanBruto <= 0 ? 0
+    : Number(((terRate ?? pphDipotong / penghasilanBruto) * 100).toFixed(2));
+  return { ptkp, terCategory, penghasilanBruto, pphDipotong, tarifPersen };
 }
 
 export const DEFAULT_KODE_OBJEK_PAJAK_PEGAWAI_TETAP = '21-100-01';

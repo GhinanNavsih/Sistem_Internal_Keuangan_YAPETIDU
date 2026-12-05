@@ -5,7 +5,13 @@ import {
   buildInitialEarnings,
   SlipField,
 } from '@/lib/payroll/slipBuilders';
-import { recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
+import { isImmutablePayrollStatus, readPayrollSlipLedger, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
+import {
+  recalculateSlipTaxes,
+  resolveSlipTaxDetails,
+  savedTerPtkpStatus,
+  usesAutomaticLoyalisTer,
+} from '@/lib/payroll/payrollTax';
 import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
 import { loyalisPresenceAmounts } from '@/lib/payroll/loyalisPresencePay';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
@@ -44,19 +50,34 @@ export interface DashboardPeriodInputs {
   pekaryaPreviews?: Record<string, PekaryaSlipPreview>;
 }
 
-export interface DashboardSavedSlip {
-  status?: string;
-  earnings?: SlipField[];
-  deductions?: SlipField[];
-  taxes?: SlipField[];
-  taxApplied?: boolean;
-}
+export type DashboardSavedSlip = Pick<PayrollSlipStateDocument,
+  'earnings' | 'deductions' | 'taxes' | 'taxApplied' |
+  'taxMethod' | 'ptkpStatus' | 'terCategory' | 'terRate' | 'lockedSnapshot'> & {
+    status?: string;
+  };
 
 export interface DashboardSlipData {
   earnings: SlipField[];
   deductions: SlipField[];
   /** Income tax rows — a category of its own, never part of `deductions`. */
   taxes: SlipField[];
+}
+
+export function resolveDashboardSlipTaxes(
+  employee: unknown,
+  collar: DashboardPayrollCollar,
+  period: string,
+  savedSlip: DashboardSavedSlip | undefined,
+  earnings: SlipField[],
+  deductions: SlipField[],
+): SlipField[] {
+  if (collar === 'loyalis' && isImmutablePayrollStatus(savedSlip?.status)) {
+    return savedSlip?.taxes ?? [];
+  }
+  if (collar === 'loyalis' && usesAutomaticLoyalisTer(period)) {
+    return resolveSlipTaxDetails(employee, earnings, period, savedTerPtkpStatus(savedSlip)).taxes;
+  }
+  return recalculateSlipTaxes(savedSlip, earnings, deductions);
 }
 
 function toDateOrNow(value: any): Date {
@@ -98,25 +119,27 @@ export function buildDashboardSlipData(
   savedSlip: DashboardSavedSlip | undefined,
   inputs: DashboardPeriodInputs,
 ): DashboardSlipData {
-  if (Array.isArray(savedSlip?.earnings)) {
+  const period = `${inputs.targetDate.getFullYear()}_${String(
+    inputs.targetDate.getMonth() + 1,
+  ).padStart(2, '0')}`;
+  const ledger = savedSlip ? readPayrollSlipLedger(savedSlip) : undefined;
+  if (Array.isArray(ledger?.earnings)) {
     const storedEarnings =
       collar === 'pekarya' && employee.employment?.jobCategory === 'SATPAM'
-        ? mergeSatpamLegacyBonusIntoTunjangan(savedSlip.earnings)
-        : savedSlip.earnings;
-    const earnings = collar === 'loyalis' && savedSlip.status === 'draft' && !inputs.isClosed
+        ? mergeSatpamLegacyBonusIntoTunjangan(ledger.earnings)
+        : ledger.earnings;
+    const earnings = collar === 'loyalis' && ledger.status === 'draft' && !inputs.isClosed && !usesAutomaticLoyalisTer(period)
       ? synchronizeFamilyAllowanceEarnings(
           storedEarnings,
           employee.family_allowance_metrics,
-          `${inputs.targetDate.getFullYear()}-${String(inputs.targetDate.getMonth() + 1).padStart(2, '0')}`,
+          period,
         )
       : storedEarnings;
-    const deductions = savedSlip.deductions || [];
+    const deductions = ledger.deductions || [];
     return {
       earnings,
       deductions,
-      // The stored amount is never trusted: the 5% is re-derived from the
-      // rows this helper actually returns, the same way the server does.
-      taxes: recalculateSlipTaxes(savedSlip, earnings, deductions),
+      taxes: resolveDashboardSlipTaxes(employee, collar, period, ledger, earnings, deductions),
     };
   }
 
@@ -126,9 +149,6 @@ export function buildDashboardSlipData(
     inputs.salaryMatrix,
     inputs.targetDate,
   );
-  const period = `${inputs.targetDate.getFullYear()}_${String(
-    inputs.targetDate.getMonth() + 1,
-  ).padStart(2, '0')}`;
   const category = collar === 'loyalis'
     ? employee.employment_profile?.department_unit || 'Staf'
     : employee.employment?.jobCategory || '';
@@ -154,36 +174,34 @@ export function buildDashboardSlipData(
     return { earnings: [], deductions: [], taxes: [] };
   }
 
+  const earnings = pekaryaPreview?.earnings ?? buildInitialEarnings(
+    employee,
+    gapok,
+    collar,
+    uraianEntry,
+    inputs.vakasiTambahanMap[employee.id] ?? 0,
+    inputs.vakasiTambahanListMap[employee.id] ?? [],
+    inputs.functionalAllowanceMap[employee.id] ?? 0,
+    inputs.kepangkatanAllowanceMap[employee.id] ?? 0,
+    [],
+    presenceBonus,
+    presensiEarning,
+    period.replace('_', '-'),
+  );
+  const deductions = buildInitialDeductions(
+    employee,
+    collar,
+    inputs.koperasiDeductions[employee.id] || 0,
+    presenceDeduction,
+    presensiDeduction,
+    inputs.koperasiSavings[employee.id] || 0,
+    period.replace('_', '-'),
+    inputs.koperasiInitialSavings?.[employee.id] || 0,
+  );
   return {
-    earnings: collar === 'pekarya'
-      ? pekaryaPreview!.earnings
-      : buildInitialEarnings(
-        employee,
-        gapok,
-        collar,
-        uraianEntry,
-        inputs.vakasiTambahanMap[employee.id] ?? 0,
-        inputs.vakasiTambahanListMap[employee.id] ?? [],
-        inputs.functionalAllowanceMap[employee.id] ?? 0,
-        inputs.kepangkatanAllowanceMap[employee.id] ?? 0,
-        [],
-        presenceBonus,
-        presensiEarning,
-        period.replace('_', '-'),
-      ),
-    deductions: buildInitialDeductions(
-      employee,
-      collar,
-      inputs.koperasiDeductions[employee.id] || 0,
-      presenceDeduction,
-      presensiDeduction,
-      inputs.koperasiSavings[employee.id] || 0,
-      period.replace('_', '-'),
-      inputs.koperasiInitialSavings?.[employee.id] || 0,
-    ),
-    // A slip that has never been saved carries no tax: the selection is an
-    // explicit super-admin action, never inferred from calculated rows.
-    taxes: [],
+    earnings,
+    deductions,
+    taxes: resolveDashboardSlipTaxes(employee, collar, period, undefined, earnings, deductions),
   };
 }
 

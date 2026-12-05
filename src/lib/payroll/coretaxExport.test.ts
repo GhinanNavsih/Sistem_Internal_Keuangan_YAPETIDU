@@ -3,8 +3,25 @@ import assert from 'node:assert/strict';
 import {
   generateCoretaxBpmpXml,
   generateCoretaxBpmpExcel,
+  resolveCoretaxWithholding,
   type CoretaxExportParams,
 } from './coretaxExport';
+
+test('Coretax reads finalized withholding and PTKP from the sealed slip', () => {
+  const preview = { earnings: [{ label: 'Gaji Pokok', amount: 9_000_000 }], taxes: [] };
+  const row = resolveCoretaxWithholding({ ptkp_status: 'TK/0' }, '2026_12', preview, {
+    ...preview, status: 'locked', taxMethod: 'ter', ptkpStatus: 'TK/0', terRate: 0,
+    lockedSnapshot: {
+      earnings: [{ label: 'Gaji Pokok', amount: 8_125_000 }],
+      deductions: [{ label: 'Tabungan', amount: 100_000 }],
+      taxes: [{ label: 'Pajak Penghasilan PPh 21 (TER B 1%)', amount: 81_250 }],
+      taxMethod: 'ter', ptkpStatus: 'K/2', terCategory: 'B', terRate: 0.01,
+    },
+  });
+  assert.deepEqual(row, {
+    ptkp: 'K/2', terCategory: 'B', penghasilanBruto: 8_125_000, pphDipotong: 81_250, tarifPersen: 1,
+  });
+});
 
 const mockParams: CoretaxExportParams = {
   periodKey: '2026_11',

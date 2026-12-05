@@ -21,6 +21,27 @@ const inputs: DashboardPeriodInputs = {
   loyalisPresenceData: null,
 };
 
+test('automatic Loyalis TER previews existing drafts and displays recorded tax on locked slips', () => {
+  const employee = { id: 'Loyalis_001', ptkp_status: 'K/2' };
+  const saved = { earnings: [{ label: 'Gaji Pokok', amount: 8_653_850 }], deductions: [] };
+  const december = { ...inputs, targetDate: new Date(2026, 11, 1) };
+  const updated = buildDashboardSlipData(employee, 'loyalis', { ...saved, status: 'draft', taxes: [] }, december);
+  assert.deepEqual(updated.taxes, [{ label: 'Pajak Penghasilan PPh 21 (TER B 1%)', amount: 86_539 }]);
+  const november = { ...inputs, targetDate: new Date(2026, 10, 1) };
+  const locked = buildDashboardSlipData(employee, 'loyalis', {
+    ...saved, status: 'locked', taxes: [],
+    lockedSnapshot: {
+      earnings: [{ label: 'Gaji Pokok', amount: 8_125_000 }],
+      deductions: [{ label: 'Tabungan', amount: 100_000 }],
+      taxes: [{ label: 'Pajak Penghasilan PPh 21 (TER B 1%)', amount: 81_250 }],
+    },
+    taxMethod: 'ter', terCategory: 'B',
+  }, november);
+  assert.equal(sumSlipFields(locked.earnings), 8_125_000);
+  assert.equal(sumSlipFields(locked.deductions), 100_000);
+  assert.equal(locked.taxes[0]?.amount, 81_250);
+});
+
 test('Loyalis fallback uses the payroll builder for every deduction source', () => {
   const data = buildDashboardSlipData(
     {
