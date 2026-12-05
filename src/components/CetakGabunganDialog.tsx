@@ -11,11 +11,10 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { FileText, Printer } from 'lucide-react';
-import { generateGabunganPdf, GabunganRow } from '@/utils/generateGabunganPdf';
-import { calculateGapok } from '@/utils/payrollLogic';
-import { calculateStructuralAllowance } from '@/utils/salaryCalculator';
-import { eligibleFamilyMetrics, familyAllowancePeriodDate } from '@/lib/payroll/familyAllowance';
-import { developerAllowanceForReport } from '@/lib/payroll/developerAllowance';
+import { generateGabunganPdf, type GabunganRow } from '@/utils/generateGabunganPdf';
+import { sumSlipFields, type DashboardSlipData } from '@/lib/payroll/dashboardSlipData';
+import { isImmutablePayrollStatus } from '@/lib/payroll/domain';
+import { normalizeLabel } from '@/lib/payroll/slipPropagation';
 
 interface EmployeeRow {
   id: string;
@@ -34,20 +33,17 @@ interface CetakGabunganDialogProps {
   employees: EmployeeRow[];
   categories: string[]; // Unique department units for Loyalis
   periodName: string; // e.g. "Mei 2026"
-  salaryMatrix: any;
-  targetDate: Date;
-  functionalAllowanceMap: Record<string, number>;
-  kepangkatanAllowanceMap?: Record<string, number>;
-  getLoyalisPresenceBonus: (empId: string) => number;
-  getLoyalisPresenceDeduction: (empId: string) => number;
-  getLoyalisPresensiEarning: (empId: string) => number;
-  getLoyalisPresensiDeduction: (empId: string) => number;
-  loyalisPresenceData: any;
-  vakasiTambahanListMap: Record<string, { eventName: string; payGiven: number; isEndOfMonth?: boolean }[]>;
-  slipStates?: Record<string, any>;
-  koperasiDeductions?: Record<string, number>;
-  koperasiSavings?: Record<string, number>;
+  getSlipData: (employee: EmployeeRow) => DashboardSlipData;
+  slipStates: Partial<Record<string, { status: string }>>;
 }
+
+const STAFF_EARNING_LABELS = new Set([
+  'Gaji Pokok', 'Gapok', 'T. Keluarga', 'Tunjangan Keluarga', 'T. Fungsional', 'Tunjangan Fungsional',
+  'Kepangkatan', 'Tunjangan Kepangkatan', 'T. Hari Tua', 'Tabungan Hari Tua',
+  'T. BPJS TK', 'BPJS Tenaga Kerja', 'BPJS TK', 'T. BPJS KES', 'BPJS Kesehatan', 'BPJS KES',
+  'Beras', 'Tunjangan Beras', 'T. Developer', 'Presensi', 'Vakasi Jam', 'Uang Presensi',
+  'Bonus Presensi', 'Uang Kehadiran',
+].map(normalizeLabel));
 
 export default function CetakGabunganDialog({
   open,
@@ -55,19 +51,8 @@ export default function CetakGabunganDialog({
   employees,
   categories,
   periodName,
-  salaryMatrix,
-  targetDate,
-  functionalAllowanceMap,
-  kepangkatanAllowanceMap,
-  getLoyalisPresenceBonus,
-  getLoyalisPresenceDeduction,
-  getLoyalisPresensiEarning,
-  getLoyalisPresensiDeduction,
-  loyalisPresenceData,
-  vakasiTambahanListMap,
+  getSlipData,
   slipStates,
-  koperasiDeductions,
-  koperasiSavings,
 }: CetakGabunganDialogProps) {
   const [selectedCategory, setSelectedCategory] = useState<string>('');
 
@@ -84,7 +69,8 @@ export default function CetakGabunganDialog({
     const activeLoyalis = employees.filter(emp => {
       const raw = emp.raw;
       const isLoyalis = emp.id?.startsWith('Loyalis_') || raw.employeeId?.startsWith('Loyalis_') || !!raw.personal_info;
-      return isLoyalis && (emp.isActive || slipStates?.[emp.id]?.status === 'locked') && (selectedCategory === 'Semua' || emp.role === selectedCategory);
+      return isLoyalis && (emp.isActive || isImmutablePayrollStatus(slipStates[emp.id]?.status)) &&
+        (selectedCategory === 'Semua' || emp.role === selectedCategory);
     });
 
     if (activeLoyalis.length === 0) {
@@ -98,168 +84,27 @@ export default function CetakGabunganDialog({
     // 2. Sort by original database rowIndex to guarantee a deterministic sequence
     const sortedEmployees = [...activeLoyalis].sort((a, b) => a.rowIndex - b.rowIndex);
 
-    // 3. Map to row data objects
     const rows: GabunganRow[] = sortedEmployees.map((emp, idx) => {
-      const raw = emp.raw;
-      const slip = slipStates?.[emp.id];
-
-      // Helper to find customized earning in slipState
-      const getEarningAmount = (labels: string[], fallbackVal: number): number => {
-        if (slip && slip.earnings) {
-          const match = slip.earnings.find((e: any) =>
-            labels.some(lbl => lbl.toLowerCase() === e.label?.toLowerCase())
-          );
-          if (match) return match.amount;
-        }
-        return fallbackVal;
-      };
-
-      // Helper to find customized deduction in slipState
-      const getDeductionAmount = (labels: string[], fallbackVal: number): number => {
-        if (slip && slip.deductions) {
-          const match = slip.deductions.find((d: any) =>
-            labels.some(lbl => lbl.toLowerCase() === d.label?.toLowerCase())
-          );
-          if (match) return match.amount;
-        }
-        return fallbackVal;
-      };
-
-      // --- 1. TUNJANGAN JABATAN ---
-      let tunjJabatan = 0;
-      const positions = raw.employment_profile?.structural_positions || [];
-      if (positions.length > 0) {
-        const sortedPositions = [...positions].sort((a: any, b: any) => (Number(b.allowance) || 0) - (Number(a.allowance) || 0));
-        sortedPositions.forEach((pos: any, posIdx: number) => {
-          const originalAllowance = Number(pos.allowance) || 0;
-          const allowanceAmount = posIdx === 0 ? originalAllowance : Math.round(originalAllowance / 2);
-          tunjJabatan += allowanceAmount;
-        });
-      }
-
-      // --- 2. VAKASI PIMPINAN & STAF ---
-      const fallbackGapok = emp.gradeLevel && emp.gradeLevel.trim() !== '' ? calculateGapok(emp, salaryMatrix, targetDate) : 0;
-
-      let spouseCount = 0, sd = 0, sltp = 0, slta = 0, pt = 0;
-      const metrics = eligibleFamilyMetrics(raw.family_allowance_metrics, familyAllowancePeriodDate(targetDate));
-      if (metrics) {
-        spouseCount = Number(metrics.spouse_count) || 0;
-        sd = Number(metrics.children_sd) || 0;
-        sltp = Number(metrics.children_sltp) || 0;
-        slta = Number(metrics.children_slta) || 0;
-        pt = Number(metrics.children_pt) || 0;
-      }
-      const familyPct = (spouseCount * 0.05) + (sd * 0.05) + (sltp * 0.075) + (slta * 0.1) + (pt * 0.125);
-      const fallbackTunjKeluarga = fallbackGapok ? Math.round(fallbackGapok * familyPct) : 0;
-
-      const fallbackTunjFungsional = functionalAllowanceMap[emp.id] || 0;
-      const fallbackKepangkatan = kepangkatanAllowanceMap?.[emp.id] ?? (raw.kepangkatan?.t_kepangkatan || 0);
-      const fallbackTHariTua = fallbackGapok ? Math.round(fallbackGapok * 0.1) : 0;
-      const fallbackTBpjsTk = raw.bpjs?.t_bpjs_tk || 0;
-      const fallbackTBpjsKes = raw.bpjs?.t_bpjs_kes || 0;
-      const fallbackBeras = raw.salaryProfile?.tunjanganBeras || 0;
-
-      let fallbackPresensi = 0;
-      const presenceEntry = loyalisPresenceData?.entries?.[emp.id];
-      if (presenceEntry) {
-        fallbackPresensi = getLoyalisPresensiEarning(emp.id);
-      }
-
-      const fallbackPresenceBonus = getLoyalisPresenceBonus(emp.id);
-
-      const gapok = getEarningAmount(['Gaji Pokok', 'Gapok'], fallbackGapok);
-      const tunjKeluarga = getEarningAmount(['T. Keluarga', 'Tunjangan Keluarga'], fallbackTunjKeluarga);
-      const tunjFungsional = getEarningAmount(['T. Fungsional', 'Tunjangan Fungsional'], fallbackTunjFungsional);
-      const kepangkatan = getEarningAmount(['Kepangkatan', 'Tunjangan Kepangkatan'], fallbackKepangkatan);
-      const tHariTua = getEarningAmount(['T. Hari Tua', 'Tabungan Hari Tua'], fallbackTHariTua);
-      const tBpjsTk = getEarningAmount(['T. BPJS TK', 'BPJS Tenaga Kerja', 'BPJS TK'], fallbackTBpjsTk);
-      const tBpjsKes = getEarningAmount(['T. BPJS KES', 'BPJS Kesehatan', 'BPJS KES'], fallbackTBpjsKes);
-      const beras = getEarningAmount(['Beras', 'Tunjangan Beras'], fallbackBeras);
-      const tDeveloper = developerAllowanceForReport(slip?.earnings, raw.t_developer);
-      const presensiAmount = getEarningAmount(['Presensi', 'Vakasi Jam', 'Uang Presensi'], fallbackPresensi);
-      const presenceBonus = getEarningAmount(['Bonus Presensi', 'Uang Kehadiran'], fallbackPresenceBonus);
-
-      const vakasiPimpinanStaf =
-        gapok +
-        tunjKeluarga +
-        tunjFungsional +
-        kepangkatan +
-        tHariTua +
-        tBpjsTk +
-        tBpjsKes +
-        beras +
-        tDeveloper +
-        presensiAmount +
-        presenceBonus;
-
-      // --- 3. VAKASI LAIN-LAIN ---
-      const tStruktural = calculateStructuralAllowance(raw.employment_profile?.structural_positions || []);
-
-      const tInstruksional = getEarningAmount(['Instruksional', 'Tunjangan Instruksional', 'T. Instruksional'], raw.t_instruksional || 0);
-
-      const employeeEvents = vakasiTambahanListMap[emp.id] || [];
-      let vakasiTambahan = 0;
-      let endOfMonthTotal = 0;
-
-      employeeEvents.forEach(evt => {
-        if (evt.isEndOfMonth) {
-          endOfMonthTotal += evt.payGiven;
-        } else {
-          vakasiTambahan += evt.payGiven;
-        }
-      });
-
-      const vakasiLainLain = tStruktural + tInstruksional + vakasiTambahan + endOfMonthTotal;
-
-      // --- 4. POTONGAN GAJI ---
-      const fallbackKopRochmad = raw.deductions?.koperasiRochmad || 0;
-      const fallbackBpjs = raw.bpjs?.deductionAmount || 0;
-      const fallbackTht = raw.tht?.deductionAmount || 0;
-      const fallbackTabungan = raw.savings?.deductionAmount || 0;
-      const fallbackZis = raw.ziz?.deductionAmount || 0;
-      const fallbackRevisi = 0;
-      const fallbackPinlu = raw.pinlu?.deductionAmount || 0;
-      const fallbackPinjamanKopUnipdu = koperasiDeductions?.[emp.id] || 0;
-      const fallbackPotPresensi = getLoyalisPresensiDeduction ? getLoyalisPresensiDeduction(emp.id) : 0;
-      const fallbackPotBonusPresensi = getLoyalisPresenceDeduction ? getLoyalisPresenceDeduction(emp.id) : 0;
-      const fallbackIuranWajibKopUnipdu = koperasiSavings?.[emp.id] || 0;
-
-      const kopRochmad = getDeductionAmount(['Koperasi Rochmad', 'Kop. Rochmad'], fallbackKopRochmad);
-      const bpjsDeductionVal = getDeductionAmount(['BPJS'], fallbackBpjs);
-      const tht = getDeductionAmount(['Tabungan Hari Tua BNI Simponi', 'THT', 'THT BNI Simponi'], fallbackTht);
-      const tabungan = getDeductionAmount(['Tabungan'], fallbackTabungan);
-      const zis = getDeductionAmount(['Zakat Infaq Sodaqoh', 'ZIS', 'Zakat Infaq Shadaqah', 'Zakat Infaq Sodaqoh'], fallbackZis);
-      const revisiGaji = getDeductionAmount(['Revisi Gaji'], fallbackRevisi);
-      const pinlu = getDeductionAmount(['Pinlu/Tagihan', 'Pinlu', 'Tagihan'], fallbackPinlu);
-      const pinjamanKopUnipdu = getDeductionAmount(['Pinjaman Kop. UNIPDU', 'Pinjaman Koperasi UNIPDU'], fallbackPinjamanKopUnipdu);
-      const potPresensi = getDeductionAmount(['Potongan Presensi'], fallbackPotPresensi);
-      const potBonusPresensi = getDeductionAmount(['Potongan Bonus Presensi', 'Potongan Kehadiran'], fallbackPotBonusPresensi);
-      const iuranWajibKopUnipdu = getDeductionAmount(['Iuran Wajib Kop. UNIPDU', 'Iuran Koperasi UNIPDU', 'Iuran Wajib Koperasi UNIPDU'], fallbackIuranWajibKopUnipdu);
-
-      const potonganGaji =
-        kopRochmad +
-        bpjsDeductionVal +
-        tht +
-        tabungan +
-        zis +
-        revisiGaji +
-        pinlu +
-        pinjamanKopUnipdu +
-        potPresensi +
-        potBonusPresensi +
-        iuranWajibKopUnipdu;
-
-      // Net/Gaji Bersih calculation
-      const gajiBersih = tunjJabatan + vakasiPimpinanStaf + vakasiLainLain - potonganGaji;
+      const { earnings, deductions, taxes } = getSlipData(emp);
+      const gross = sumSlipFields(earnings);
+      const tunjanganJabatan = sumSlipFields(earnings.filter(({ label }) => {
+        const key = normalizeLabel(label);
+        return key.startsWith('struktural:') || key === 'tunjangan jabatan';
+      }));
+      const vakasiPimpinanStaf = sumSlipFields(earnings.filter(({ label }) =>
+        STAFF_EARNING_LABELS.has(normalizeLabel(label))));
+      const potonganGaji = sumSlipFields(deductions);
+      const pajak = sumSlipFields(taxes);
 
       return {
         noUrut: idx + 1,
         name: emp.name,
-        tunjanganJabatan: tunjJabatan,
+        tunjanganJabatan,
         vakasiPimpinanStaf,
-        vakasiLainLain,
+        vakasiLainLain: gross - tunjanganJabatan - vakasiPimpinanStaf,
         potonganGaji,
-        gajiBersih,
+        pajak,
+        gajiBersih: gross - potonganGaji - pajak,
       };
     });
 
@@ -310,7 +155,7 @@ export default function CetakGabunganDialog({
               </select>
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Laporan ini merangkum total Tunjangan Jabatan, Vakasi Pimpinan & Staf, Vakasi Lain-Lain, dan Potongan Gaji untuk menghitung Gaji Bersih bagi karyawan Loyalis di unit departemen terpilih.
+              Ringkasan pendapatan, potongan, pajak, dan gaji bersih Loyalis di unit terpilih.
             </p>
           </div>
         </div>

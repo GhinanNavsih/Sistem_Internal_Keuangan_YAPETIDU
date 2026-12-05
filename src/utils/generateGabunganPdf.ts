@@ -9,6 +9,7 @@ export interface GabunganRow {
   vakasiPimpinanStaf: number;
   vakasiLainLain: number;
   potonganGaji: number;
+  pajak: number;
   gajiBersih: number;
 }
 
@@ -46,6 +47,7 @@ export function generateGabunganPdf(data: GabunganData, saveToFile = true): jsPD
   let totalVakasiPimpinanStaf = 0;
   let totalVakasiLainLain = 0;
   let totalPotonganGaji = 0;
+  let totalPajak = 0;
   let totalGajiBersih = 0;
 
   data.rows.forEach(row => {
@@ -53,6 +55,7 @@ export function generateGabunganPdf(data: GabunganData, saveToFile = true): jsPD
     totalVakasiPimpinanStaf += row.vakasiPimpinanStaf;
     totalVakasiLainLain += row.vakasiLainLain;
     totalPotonganGaji += row.potonganGaji;
+    totalPajak += row.pajak;
     totalGajiBersih += row.gajiBersih;
   });
 
@@ -74,8 +77,7 @@ export function generateGabunganPdf(data: GabunganData, saveToFile = true): jsPD
   const totalTableWidth = 300; // Landscape Folio table width
   const marginSide = Math.max(15, (pageWidth - totalTableWidth) / 2);
 
-  // Remaining space divided equally among the 5 summary columns
-  const equalColWidth = (totalTableWidth - 10 - nameWidth) / 5;
+  const equalColWidth = (totalTableWidth - 10 - nameWidth) / 6;
 
   // Add logos at top left
   doc.addImage(LOGO_YAPETIDU_BASE64, 'PNG', 15, 8, 18, 18);
@@ -101,6 +103,7 @@ export function generateGabunganPdf(data: GabunganData, saveToFile = true): jsPD
         { content: 'VAKASI PIMPINAN & STAF', styles: { halign: 'center' as const, valign: 'middle' as const } },
         { content: 'VAKASI LAIN-LAIN', styles: { halign: 'center' as const, valign: 'middle' as const } },
         { content: 'POTONGAN GAJI', styles: { halign: 'center' as const, valign: 'middle' as const } },
+        { content: 'PAJAK', styles: { halign: 'center' as const, valign: 'middle' as const } },
         { content: 'GAJI BERSIH', styles: { halign: 'center' as const, valign: 'middle' as const } },
       ],
     ],
@@ -112,6 +115,7 @@ export function generateGabunganPdf(data: GabunganData, saveToFile = true): jsPD
         formatValue(row.vakasiPimpinanStaf),
         formatValue(row.vakasiLainLain),
         formatValue(row.potonganGaji),
+        formatValue(row.pajak),
         formatIDR(row.gajiBersih),
       ]),
       [
@@ -120,6 +124,7 @@ export function generateGabunganPdf(data: GabunganData, saveToFile = true): jsPD
         { content: totalVakasiPimpinanStaf > 0 ? formatIDR(totalVakasiPimpinanStaf) : '', styles: { fontStyle: 'bold' as const } },
         { content: totalVakasiLainLain > 0 ? formatIDR(totalVakasiLainLain) : '', styles: { fontStyle: 'bold' as const } },
         { content: totalPotonganGaji > 0 ? formatIDR(totalPotonganGaji) : '', styles: { fontStyle: 'bold' as const } },
+        { content: formatValue(totalPajak), styles: { fontStyle: 'bold' as const } },
         { content: formatIDR(totalGajiBersih), styles: { fontStyle: 'bold' as const } },
       ],
     ],
@@ -153,7 +158,8 @@ export function generateGabunganPdf(data: GabunganData, saveToFile = true): jsPD
       3: { cellWidth: equalColWidth, halign: 'right' as const },
       4: { cellWidth: equalColWidth, halign: 'right' as const },
       5: { cellWidth: equalColWidth, halign: 'right' as const },
-      6: { cellWidth: equalColWidth, halign: 'right' as const, fontStyle: 'bold', fontSize: 9 },
+      6: { cellWidth: equalColWidth, halign: 'right' as const },
+      7: { cellWidth: equalColWidth, halign: 'right' as const, fontStyle: 'bold', fontSize: 9 },
     },
   });
 

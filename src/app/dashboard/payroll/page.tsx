@@ -59,7 +59,7 @@ import {
   RotateCcw,
   FileCode,
 } from 'lucide-react';
-import { collection, getDocs, getDocsFromServer, doc, getDoc, getDocFromServer, setDoc, query, where, writeBatch, type DocumentData } from 'firebase/firestore';
+import { collection, getDocs, getDocsFromServer, onSnapshot, doc, getDoc, getDocFromServer, setDoc, query, where, writeBatch, type DocumentData } from 'firebase/firestore';
 import { db, secondaryDb } from '@/lib/firebase';
 import { useAuth } from '@/lib/AuthContext';
 import { canVerifyPayroll } from '@/lib/payroll/roles';
@@ -74,7 +74,7 @@ import { applySlipRefresh, diffSlipRefresh, refreshFieldKey, type SlipRefreshPre
 import { Employee, SalaryMatrix, BlueCollarEmployee, UraianGajiDocument, UraianEntry } from '@/types';
 import PaySlipDialog, { SlipState, buildInitialEarnings, buildInitialDeductions } from '@/components/PaySlipDialog';
 import { eligibleFamilyMetrics, familyAllowancePeriodDate, synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
-import { normalizeTaxFields, recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
+import { normalizeTaxFields, usesAutomaticLoyalisTer } from '@/lib/payroll/payrollTax';
 import { buildInitialTaxes } from '@/lib/payroll/slipBuilders';
 import { loyalisNetPresenceApplies, loyalisPresenceAmounts } from '@/lib/payroll/loyalisPresencePay';
 import { PekaryaSlipPreview } from '@/lib/payroll/pekaryaSlipPreview';
@@ -107,10 +107,13 @@ import {
   defaultPayrollPeriodToken,
   isTransferEligibleStatus,
   previousPayrollPeriodToken,
+  readPayrollSlipLedger,
+  type PayrollLockLedger,
 } from '@/lib/payroll/domain';
 import {
   buildDashboardSlipData,
   DashboardPayrollCollar,
+  resolveDashboardSlipTaxes,
 } from '@/lib/payroll/dashboardSlipData';
 import { buildKoperasiPayrollAmountMaps } from '@/lib/payroll/koperasiAmounts';
 import { isPayrollEmployeeEligible } from '@/lib/payroll/payrollRoster';
@@ -205,6 +208,7 @@ interface KoperasiLockReceipt {
 interface VerifyAndLockResponse {
   status: 'locked';
   koperasi: KoperasiLockReceipt;
+  slip: PayrollLockLedger;
 }
 
 function koperasiReceiptMessage(receipt: KoperasiLockReceipt): string {
@@ -238,17 +242,18 @@ async function runWithConcurrency<T>(
 }
 
 function readPayrollSlipState(data: DocumentData): SlipState {
+  const ledger = readPayrollSlipLedger(data);
   return {
     status: data.status === 'confirmed' ? 'locked' : (data.status || 'draft'),
     revision: Number(data.revision || 0),
-    earnings: data.earnings || [],
-    deductions: data.deductions || [],
-    taxes: normalizeTaxFields(data.taxes),
-    taxApplied: data.taxApplied,
-    taxMethod: data.taxMethod,
-    ptkpStatus: data.ptkpStatus,
-    terCategory: data.terCategory,
-    terRate: data.terRate,
+    earnings: ledger.earnings || [],
+    deductions: ledger.deductions || [],
+    taxes: normalizeTaxFields(ledger.taxes),
+    taxApplied: ledger.taxApplied,
+    taxMethod: ledger.taxMethod,
+    ptkpStatus: ledger.ptkpStatus,
+    terCategory: ledger.terCategory,
+    terRate: ledger.terRate,
     generatedAt: data.generatedAt,
     lockedAt: data.lockedAt || data.confirmedAt,
     emailSent: data.emailSent || false,
@@ -380,14 +385,14 @@ export default function PayrollValidationDashboard() {
   // NOTE: slipStates is used ONLY for status tracking (confirmed/draft/printed,
   // emailSent, etc). Earnings/deductions are always recalculated from current
   // employee data to ensure they stay in sync with profile changes.
-  const [storedSlipStates, setSlipStates] = useState<Record<string, SlipState>>({});
+  const [slipStates, setSlipStates] = useState<Record<string, SlipState>>({});
   // The preview request must wait until the period's saved slip states have
   // landed. Without this marker, the first render sees an empty slip map and
   // starts a full preview request even when every slip in the period is locked.
   const [periodDataLoadedFor, setPeriodDataLoadedFor] = useState<string | null>(null);
   // Slips the background Verifikasi & Kunci run has locked read as locked here
   // too, whether the run started on this visit or this page opened mid-run.
-  const slipStates = useMemo(() => {
+  useEffect(() => {
     const viewedPeriod = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
     if (
       !lockJob ||
@@ -395,25 +400,26 @@ export default function PayrollValidationDashboard() {
       lockJob.periodToken !== viewedPeriod ||
       periodDataLoadedFor !== viewedPeriod
     ) {
-      return storedSlipStates;
+      return;
     }
     const lockedAt = new Date().toISOString();
-    let merged: Record<string, SlipState> | null = null;
-    for (const employeeId of lockJob.progress.lockedIds) {
-      const slip = storedSlipStates[employeeId];
-      if (slip?.status !== 'draft') continue;
-      merged ??= { ...storedSlipStates };
-      merged[employeeId] = {
-        ...slip,
-        status: 'locked',
-        verifiedAt: lockedAt,
-        verifiedBy: user?.uid,
-        lockedAt,
-        lockedBy: user?.uid,
-      };
-    }
-    return merged ?? storedSlipStates;
-  }, [lockJob, storedSlipStates, targetDate, periodDataLoadedFor, user?.uid]);
+    setSlipStates((previous) => {
+      let merged: Record<string, SlipState> | null = null;
+      for (const employeeId of lockJob.progress.lockedIds) {
+        const slip = previous[employeeId];
+        if (slip?.status !== 'draft') continue;
+        merged ??= { ...previous };
+        merged[employeeId] = {
+          ...slip,
+          ...readPayrollSlipState({ ...slip, ...lockJob.lockedSlips[employeeId], status: 'locked', lockedAt }),
+          verifiedAt: lockedAt,
+          verifiedBy: user?.uid,
+          lockedBy: user?.uid,
+        };
+      }
+      return merged ?? previous;
+    });
+  }, [lockJob, targetDate, periodDataLoadedFor, user?.uid]);
 
   // Ketua Shift Satpam roster, keyed by employeeId. SatpamShiftTeams is a
   // stable roster (not period-scoped), so this is fetched once rather than
@@ -1475,32 +1481,33 @@ export default function PayrollValidationDashboard() {
   // Used by PDF, WhatsApp, email, and multi-print flows to always
   // reflect the latest profile data, salary matrix, and vakasi tambahan.
   const buildFreshSlipData = (emp: EmployeeRow) => {
+    const period = `${targetDate.getFullYear()}_${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
     // If there is already a saved slip state, return its saved earnings and deductions
     const savedSlip = slipStates[emp.id];
     if (savedSlip && Array.isArray(savedSlip.earnings)) {
       const storedEarnings = emp.role === 'SATPAM'
         ? mergeSatpamLegacyBonusIntoTunjangan(savedSlip.earnings)
         : savedSlip.earnings;
-      const savedEarnings = payrollCollar === 'loyalis' && savedSlip.status === 'draft'
+      const savedEarnings = payrollCollar === 'loyalis' && savedSlip.status === 'draft' && !usesAutomaticLoyalisTer(period)
         ? synchronizeFamilyAllowanceEarnings(
             storedEarnings,
             emp.raw.family_allowance_metrics,
-            `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}`,
+            period,
           )
         : storedEarnings;
       const savedDeductions = savedSlip.deductions || [];
       return {
         earnings: savedEarnings,
         deductions: savedDeductions,
-        // The stored amount is never trusted: the 5% is re-derived from the
-        // rows actually being displayed, the same way the server does.
-        taxes: recalculateSlipTaxes(savedSlip, savedEarnings, savedDeductions),
+        taxes: resolveDashboardSlipTaxes(
+          emp.raw, payrollCollar === 'loyalis' ? 'loyalis' : 'pekarya',
+          period, savedSlip, savedEarnings, savedDeductions,
+        ),
       };
     }
 
     const gapok = getPekaryaGapok(emp);
     const cat = emp.role;
-    const period = `${targetDate.getFullYear()}_${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
     const uraianEntry = uraianMap[`${period}_${cat}`]?.entries?.[emp.id];
 
     // Pekarya earnings are owned by the shared preview; the local builder is
@@ -1856,7 +1863,9 @@ export default function PayrollValidationDashboard() {
 
         const [snapshot, slipStatesSnapshot, presenceData] = await Promise.all([
           getDocs(collection(db, 'UraianGaji')),
-          getDocs(collection(db, 'PayrollSlipStates')),
+          usesAutomaticLoyalisTer(period)
+            ? getDocs(query(collection(db, 'PayrollSlipStates'), where('period', '==', period)))
+            : getDocs(collection(db, 'PayrollSlipStates')),
           fetchLoyalisPresence(period),
         ]);
         if (cancelled) return;
@@ -1891,6 +1900,45 @@ export default function PayrollValidationDashboard() {
       cancelled = true;
     };
   }, [targetDate, profile]);
+
+  useEffect(() => {
+    if (!canVerifyPayroll(profile?.role) || payrollCollar !== 'loyalis' ||
+      currentPekaryaPreviewPeriod !== periodDataLoadedFor || !usesAutomaticLoyalisTer(currentPekaryaPreviewPeriod)) {
+      return;
+    }
+    const period = currentPekaryaPreviewPeriod.replace('-', '_');
+    const prefix = `${period}_`;
+    const periodSlips = query(collection(db, 'PayrollSlipStates'), where('period', '==', period));
+    let receivedServerSnapshot = false;
+    return onSnapshot(periodSlips, { includeMetadataChanges: true }, (snapshot) => {
+      if (snapshot.metadata.fromCache) return;
+      const changes = receivedServerSnapshot
+        ? snapshot.docChanges()
+        : snapshot.docs.map((doc) => ({ type: 'added' as const, doc }));
+      receivedServerSnapshot = true;
+      if (changes.length === 0) return;
+      setSlipStates((previous) => {
+        const updated = { ...previous };
+        for (const change of changes) {
+          if (!change.doc.id.startsWith(prefix)) continue;
+          const employeeId = change.doc.id.slice(prefix.length);
+          if (change.type === 'removed') {
+            delete updated[employeeId];
+            continue;
+          }
+          const slip = readPayrollSlipState(change.doc.data());
+          if ((slip.revision ?? 0) >= (updated[employeeId]?.revision ?? 0)) updated[employeeId] = slip;
+        }
+        return updated;
+      });
+    }, (error) => {
+      console.error('Gagal menyimak pembaruan slip gaji:', error);
+      setNotification({
+        show: true, type: 'warning',
+        message: 'Pembaruan otomatis slip gaji terputus. Muat ulang halaman untuk melihat data terkini.',
+      });
+    });
+  }, [profile?.role, payrollCollar, currentPekaryaPreviewPeriod, periodDataLoadedFor]);
 
   // ─── Fetch the shared Pekarya preview for the period ───────────
   const fetchPekaryaPreviews = useCallback(async (): Promise<
@@ -2352,6 +2400,17 @@ export default function PayrollValidationDashboard() {
         }
       }
       const period = `${targetDate.getFullYear()}_${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
+      const command = {
+        action: 'save_draft',
+        employeeId,
+        period,
+        earnings,
+        deductions,
+        ...(payrollCollar === 'loyalis' && usesAutomaticLoyalisTer(period) ? {} : { taxApplied }),
+        ...(options?.taxMethod ? { taxMethod: options.taxMethod } : {}),
+        ...(options?.ptkpStatus ? { ptkpStatus: options.ptkpStatus } : {}),
+        ...(options?.expectedRevision !== undefined ? { expectedRevision: options.expectedRevision } : {}),
+      };
       const result = await authenticatedJson<{
         koperasiPlan?: { loanCount: number; expectedDeduction: number; matchType: string };
         taxes?: PaySlipField[];
@@ -2368,18 +2427,10 @@ export default function PayrollValidationDashboard() {
       }>('/api/payroll/slips', {
         method: 'POST',
         body: JSON.stringify({
-          action: 'save_draft',
-          employeeId,
-          period,
-          requestId: options?.expectedRevision !== undefined && options?.expectedRevision !== null
-            ? refreshRequestId({ employeeId, period, earnings, deductions, taxApplied, expectedRevision: options.expectedRevision })
+          ...command,
+          requestId: options?.expectedRevision !== undefined
+            ? refreshRequestId(command)
             : createFinancialRequestId('save_draft'),
-          earnings,
-          deductions,
-          taxApplied,
-          ...(options?.taxMethod ? { taxMethod: options.taxMethod } : {}),
-          ...(options?.ptkpStatus ? { ptkpStatus: options.ptkpStatus } : {}),
-          ...(options?.expectedRevision !== undefined && options?.expectedRevision !== null ? { expectedRevision: options.expectedRevision } : {}),
         }),
       });
       const newState: SlipState = {
@@ -2397,7 +2448,9 @@ export default function PayrollValidationDashboard() {
         terRate: result.terRate,
         generatedAt: new Date().toISOString(),
       };
-      setSlipStates(prev => ({ ...prev, [employeeId]: newState }));
+      setSlipStates(prev => (prev[employeeId]?.revision ?? 0) > (newState.revision ?? 0)
+        ? prev
+        : { ...prev, [employeeId]: newState });
 
       // The save already succeeded — a warning here is informational, not a
       // reason to show this as failed. It replaces the success text rather
@@ -2451,10 +2504,11 @@ export default function PayrollValidationDashboard() {
         ...prev,
         [employeeId]: {
           ...prev[employeeId],
-          status: 'locked',
+          ...readPayrollSlipState({
+            ...prev[employeeId], ...result.slip, status: 'locked', lockedAt: new Date().toISOString(),
+          }),
           verifiedAt: new Date().toISOString(),
           verifiedBy: user?.uid,
-          lockedAt: new Date().toISOString(),
           lockedBy: user?.uid,
         },
       }));
@@ -2931,9 +2985,13 @@ export default function PayrollValidationDashboard() {
             status: result.status || 'draft', earnings: result.earnings || merged.earnings,
             deductions: result.deductions || merged.deductions, revision: result.revision,
             taxes: normalizeTaxFields(result.taxes), taxApplied: result.taxApplied,
+            taxMethod: result.taxMethod, ptkpStatus: result.ptkpStatus,
+            terCategory: result.terCategory, terRate: result.terRate,
           };
           // Publish each completed save immediately, even if the next fails.
-          setSlipStates(previous => ({ ...previous, [change.employeeId]: { ...previous[change.employeeId], ...saved } }));
+          setSlipStates(previous => (previous[change.employeeId]?.revision ?? 0) > (saved.revision ?? 0)
+            ? previous
+            : { ...previous, [change.employeeId]: { ...previous[change.employeeId], ...saved } });
           succeeded.add(change.employeeId);
           result.warnings?.forEach(warning => warnings.push(`${change.employeeName}: ${warning}`));
         } catch (error) {
@@ -3224,19 +3282,14 @@ export default function PayrollValidationDashboard() {
           );
         }
         const draftData = buildPayrollTargetDraftData(target, previews);
-        const result = await authenticatedJson<{
+        const result = await authenticatedJson<Partial<SlipState> & {
           koperasiPlan?: {
             loanCount: number;
             expectedDeduction: number;
             matchType: string;
             repairedDeduction?: number | null;
           };
-          taxes?: PaySlipField[];
-          taxApplied?: boolean;
           warnings?: string[];
-          revision?: number;
-          earnings?: PaySlipField[];
-          deductions?: PaySlipField[];
         }>('/api/payroll/slips', {
           method: 'POST',
           body: JSON.stringify({
@@ -3267,6 +3320,10 @@ export default function PayrollValidationDashboard() {
           deductions: result.deductions || deductions,
           taxes: normalizeTaxFields(result.taxes),
           taxApplied: result.taxApplied,
+          taxMethod: result.taxMethod,
+          ptkpStatus: result.ptkpStatus,
+          terCategory: result.terCategory,
+          terRate: result.terRate,
           generatedAt: new Date().toISOString(),
         };
         if (result.warnings?.[0]) {
@@ -4067,19 +4124,8 @@ export default function PayrollValidationDashboard() {
         employees={employees}
         categories={categories}
         periodName={payrollPeriod}
-        salaryMatrix={salaryMatrix}
-        targetDate={targetDate}
-        functionalAllowanceMap={functionalAllowanceMap}
-        kepangkatanAllowanceMap={kepangkatanAllowanceMap}
-        getLoyalisPresenceBonus={getLoyalisPresenceBonus}
-        getLoyalisPresenceDeduction={getLoyalisPresenceDeduction}
-        getLoyalisPresensiEarning={getLoyalisPresensiEarning}
-        getLoyalisPresensiDeduction={getLoyalisPresensiDeduction}
-        loyalisPresenceData={loyalisPresenceData}
-        vakasiTambahanListMap={vakasiTambahanListMap}
+        getSlipData={buildFreshSlipData}
         slipStates={slipStates}
-        koperasiDeductions={koperasiDeductions}
-        koperasiSavings={koperasiSavings}
       />
 
       <CetakKebutuhanDanaGajiDialog
@@ -4097,6 +4143,7 @@ export default function PayrollValidationDashboard() {
         targetDate={targetDate}
         payrollCollar={payrollCollar}
         employees={employees}
+        slipStates={slipStates}
         getFreshSlipData={buildFreshSlipData}
       />
 

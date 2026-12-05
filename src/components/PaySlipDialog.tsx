@@ -41,9 +41,12 @@ import {
   formatTerRatePercent,
   hasTerTax,
   isTaxableBase,
+  normalizeTaxFields,
   resolveSlipTaxDetails,
   resolveSlipTaxes,
   resolveTaxSelection,
+  savedTerPtkpStatus,
+  usesAutomaticLoyalisTer,
 } from '@/lib/payroll/payrollTax';
 import { canOperatePayments, canVerifyPayroll, type UserRole } from '@/lib/payroll/roles';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
@@ -60,7 +63,7 @@ export interface SlipState {
   status: SlipStatus;
   earnings: PaySlipField[];
   deductions: PaySlipField[];
-  /** Income tax rows; empty or absent unless a super admin applied the tax. */
+  /** Income tax rows saved on the slip. */
   taxes?: PaySlipField[];
   /** The stored selection, which survives a period spent under the threshold. */
   taxApplied?: boolean;
@@ -209,12 +212,7 @@ export default function PaySlipDialog({
 }: PaySlipDialogProps) {
   const [earnings, setEarnings] = useState<PaySlipField[]>([]);
   const [deductions, setDeductions] = useState<PaySlipField[]>([]);
-  /**
-   * Only the *selection* is state. The tax amount is always re-derived from
-   * the rows currently on screen, so editing an earning or a deduction moves
-   * the 5% with it and the modal can never show a tax that disagrees with its
-   * own Gaji Bersih — the same rule the server applies on save.
-   */
+  /** Legacy manual tax selection. TER is derived from the draft earnings. */
   const [taxApplied, setTaxApplied] = useState(false);
 
   // Snapshots for Batal functionality
@@ -224,6 +222,7 @@ export default function PaySlipDialog({
 
   const [localStatus, setLocalStatus] = useState<SlipStatus>('draft');
   const localIsLocked = localStatus !== 'draft' || periodClosed;
+  const automaticLoyalisTer = activeTab === 'loyalis' && usesAutomaticLoyalisTer(periodToken);
 
   // Preview gating applies to Pekarya only; Loyalis keeps its own flow.
   const isPekaryaTab = activeTab !== 'loyalis';
@@ -262,6 +261,7 @@ export default function PaySlipDialog({
   const savingRef = useRef(false);
   const refreshingRef = useRef(false);
   const initializedSession = useRef<string | null>(null);
+  const reviewedRevision = useRef<number | null>(null);
   const sessionKey = open && employee ? `${periodToken}:${employee.employeeId || employee.id}` : null;
   const activeSession = useRef(sessionKey);
   useLayoutEffect(() => { activeSession.current = sessionKey; }, [sessionKey]);
@@ -269,10 +269,20 @@ export default function PaySlipDialog({
   // Initialize fields and snapshots when dialog opens
   useEffect(() => {
     if (!open || !employee) { initializedSession.current = null; return; }
-    if (initializedSession.current === sessionKey) return;
-    // Source refreshes may replace object identities while this form is open.
-    // They must not reset reviewed edits or close the comparison dialog.
+    const revision = slipState ? (slipState.revision ?? 0) : null;
+    if (initializedSession.current === sessionKey) {
+      const justLocked = isImmutablePayrollStatus(slipState?.status) &&
+        (localStatus !== slipState?.status || revision !== reviewedRevision.current);
+      const newerDraft = automaticLoyalisTer && revision !== null &&
+        revision > (reviewedRevision.current ?? -1);
+      const pristine = !compareOpen && !savingRef.current && !refreshingRef.current &&
+        taxApplied === snapshotTaxApplied &&
+        JSON.stringify(earnings) === JSON.stringify(snapshotEarnings) &&
+        JSON.stringify(deductions) === JSON.stringify(snapshotDeductions);
+      if (!justLocked && !(newerDraft && pristine)) return;
+    }
     if (activeTab === 'loyalis' || slipState || pekaryaPreview) initializedSession.current = sessionKey;
+    reviewedRevision.current = revision;
     setSaveMessage('');
     setSaveError('');
 
@@ -285,7 +295,7 @@ export default function PaySlipDialog({
           ? mergeSatpamLegacyBonusIntoTunjangan(slipState.earnings)
           : slipState.earnings;
       initEarnings = JSON.parse(JSON.stringify(
-        activeTab === 'loyalis' && slipState.status === 'draft'
+        activeTab === 'loyalis' && slipState.status === 'draft' && !automaticLoyalisTer
           ? synchronizeFamilyAllowanceEarnings(savedEarnings, employee.family_allowance_metrics, periodToken)
           : savedEarnings,
       ));
@@ -346,6 +356,7 @@ export default function PaySlipDialog({
     setFreshRecalculated(null);
   }, [
     open,
+    automaticLoyalisTer,
     sessionKey,
     periodToken,
     employee,
@@ -365,7 +376,15 @@ export default function PaySlipDialog({
     presensiDeduction,
     koperasiSaving,
     koperasiInitialSaving,
-    pekaryaPreview
+    pekaryaPreview,
+    compareOpen,
+    localStatus,
+    taxApplied,
+    snapshotTaxApplied,
+    earnings,
+    snapshotEarnings,
+    deductions,
+    snapshotDeductions,
   ]);
 
   // ─── Field Mutators ───────────────────────────────────────────
@@ -407,22 +426,27 @@ export default function PaySlipDialog({
   const totalEarnings = earnings.reduce((sum, e) => sum + e.amount, 0);
   const totalDeductions = deductions.reduce((sum, d) => sum + d.amount, 0);
 
-  // Government TER evaluation (PP 58/2023 & PMK 168/2023)
+  const showSavedTax = activeTab === 'loyalis' && isImmutablePayrollStatus(slipState?.status);
   const isTerTax = Boolean(
+    automaticLoyalisTer ||
     slipState?.taxMethod === 'ter' ||
     hasTerTax(slipState?.taxes) ||
     (!slipState && employee)
   );
 
   const terDetails = useMemo(() => {
-    return resolveSlipTaxDetails(employee, earnings, periodToken);
-  }, [employee, earnings, periodToken]);
+    return resolveSlipTaxDetails(
+      employee, earnings, periodToken, automaticLoyalisTer ? savedTerPtkpStatus(slipState) : undefined,
+    );
+  }, [employee, earnings, periodToken, automaticLoyalisTer, slipState]);
 
   // Gaji Bersih before tax — both the figure the tax is charged on (legacy) and base display
   const taxBase = calculateTaxBase(earnings, deductions);
-  const taxes = isTerTax
-    ? terDetails.taxes
-    : resolveSlipTaxes(earnings, deductions, taxApplied);
+  const taxes = showSavedTax
+    ? normalizeTaxFields(slipState?.taxes)
+    : isTerTax
+      ? terDetails.taxes
+      : resolveSlipTaxes(earnings, deductions, taxApplied);
   const totalTax = taxes.reduce((sum, t) => sum + t.amount, 0);
   const netSalary = totalEarnings - totalDeductions - totalTax;
   const effectiveTaxApplied = isTerTax ? terDetails.taxApplied : taxApplied;
@@ -485,9 +509,10 @@ export default function PaySlipDialog({
         earnings,
         deductions,
         effectiveTaxApplied,
-        isTerTax
-          ? { taxMethod: 'ter', ptkpStatus: terDetails.ptkpStatus }
-          : undefined,
+        {
+          expectedRevision: reviewedRevision.current,
+          ...(isTerTax && !automaticLoyalisTer ? { taxMethod: 'ter', ptkpStatus: terDetails.ptkpStatus } : {}),
+        },
       );
       onOpenChange(false);
     } catch (err) {
@@ -514,13 +539,14 @@ export default function PaySlipDialog({
         effectiveTaxApplied,
         {
           expectedRevision: freshRecalculated.expectedRevision,
-          ...(isTerTax ? { taxMethod: 'ter', ptkpStatus: terDetails.ptkpStatus } : {}),
+          ...(isTerTax && !automaticLoyalisTer ? { taxMethod: 'ter', ptkpStatus: terDetails.ptkpStatus } : {}),
         },
       );
       if (activeSession.current !== session) return;
       const savedEarnings = saved?.earnings || next.earnings;
       const savedDeductions = saved?.deductions || next.deductions;
       const savedTax = saved ? resolveTaxSelection(saved) : taxApplied;
+      reviewedRevision.current = saved?.revision ?? freshRecalculated.expectedRevision ?? reviewedRevision.current;
       setEarnings(savedEarnings);
       setDeductions(savedDeductions);
       setTaxApplied(savedTax);
@@ -794,7 +820,7 @@ export default function PaySlipDialog({
                       <div className="w-2 h-2 rounded-full bg-amber-500"></div>
                       Pajak
                     </h3>
-                    {isTerTax && (
+                    {isTerTax && !showSavedTax && (
                       <span className="text-[11px] font-semibold text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-md">
                         TER {terDetails.terCategory} ({terDetails.ptkpStatus})
                       </span>
@@ -816,15 +842,17 @@ export default function PaySlipDialog({
                           </div>
                         </div>
                       ))}
-                      <p className="text-[11px] text-amber-700/80 leading-relaxed">
+                      {!showSavedTax && <p className="text-[11px] text-amber-700/80 leading-relaxed">
                         {isTerTax
                           ? `Dihitung otomatis berdasarkan PP No. 58/2023 (TER ${terDetails.terCategory} • tarif ${formatTerRatePercent(terDetails.terRate)}) dari penghasilan bruto ${formatIDR(totalEarnings)}.`
                           : `5% dari gaji bersih ${formatIDR(taxBase)} sebelum pajak. Nominal mengikuti perubahan uraian dan potongan secara otomatis.`}
-                      </p>
+                      </p>}
                     </div>
                   ) : (
                     <p className="text-[11px] text-slate-400 italic">
-                      {isTerTax
+                      {showSavedTax
+                        ? 'Tidak ada pemotongan pajak.'
+                        : isTerTax
                         ? `Tidak ada pemotongan pajak — penghasilan bruto ${formatIDR(totalEarnings)} masih di bawah batas kena pajak TER Kategori ${terDetails.terCategory} (tarif 0%).`
                         : taxApplied
                           ? `Ditandai kena pajak, tetapi gaji bersih ${formatIDR(taxBase)} masih di bawah ${formatIDR(PAYROLL_TAX_THRESHOLD)}. Penandaan tetap tersimpan dan pajak kembali dihitung bila gaji bersih mencapai batas.`
@@ -952,7 +980,7 @@ export default function PaySlipDialog({
               )}
 
               {/* Tax indicator or manual legacy tax selection */}
-              {isTerTax ? (
+              {isTerTax && !showSavedTax ? (
                 <div
                   className="rounded-xl h-10 px-3.5 border border-amber-300 bg-amber-50/80 text-amber-800 flex items-center text-xs font-semibold select-none shadow-sm"
                   title={`Dipotong otomatis sesuai PP 58/2023. PTKP: ${terDetails.ptkpStatus}, Kategori: ${terDetails.terCategory}, Tarif: ${formatTerRatePercent(terDetails.terRate)}`}

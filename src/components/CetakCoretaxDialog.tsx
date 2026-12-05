@@ -25,6 +25,7 @@ import * as XLSX from 'xlsx';
 import {
   generateCoretaxBpmpXml,
   generateCoretaxBpmpExcel,
+  resolveCoretaxWithholding,
   type CoretaxBpmpRow,
   type CoretaxExportParams,
   DEFAULT_NPWP_PEMOTONG,
@@ -32,7 +33,7 @@ import {
   DEFAULT_NITKU_PEMOTONG,
   DEFAULT_NITKU_DEFAULT,
 } from '@/lib/payroll/coretaxExport';
-import { resolveEmployeePtkpStatus, resolveTerCategory } from '@/lib/payroll/payrollTax';
+import { isImmutablePayrollStatus, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
 
 interface EmployeeRow {
   id: string;
@@ -52,6 +53,7 @@ interface CetakCoretaxDialogProps {
   targetDate: Date;
   payrollCollar: 'loyalis' | 'blue' | 'blue-collar';
   employees: EmployeeRow[];
+  slipStates: Partial<Record<string, PayrollSlipStateDocument>>;
   getFreshSlipData: (emp: EmployeeRow) => {
     earnings: { label: string; amount: number }[];
     deductions: { label: string; amount: number }[];
@@ -73,6 +75,7 @@ export default function CetakCoretaxDialog({
   targetDate,
   payrollCollar,
   employees,
+  slipStates,
   getFreshSlipData,
 }: CetakCoretaxDialogProps) {
   // Withholder (Pemotong Pajak) settings with persistent defaults
@@ -139,20 +142,9 @@ export default function CetakCoretaxDialog({
   // Build rows from employees and current fresh slip calculations
   const allRows: CoretaxBpmpRow[] = useMemo(() => {
     return employees
-      .filter((emp) => emp.isActive)
+      .filter((emp) => emp.isActive || isImmutablePayrollStatus(slipStates[emp.id]?.status))
       .map((emp, index) => {
-        const fresh = getFreshSlipData(emp);
-        const grossEarnings = (fresh.earnings || []).reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-        const ptkp = resolveEmployeePtkpStatus(emp.raw, periodKey);
-        const terCat = resolveTerCategory(ptkp);
-
-        const taxItem = (fresh.taxes || []).find((t) =>
-          t.label?.toLowerCase().includes('pph 21') || t.label?.toLowerCase().includes('pajak')
-        );
-        const pphDipotong = taxItem ? Math.round(Number(taxItem.amount) || 0) : 0;
-        const tarifPersen = grossEarnings > 0 && pphDipotong > 0
-          ? Number(((pphDipotong / grossEarnings) * 100).toFixed(2))
-          : 0;
+        const tax = resolveCoretaxWithholding(emp.raw, periodKey, getFreshSlipData(emp), slipStates[emp.id]);
 
         const nik = emp.raw?.personal_info?.nik || emp.raw?.nik || '';
         const npwp = emp.raw?.personal_info?.npwp || emp.raw?.npwp || '';
@@ -166,16 +158,12 @@ export default function CetakCoretaxDialog({
           nik,
           npwp,
           nitku,
-          ptkp,
-          terCategory: terCat,
+          ...tax,
           kodeObjekPajak: '21-100-01',
-          penghasilanBruto: grossEarnings,
-          tarifPersen,
-          pphDipotong,
           gender,
         };
       });
-  }, [employees, getFreshSlipData, periodKey]);
+  }, [employees, getFreshSlipData, periodKey, slipStates]);
 
   // Filtered rows for export
   const exportRows = useMemo(() => {

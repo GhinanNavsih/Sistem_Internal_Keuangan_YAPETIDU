@@ -54,6 +54,9 @@ import {
   recalculateSlipTaxes,
   extractTerCategoryFromTaxes,
   formatTerRatePercent,
+  resolveSlipTaxDetails,
+  savedTerPtkpStatus,
+  usesAutomaticLoyalisTer,
 } from '@/lib/payroll/payrollTax';
 import { MONTHS_ID } from '@/utils/rekapConfig';
 import { authenticatedJson } from '@/lib/payroll/client';
@@ -76,7 +79,7 @@ import {
   calculateYearsOfService,
 } from '@/utils/payrollLogic';
 import { koperasiMonthlyIuranWajib } from '@/lib/koperasiMembers';
-import { isTransferEligibleStatus } from '@/lib/payroll/domain';
+import { isTransferEligibleStatus, readPayrollSlipLedger } from '@/lib/payroll/domain';
 import { conversionSourceForPeriod, readConversionFromLink } from '@/lib/employeeConversion';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
 import {
@@ -1321,7 +1324,7 @@ export default function EmployeePayslipPage() {
         setDailyPresenceLogSource(loadedDailyPresenceLogSource);
 
         if (slipSnap.exists() && isTransferEligibleStatus(slipSnap.data()?.status)) {
-          const slipData = slipSnap.data();
+          const slipData = readPayrollSlipLedger(slipSnap.data());
           setConfirmedSlip(slipData);
           setIsConfirmed(true);
           setCalculatedEarnings(normalizeSlipFields(slipData.earnings));
@@ -1350,7 +1353,7 @@ export default function EmployeePayslipPage() {
         const storedEarnings = savedSlip
           ? normalizeSlipFields(savedSlip.earnings)
           : [];
-        const savedEarnings = savedSlip && isLoyalis && savedSlip.status === 'draft'
+        const savedEarnings = savedSlip && isLoyalis && savedSlip.status === 'draft' && !usesAutomaticLoyalisTer(periodToken)
           ? synchronizeFamilyAllowanceEarnings(storedEarnings, employee.family_allowance_metrics, periodToken)
           : storedEarnings;
         const shouldOverlayCurrentAttendance =
@@ -1373,13 +1376,13 @@ export default function EmployeePayslipPage() {
             ? normalizeSlipFields(savedSlip.deductions)
             : fallbackDeductions,
         );
-        // No saved slip means no tax has been applied yet: tax is never
-        // predicted locally, only shown once Finance has saved it.
-        setCalculatedTaxes(savedSlip
-          ? savedSlip.status === 'draft' && isLoyalis
-            ? recalculateSlipTaxes(savedSlip, savedEarnings, normalizeSlipFields(savedSlip.deductions))
-            : normalizeTaxFields(savedSlip.taxes)
-          : []);
+        if (savedSlip?.status === 'draft' && isLoyalis) {
+          setCalculatedTaxes(usesAutomaticLoyalisTer(periodToken)
+            ? resolveSlipTaxDetails(employee, savedEarnings, periodToken, savedTerPtkpStatus(savedSlip)).taxes
+            : recalculateSlipTaxes(savedSlip, savedEarnings, normalizeSlipFields(savedSlip.deductions)));
+        } else {
+          setCalculatedTaxes(normalizeTaxFields(savedSlip?.taxes));
+        }
         setPresenceInfo(loadedPresenceInfo);
         setVakasiEvents(loadedVakasiEvents);
         setKepangkatanDesignations({});
@@ -1452,7 +1455,7 @@ export default function EmployeePayslipPage() {
 
   const taxes = useMemo(
     () =>
-      confirmedSlip?.taxes && confirmedSlip.taxes.length > 0
+      confirmedSlip
         ? normalizeTaxFields(confirmedSlip.taxes)
         : calculatedTaxes,
     [confirmedSlip, calculatedTaxes],

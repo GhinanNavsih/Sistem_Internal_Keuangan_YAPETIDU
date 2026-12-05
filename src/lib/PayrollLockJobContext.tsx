@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { authenticatedJson, createFinancialRequestId } from '@/lib/payroll/client';
+import type { PayrollLockLedger } from '@/lib/payroll/domain';
 import {
   runLockJob,
   type LockJobProgress,
@@ -10,6 +11,7 @@ import {
 
 interface VerifyAndLockReceipt {
   koperasi: { loans: Array<{ outcome: string }> };
+  slip: PayrollLockLedger;
 }
 
 export interface PayrollLockJob {
@@ -19,6 +21,7 @@ export interface PayrollLockJob {
   /** For display, e.g. "Oktober 2026". */
   periodLabel: string;
   progress: LockJobProgress;
+  lockedSlips: Record<string, PayrollLockLedger>;
   /** The person asked to stop; the run ends after the slip in hand. */
   stopRequested: boolean;
   /** Done only: the run ended early, leaving `skipped` slips as draft. */
@@ -61,6 +64,7 @@ export function PayrollLockJobProvider({ children }: { children: React.ReactNode
     stopRef.current = false;
     const { periodToken, periodLabel, targets } = options;
     const slipPeriod = periodToken.replace('-', '_');
+    const lockedSlips: Record<string, PayrollLockLedger> = {};
 
     setJob({
       status: 'running',
@@ -76,6 +80,7 @@ export function PayrollLockJobProvider({ children }: { children: React.ReactNode
         advancedLoans: 0,
         paidOffLoans: 0,
       },
+      lockedSlips: {},
       stopRequested: false,
       stopped: false,
       skipped: 0,
@@ -108,6 +113,7 @@ export function PayrollLockJobProvider({ children }: { children: React.ReactNode
             reason: 'Verifikasi angka dan penguncian final seluruh roster oleh Badan Keuangan',
           }),
         });
+        lockedSlips[target.id] = receipt.slip;
         const loans = receipt.koperasi?.loans ?? [];
         return {
           advancedLoans: loans.filter((loan) => loan.outcome !== 'already_applied').length,
@@ -116,7 +122,7 @@ export function PayrollLockJobProvider({ children }: { children: React.ReactNode
       },
       shouldStop: () => stopRef.current,
       onProgress: (progress) =>
-        setJob((current) => (current ? { ...current, progress } : current)),
+        setJob((current) => (current ? { ...current, progress, lockedSlips: { ...lockedSlips } } : current)),
     })
       .then((result) => {
         setJob((current) =>
