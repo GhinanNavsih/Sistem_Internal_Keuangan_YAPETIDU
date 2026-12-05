@@ -494,7 +494,7 @@ export default function EmployeePayslipPage() {
         'Menit Target = Hari Kerja × Menit Wajib/hari; Hari Kerja mengikuti hari kerja aktif riil bulan bersangkutan',
         'Presensi = (Menit Target − Menit Kekurangan) × Rp 27,5',
         'Bonus Presensi = Rp 250.000 dikurangi potongan stratum kekurangan menit (Strata 5 = Rp 0)',
-        'Mulai November 2026 keduanya dibayarkan bersih setelah data presensi diimpor; slip sebelumnya mencantumkan Potongan Presensi dan Potongan Bonus Presensi terpisah',
+        'Mulai Desember 2026, slip menampilkan Presensi dan Bonus Presensi penuh di bagian Penerimaan, serta Potongan Presensi dan Potongan Bonus Presensi berdasarkan rekap kehadiran',
       ],
       table: {
         headers: ['Komponen', 'Penuh', 'Dikurangi'],

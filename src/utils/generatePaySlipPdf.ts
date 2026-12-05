@@ -408,8 +408,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
       { label: 'REVISI GAJI', field: findDeduction('REVISI GAJI') },
       { label: 'PINLU/TAGIHAN', field: findDeduction('PINLU/TAGIHAN') },
       { label: 'PINJAMAN KOP. UNIPDU', field: findDeduction('PINJAMAN KOP. UNIPDU', 'KOP. UNIPDU REJOSO GEMILANG', 'KOPERASI UNIPDU REJOSO GEMILANG') },
-      // Only slips from before net Loyalis presence pay carry these two rows;
-      // a net slip pays Presensi and Bonus Presensi already reduced.
+      // Show the attendance deductions whenever the saved slip carries them.
       { label: 'POTONGAN PRESENSI', field: findDeduction('POTONGAN PRESENSI'), onlyWhenPresent: true },
       { label: 'POTONGAN BONUS PRESENSI', field: findDeduction('POTONGAN BONUS PRESENSI'), onlyWhenPresent: true },
       { label: 'IURAN POKOK KOP. UNIPDU', field: findDeduction('IURAN POKOK KOP. UNIPDU'), onlyWhenPresent: true },

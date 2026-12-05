@@ -247,7 +247,7 @@ test('the dashboard reads Loyalis presence through the shared propagation maths'
   assert.equal(expected.presensiDeduction, Math.round((120 / 60) * 1_650));
 });
 
-test('from November 2026 the dashboard pays Loyalis presence net with no Potongan rows', () => {
+test('in November 2026 the dashboard draft pays Loyalis presence net with no Potongan rows', () => {
   const employee = {
     id: 'loyalis-1',
     employment_profile: { date_of_hire: '2026-01-01', department_unit: 'Staf' },
@@ -279,6 +279,36 @@ test('from November 2026 the dashboard pays Loyalis presence net with no Potonga
   assert.equal(amountOf(imported.earnings, 'Presensi'), Math.round(25 * 6.5 * 1_650) - 3_300);
   assert.equal(amountOf(imported.earnings, 'Bonus Presensi'), 150_000);
   assert.equal(amountOf(imported.deductions, 'Potongan Presensi'), undefined);
+});
+
+test('December and subsequent Loyalis dashboard drafts calculate attendance like October', () => {
+  const employee = {
+    id: 'loyalis-1',
+    employment_profile: { date_of_hire: '2026-01-01', department_unit: 'Staf' },
+    academic_and_tier: { level_code: 'A' },
+  };
+  const amounts = (targetDate: Date, loyalisPresenceData: DashboardPeriodInputs['loyalisPresenceData']) => {
+    const { earnings, deductions } = buildDashboardSlipData(
+      employee, 'loyalis', undefined, { ...inputs, targetDate, loyalisPresenceData },
+    );
+    return [
+      earnings.find((field) => field.label === 'Presensi')?.amount,
+      earnings.find((field) => field.label === 'Bonus Presensi')?.amount,
+      deductions.find((field) => field.label === 'Potongan Presensi')?.amount,
+      deductions.find((field) => field.label === 'Potongan Bonus Presensi')?.amount,
+    ];
+  };
+  const imported = {
+    workingDays: 26,
+    expectedHours: 6.5,
+    entries: { 'loyalis-1': { absenceMinutes: 120, deduction: 100_000 } },
+  };
+  for (const date of [new Date(2026, 9, 1), new Date(2026, 11, 1), new Date(2027, 0, 1)]) {
+    assert.deepEqual(amounts(date, null), [268_125, 250_000, 0, 0]);
+    assert.deepEqual(amounts(date, imported), [278_850, 250_000, 3_300, 100_000]);
+    const missingEmployee = { ...imported, entries: { other: imported.entries['loyalis-1'] } };
+    assert.deepEqual(amounts(date, missingEmployee), [0, 0, 0, 0]);
+  }
 });
 
 test('historical period with saved slips resolves immediately without pekaryaPreviews', () => {

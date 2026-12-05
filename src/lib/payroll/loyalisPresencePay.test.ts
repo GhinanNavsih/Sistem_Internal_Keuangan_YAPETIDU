@@ -23,11 +23,13 @@ const presence = {
   },
 };
 
-test('net pay starts in November 2026, in either period spelling', () => {
+test('only November 2026 uses net pay, in either period spelling', () => {
   assert.equal(loyalisNetPresenceApplies('2026-10'), false);
   assert.equal(loyalisNetPresenceApplies('2026-11'), true);
   assert.equal(loyalisNetPresenceApplies('2026_11'), true);
-  assert.equal(loyalisNetPresenceApplies('2027-01'), true);
+  assert.equal(loyalisNetPresenceApplies('2026-12'), false);
+  assert.equal(loyalisNetPresenceApplies('2026_12'), false);
+  assert.equal(loyalisNetPresenceApplies('2027-01'), false);
   assert.equal(loyalisNetPresenceApplies(''), false);
   assert.equal(loyalisNetPresenceApplies(undefined), false);
 });
@@ -96,7 +98,7 @@ test('the net figure is exactly what the old earning minus its deduction paid', 
   }
 });
 
-test('periods before November 2026 keep the legacy full-then-deduct amounts', () => {
+test('October uses full earnings and separate deductions', () => {
   assert.deepEqual(loyalisPresenceAmounts(presence, 'STRATUM2', '2026-10'), {
     presensiEarning: FULL_PRESENSI,
     presenceBonus: 250_000,
@@ -127,7 +129,7 @@ test('periods before November 2026 keep the legacy full-then-deduct amounts', ()
   );
 });
 
-test('a net-paid Loyalis slip has no Potongan Presensi rows; a legacy one keeps them at 0', () => {
+test('November draft slips omit both Potongan rows; October and December include them even at zero', () => {
   const labels = (period?: string) =>
     buildInitialDeductions({}, 'loyalis', 0, 0, 0, 0, period).map((field) => field.label);
 
@@ -135,6 +137,8 @@ test('a net-paid Loyalis slip has no Potongan Presensi rows; a legacy one keeps 
   assert.equal(labels('2026-11').includes('Potongan Bonus Presensi'), false);
   assert.equal(labels('2026-10').includes('Potongan Presensi'), true);
   assert.equal(labels('2026-10').includes('Potongan Bonus Presensi'), true);
+  assert.equal(labels('2026-12').includes('Potongan Presensi'), true);
+  assert.equal(labels('2026-12').includes('Potongan Bonus Presensi'), true);
   assert.equal(labels(undefined).includes('Potongan Presensi'), true);
 });
 
@@ -157,6 +161,20 @@ test('propagating November presence removes the Potongan rows from a draft', () 
     { label: 'Revisi Gaji', amount: 5_000 },
   ]);
   assert.equal(changes.length, 2);
+});
+
+test('propagating December presence adds both deductions to an existing net-format draft', () => {
+  const stored = [{ label: 'Revisi Gaji', amount: 5_000 }];
+  const amounts = loyalisPresenceAmounts(presence, 'STRATUM2', '2026-12');
+  const fresh = buildInitialDeductions(
+    {}, 'loyalis', 0, amounts.presenceDeduction, amounts.presensiDeduction, 0, '2026-12',
+  );
+  const { merged } = mergeOwnedFields(stored, fresh, loyalisPresenceOwnedPredicate('deductions'), 'deductions');
+  assert.deepEqual(merged, [
+    { label: 'Revisi Gaji', amount: 5_000 },
+    { label: 'Potongan Presensi', amount: 18_975 },
+    { label: 'Potongan Bonus Presensi', amount: 100_000 },
+  ]);
 });
 
 test('loyalisNetPresence never pays below zero', () => {

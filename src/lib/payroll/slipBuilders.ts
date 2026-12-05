@@ -301,9 +301,7 @@ export function buildInitialDeductions(
     deductions.push({ label: 'Revisi Gaji', amount: 0 });
     deductions.push({ label: 'Pinlu/Tagihan', amount: emp.pinlu?.deductionAmount || 0 });
     deductions.push({ label: 'Pinjaman Kop. UNIPDU', amount: koperasiDeduction });
-    // From LOYALIS_NET_PRESENCE_START_PERIOD Presensi and Bonus Presensi are
-    // paid net, so these rows are left off. Older periods keep them, even at
-    // 0, because their locked slips were signed with them.
+    // The full-earnings rule shows both deductions, including zero amounts.
     if (!loyalisNetPresenceApplies(period)) {
       deductions.push({ label: 'Potongan Presensi', amount: presensiDeduction });
       deductions.push({ label: 'Potongan Bonus Presensi', amount: presenceDeduction });

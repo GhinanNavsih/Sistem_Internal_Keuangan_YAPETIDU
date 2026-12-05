@@ -337,6 +337,50 @@ async function main() {
   assert.deepEqual(resultOf(removed.body, 'L4')?.released, ['2026-10-01'], JSON.stringify(removed.body));
   assert.equal(await usedDays('L4'), 0);
 
+  // A December draft saved in the net format must regain the two deductions
+  // when Finance refreshes attendance through the payroll API.
+  const decemberSlipRef = db.doc('PayrollSlipStates/2026_12_L4');
+  await Promise.all([
+    db.doc('LoyalisPresence/2026_12').set({
+      workingDays: 26,
+      expectedHours: 6.5,
+      entries: {
+        L4: { employeeId: 'L4', absenceMinutes: 120, deduction: 100_000, dailyLogs: [] },
+      },
+    }),
+    decemberSlipRef.set({
+      status: 'draft',
+      earnings: [
+        { label: 'Gaji Pokok', amount: 1_000_000 },
+        { label: 'Presensi', amount: 275_550 },
+        { label: 'Bonus Presensi', amount: 150_000 },
+      ],
+      deductions: [{ label: 'BPJS', amount: 25_000 }],
+      taxes: [],
+      revision: 1,
+    }),
+  ]);
+  const refreshDecember = () => propagate(new NextRequest('http://localhost/api/payroll/uraian-propagation', {
+    method: 'POST', headers: { authorization: admin, 'content-type': 'application/json' },
+    body: JSON.stringify({ scope: 'loyalis', period: '2026-12', requestId: 'december_presence_payroll_test' }),
+  }));
+  const decemberRefresh = await refreshDecember();
+  assert.equal(decemberRefresh.status, 200, JSON.stringify(await decemberRefresh.json()));
+  const decemberSlip = (await decemberSlipRef.get()).data()!;
+  assert.deepEqual(decemberSlip.earnings, [
+    { label: 'Gaji Pokok', amount: 1_000_000 },
+    { label: 'Presensi', amount: 278_850 },
+    { label: 'Bonus Presensi', amount: 250_000 },
+  ]);
+  assert.deepEqual(decemberSlip.deductions, [
+    { label: 'BPJS', amount: 25_000 },
+    { label: 'Potongan Presensi', amount: 3_300 },
+    { label: 'Potongan Bonus Presensi', amount: 100_000 },
+  ]);
+  assert.equal(decemberSlip.netSalary, 1_400_550);
+  assert.equal((await refreshDecember()).status, 200);
+  assert.equal((await decemberSlipRef.get()).get('revision'), decemberSlip.revision);
+
   console.log('Loyalis auto-leave emulator checks passed.');
 }
 

@@ -2,11 +2,9 @@
  * How Loyalis attendance turns into pay: Presensi (an hourly earning for the
  * month's target minutes) and Bonus Presensi (a flat bonus cut by stratum).
  *
- * From `LOYALIS_NET_PRESENCE_START_PERIOD` a Loyalis earns neither until the
- * period's attendance is imported, and then both are paid net on the earnings
- * side, with no Potongan Presensi / Potongan Bonus Presensi rows. Earlier
- * periods keep the shape their locked slips were signed with: the full
- * earning and bonus, then two deduction rows taking the shortfall back.
+ * Use the full earnings and separate deduction rows. November 2026 drafts
+ * used net earnings once attendance was imported. Their corrected locked
+ * slips carry the full earnings and deduction rows in the saved snapshot.
  *
  * Pure module — no Firebase — so the whole rule set is unit tested.
  */
@@ -18,18 +16,11 @@ export const LOYALIS_HOURLY_RATE = 1_650;
 export const LOYALIS_DEFAULT_WORKING_DAYS = 25;
 export const LOYALIS_DEFAULT_EXPECTED_HOURS = 6.5;
 
-/**
- * First payroll period paid the net way. Re-saving an older month's presence
- * must not change the figures its locked slips were signed with, so the cut
- * is by period rather than by deploy date.
- */
-export const LOYALIS_NET_PRESENCE_START_PERIOD = '2026-11';
+const LOYALIS_NET_PRESENCE_PERIOD = '2026-11';
 
-/** Accepts `YYYY-MM` or `YYYY_MM`; anything else is treated as legacy. */
+/** Accepts `YYYY-MM` or `YYYY_MM` for the original November 2026 draft rule. */
 export function loyalisNetPresenceApplies(period: string | undefined): boolean {
-  const match = /^(\d{4})[-_](\d{2})$/.exec(String(period || '').trim());
-  if (!match) return false;
-  return `${match[1]}-${match[2]}` >= LOYALIS_NET_PRESENCE_START_PERIOD;
+  return String(period ?? '').trim().replace('_', '-') === LOYALIS_NET_PRESENCE_PERIOD;
 }
 
 // ── One employee ────────────────────────────────────────────────────────────
@@ -96,9 +87,9 @@ export interface LoyalisPresenceDocument {
 export interface LoyalisPresenceAmounts {
   presensiEarning: number;
   presenceBonus: number;
-  /** Potongan Presensi row. Always 0 from `LOYALIS_NET_PRESENCE_START_PERIOD`. */
+  /** Potongan Presensi row. Zero under the November net calculation. */
   presensiDeduction: number;
-  /** Potongan Bonus Presensi row. Always 0 from `LOYALIS_NET_PRESENCE_START_PERIOD`. */
+  /** Potongan Bonus Presensi row. Zero under the November net calculation. */
   presenceDeduction: number;
   /** The period has imported attendance entries. */
   imported: boolean;
@@ -113,8 +104,7 @@ export interface LoyalisPresenceAmounts {
  * payslip and propagation all call this, so a slip built anywhere agrees.
  *
  * In both rules an employee missing from imported entries earns neither.
- * Before `LOYALIS_NET_PRESENCE_START_PERIOD`, a period with no entries at all
- * credited everyone the full earning and bonus.
+ * The full-earnings rule credits everyone in full before attendance is imported.
  */
 export function loyalisPresenceAmounts(
   presence: LoyalisPresenceDocument | null | undefined,
