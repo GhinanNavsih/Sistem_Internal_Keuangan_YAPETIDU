@@ -436,9 +436,16 @@ async function main() {
   await adminDb.doc('Employees_Loyalis/LPJ_e1').update({ 'personal_info.status': 'NONAKTIF' });
   await expect(await invoke(finance, { proposalId: 'lpj-inactive', expectedRevision: 1 }, approveLpj), 400);
   await adminDb.doc('Employees_Loyalis/LPJ_e1').update({ 'personal_info.status': 'AKTIF' });
-  await adminDb.doc('PayrollPeriods/2026-10').update({ attendanceStatus: 'closed' });
+  // Refused only when neither the origin period nor any period that could be live today is open.
+  const { jakartaToday, shiftPeriod } = await import('../src/lib/server/payrollPeriod');
+  const thisMonth = jakartaToday().slice(0, 7);
+  const setAttendance = (attendanceStatus: string) => Promise.all(
+    [...new Set(['2026-10', shiftPeriod(thisMonth, -1), thisMonth])].map(period =>
+      adminDb.doc(`PayrollPeriods/${period}`).set({ attendanceStatus }, { merge: true })),
+  );
+  await setAttendance('closed');
   await expect(await invoke(finance, { proposalId: 'lpj-inactive', expectedRevision: 1 }, approveLpj), 409);
-  await adminDb.doc('PayrollPeriods/2026-10').update({ attendanceStatus: 'open' });
+  await setAttendance('open');
   const mixedReports = structuredClone(payrollFixture);
   for (const [reportId, groupId, title, mode] of [['report-two', 'group-two', 'HONOR TIM', 'employee'], ['report-expense', 'group-expense', 'Konsumsi', 'expense']]) {
     mixedReports.lpjPengeluaranRows.push({ rowId: groupId, type: 'group_header', uraian: title, rincianQty: '', rincianRate: 0, reportId });
@@ -453,6 +460,19 @@ async function main() {
   const sourceAudit = await adminDb.collection('FinancialAuditLogs').where('entityType', '==', 'VakasiTambahan').where('action', '==', 'PROPOSAL_LPJ_PAYROLL_PUBLISH').get();
   assert.ok(sourceAudit.docs.some(snapshot => snapshot.data().after.eventWorkers.LPJ_e1.payGiven === 150_000), 'recipient amounts are retained in the audit');
   console.log('PASS LPJ payroll: invalid money, inactive recipients, closed periods, multiple employee reports, expense exclusion and recipient audit.');
+  const { POST: movePeriod } = await import('../src/app/api/payroll/proposal-kegiatan/move-period/route');
+  const { livePayrollPeriod } = await import('../src/lib/payroll/livePeriod');
+  const live = livePayrollPeriod(new Date(), () => false)!;
+  await adminDb.doc('PayrollPeriods/2026-01').set({ attendanceStatus: 'closed' });
+  await adminDb.doc('ProposalKegiatan/move-me').set({ period: '2026-01', status: 'proposal_submitted', submittedBy: head.uid, reportName: 'Stranded', proposalQueueNumber: 4 });
+  await expect(await invoke(other, { proposalId: 'move-me' }, movePeriod), 403);
+  // A stale browser may still send its own target; the server ignores it.
+  const moved = await expect(await invoke(head, { proposalId: 'move-me', targetPeriod: '2026-01' }, movePeriod));
+  assert.equal(moved.targetPeriod, live);
+  assert.equal((await adminDb.doc('ProposalKegiatan/move-me').get()).exists, false);
+  assert.equal((await adminDb.doc(`ProposalKegiatan/${moved.newProposalId}`).get()).data()!.status, 'proposal_submitted');
+  await expect(await invoke(head, { proposalId: moved.newProposalId }, movePeriod), 409);
+  console.log('PASS move period: server picks the live period, keeps queue status, refuses a repeat.');
   await admin.app().delete();
 }
 

@@ -3,6 +3,7 @@ import { HttpError } from './auth';
 import { normalizePeriodPremiumDates } from '@/lib/payroll/calendar';
 import { ATTENDANCE_PAYROLL_START_PERIOD } from '@/lib/payroll/attendance';
 import { pekaryaPayrollPeriodForDate } from '@/lib/payroll/pekaryaSpj';
+import { livePayrollPeriod } from '@/lib/payroll/livePeriod';
 
 export function jakartaToday(now: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -44,6 +45,22 @@ const CLOSED_MESSAGE =
  */
 export function isPeriodClosed(data: PeriodData): boolean {
   return data?.attendanceStatus === 'closed';
+}
+
+/** Resolves "periode berjalan" from the stored closures; see {@link livePayrollPeriod}. */
+export async function readLivePayrollPeriod(
+  transaction: FirebaseFirestore.Transaction,
+  now: Date = new Date(),
+): Promise<string> {
+  const current = jakartaToday(now).slice(0, 7);
+  const periods = [shiftPeriod(current, -1), current];
+  const snapshots = await transaction.getAll(
+    ...periods.map((period) => adminDb.collection('PayrollPeriods').doc(period)),
+  );
+  const closed = new Set(periods.filter((_, index) => isPeriodClosed(snapshots[index].data())));
+  const live = livePayrollPeriod(now, (period) => closed.has(period));
+  if (!live) throw new HttpError(409, `Periode payroll berjalan (${current}) sudah ditutup.`);
+  return live;
 }
 
 export function assertPeriodAcceptsInput(

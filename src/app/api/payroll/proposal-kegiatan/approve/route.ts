@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
-import { defaultPayrollPeriodToken } from '@/lib/payroll/domain';
 import { FINANCE_ROLES } from '@/lib/payroll/roles';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole } from '@/lib/server/auth';
+import { isPeriodClosed, readLivePayrollPeriod } from '@/lib/server/payrollPeriod';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import { finishProposalPayrollSync, prepareProposalPayroll, proposalOperationRef } from '@/lib/server/proposalPayroll';
 
@@ -35,19 +35,10 @@ export async function POST(request: NextRequest) {
       const originPeriod = before.period;
       if (typeof originPeriod !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(originPeriod)) throw new HttpError(400, 'Periode proposal tidak valid.');
       const originPayrollPeriod = await transaction.get(adminDb.collection('PayrollPeriods').doc(originPeriod));
-      const originClosed = originPayrollPeriod.data()?.attendanceStatus === 'closed';
+      const originClosed = isPeriodClosed(originPayrollPeriod.data());
 
       // If the origin proposal period is closed, disburse honoraria to the live open period
-      const activeLivePeriod = defaultPayrollPeriodToken(new Date(), false);
-      const payoutPeriod = originClosed ? activeLivePeriod : originPeriod;
-
-      const payoutPeriodSnap = originClosed
-        ? await transaction.get(adminDb.collection('PayrollPeriods').doc(payoutPeriod))
-        : originPayrollPeriod;
-
-      if (payoutPeriodSnap.data()?.attendanceStatus === 'closed') {
-        throw new HttpError(409, `Periode payroll pencairan (${payoutPeriod}) sudah ditutup.`);
-      }
+      const payoutPeriod = originClosed ? await readLivePayrollPeriod(transaction) : originPeriod;
 
       const revision = Number(before.revision || 0);
       if (revision !== expectedRevision) throw new HttpError(409, 'LPJ berubah di sesi lain. Muat ulang sebelum menyetujui.');

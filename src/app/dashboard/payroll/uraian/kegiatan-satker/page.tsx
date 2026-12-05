@@ -41,7 +41,6 @@ import {
   usePayrollPeriod,
 } from '@/lib/queries/hooks';
 import { MONTHS_ID } from '@/utils/rekapConfig';
-import { defaultPayrollPeriodToken } from '@/lib/payroll/domain';
 import { getProposalBalanceLabel, getProposalBudget, getProposalLineAmount } from '@/lib/payroll/proposalBudget';
 import { generateProposalKegiatanPdf } from '@/utils/generateProposalKegiatanPdf';
 import { generateLpjPdf } from '@/utils/generateLpjPdf';
@@ -704,30 +703,22 @@ export default function KegiatanSatkerPage() {
 
   const handleMoveProposalToCurrentPeriod = async () => {
     if (!selectedProposalId) return;
-    const now = new Date();
-    const targetPeriod = defaultPayrollPeriodToken(now, false);
-    if (targetPeriod === periodToken) {
-      setMessage({ type: 'error', text: 'Proposal sudah berada di periode berjalan.' });
-      return;
-    }
+    const wasSubmitted = currentProposalStatus === 'proposal_submitted';
     setMovingPeriod(true);
     try {
       const res = await authenticatedJson<{ success: boolean; newProposalId: string; targetPeriod: string; reportName: string }>(
         '/api/payroll/proposal-kegiatan/move-period',
         {
           method: 'POST',
-          body: JSON.stringify({
-            proposalId: selectedProposalId,
-            targetPeriod,
-          }),
+          body: JSON.stringify({ proposalId: selectedProposalId }),
         }
       );
       if (res.success) {
-        const [targetYear, targetMonth] = targetPeriod.split('-').map(Number);
+        const [targetYear, targetMonth] = res.targetPeriod.split('-').map(Number);
         skipAutoSaveRef.current = true;
         setMessage({
           type: 'success',
-          text: `Proposal "${res.reportName || reportName}" berhasil dipindahkan ke periode ${MONTHS_ID[targetMonth - 1]} ${targetYear}. Silakan lanjutkan edit dan ajukan.`
+          text: `Proposal "${res.reportName || reportName}" berhasil dipindahkan ke periode ${MONTHS_ID[targetMonth - 1]} ${targetYear}. ${wasSubmitted ? 'Proposal sudah masuk antrean, tidak perlu diajukan ulang.' : 'Silakan lanjutkan edit dan ajukan.'}`
         });
         router.push(`/dashboard/payroll/uraian/kegiatan-satker?month=${targetMonth}&year=${targetYear}`);
       }

@@ -1,11 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import { satkerPeerUids } from '@/lib/server/satkerMaster';
-import { createFinancialRequestId } from '@/lib/payroll/client';
+import { readLivePayrollPeriod } from '@/lib/server/payrollPeriod';
 
 export const dynamic = 'force-dynamic';
+
+// Not the client helper of the same shape: that module pulls in the browser Firebase SDK.
+const newId = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`;
 
 export async function POST(request: NextRequest) {
   try {
@@ -21,32 +25,19 @@ export async function POST(request: NextRequest) {
       throw new HttpError(400, 'Perintah pemindahan proposal tidak valid.');
     }
 
-    const { proposalId, targetPeriod } = raw;
-    if (
-      typeof proposalId !== 'string' ||
-      !/^[A-Za-z0-9_-]{1,150}$/.test(proposalId) ||
-      typeof targetPeriod !== 'string' ||
-      !/^\d{4}-(0[1-9]|1[0-2])$/.test(targetPeriod)
-    ) {
+    const { proposalId } = raw;
+    if (typeof proposalId !== 'string' || !/^[A-Za-z0-9_-]{1,150}$/.test(proposalId)) {
       throw new HttpError(400, 'Parameter pemindahan proposal tidak valid.');
     }
 
     const isFinance = actor.role === 'super_admin' || actor.role === 'finance_verifier';
     const sourceRef = adminDb.collection('ProposalKegiatan').doc(proposalId);
-    const targetPeriodRef = adminDb.collection('PayrollPeriods').doc(targetPeriod);
 
     const result = await adminDb.runTransaction(async (tx) => {
-      const [sourceSnap, targetPeriodSnap] = await Promise.all([
-        tx.get(sourceRef),
-        tx.get(targetPeriodRef),
-      ]);
+      const sourceSnap = await tx.get(sourceRef);
 
       if (!sourceSnap.exists) {
         throw new HttpError(404, 'Proposal asal tidak ditemukan.');
-      }
-
-      if (targetPeriodSnap.data()?.attendanceStatus === 'closed') {
-        throw new HttpError(409, 'Periode tujuan sudah ditutup.');
       }
 
       const before = sourceSnap.data()!;
@@ -61,8 +52,10 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // Decided here, not by the browser: it depends on which periods are closed.
+      const targetPeriod = await readLivePayrollPeriod(tx);
       if (before.period === targetPeriod) {
-        throw new HttpError(409, 'Proposal sudah berada di periode tujuan.');
+        throw new HttpError(409, 'Proposal sudah berada di periode berjalan.');
       }
 
       let nextQueueNumber = before.proposalQueueNumber;
@@ -80,7 +73,7 @@ export async function POST(request: NextRequest) {
         tx.set(counterRef, { lastNumber: nextQueueNumber }, { merge: true });
       }
 
-      const newProposalId = `${targetPeriod}_${createFinancialRequestId('prop')}`;
+      const newProposalId = `${targetPeriod}_${newId('prop')}`;
       const newRef = adminDb.collection('ProposalKegiatan').doc(newProposalId);
 
       const newProposalData = {
@@ -90,7 +83,7 @@ export async function POST(request: NextRequest) {
         status: before.status,
         revision: 1,
         lastWriteActorUid: actor.uid,
-        lastWriteId: createFinancialRequestId('prop_move'),
+        lastWriteId: newId('prop_move'),
         movedFromProposalId: proposalId,
         movedFromPeriod: before.period,
         ...(nextQueueNumber !== undefined ? { proposalQueueNumber: nextQueueNumber } : {}),
@@ -107,7 +100,7 @@ export async function POST(request: NextRequest) {
           action: 'PROPOSAL_KEGIATAN_MOVE_PERIOD',
           entityType: 'ProposalKegiatan',
           entityId: newProposalId,
-          requestId: createFinancialRequestId('audit'),
+          requestId: newId('audit'),
           reason: `Memindahkan draft proposal "${before.reportName || ''}" dari periode ${before.period} ke periode ${targetPeriod}`,
           before: {
             proposalId,
@@ -118,7 +111,7 @@ export async function POST(request: NextRequest) {
           after: {
             proposalId: newProposalId,
             period: targetPeriod,
-            status: 'proposal_draft',
+            status: before.status,
             reportName: before.reportName,
           },
           metadata: {
