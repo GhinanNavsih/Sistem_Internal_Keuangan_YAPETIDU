@@ -23,8 +23,9 @@ async function main() {
   await adminDb.doc('SalaryMatrix_ExcessAttendance/_config').set({ activeVersion: 'test' });
   const rateRef = adminDb.doc('SalaryMatrix_ExcessAttendance/test/rows/S2');
   await rateRef.set({ education_level: 'S2', rates: { Sosial: 20000 } });
-  const periodRef = adminDb.doc('PayrollPeriods/2026-09');
-  const slipRef = adminDb.doc('PayrollSlipStates/2026_09_Loyalis_KjmTest');
+  const payrollPeriod = '2027-01';
+  const periodRef = adminDb.doc(`PayrollPeriods/${payrollPeriod}`);
+  const slipRef = adminDb.doc(`PayrollSlipStates/${payrollPeriod.replace('-', '_')}_Loyalis_KjmTest`);
   const book = (attendance: number) => {
     const w = XLSX.utils.book_new();
     for (const [i, name] of ['Kontrak Asli', 'Tetap Asli'].entries()) XLSX.utils.book_append_sheet(w, XLSX.utils.aoa_to_sheet([
@@ -32,17 +33,17 @@ async function main() {
     ]), name);
     return XLSX.write(w, { type: 'buffer', bookType: 'xlsx' });
   };
-  const upload = async (attendance = 16, period = '2026-09') => {
+  const upload = async (attendance = 16, period = payrollPeriod) => {
     const form = new FormData(); form.set('period', period); form.set('semester', '20251');
     form.set('file', new File([book(attendance)], 'test.xlsx'));
     return POST(new NextRequest('http://localhost/api/payroll/kjm', { method: 'POST', headers: { authorization }, body: form }));
   };
   const command = (body: unknown) => POST(new NextRequest('http://localhost/api/payroll/kjm', { method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
   const load = async (id: string) => {
-    const response = await GET(new NextRequest(`http://localhost/api/payroll/kjm?period=2026-09&id=${id}`, { headers: { authorization } }));
+    const response = await GET(new NextRequest(`http://localhost/api/payroll/kjm?period=${payrollPeriod}&id=${id}`, { headers: { authorization } }));
     assert.equal(response.status, 200); return (await response.json()).draft;
   };
-  const unauth = await GET(new NextRequest('http://localhost/api/payroll/kjm?period=2026-09'));
+  const unauth = await GET(new NextRequest(`http://localhost/api/payroll/kjm?period=${payrollPeriod}`));
   assert.equal(unauth.status, 401);
   await periodRef.set({ attendanceStatus: 'closed' });
   assert.equal((await upload()).status, 409);
@@ -79,7 +80,10 @@ async function main() {
   for (const response of approvals) assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
   const eventRef = adminDb.doc(`VakasiTambahan/KJM_${id}`);
   assert.equal((await eventRef.get()).data()?.totalPayout, 2646000);
-  assert.deepEqual((await slipRef.get()).data()?.earnings, [{ label: 'Gaji Pokok', amount: 5000000 }, { label: 'Kelebihan Jam Mengajar 20251', amount: 2646000 }], 'approval atomically updates an existing draft slip');
+  const taxedSlip = (await slipRef.get()).data()!;
+  assert.deepEqual(taxedSlip.earnings, [{ label: 'Gaji Pokok', amount: 5000000 }, { label: 'Kelebihan Jam Mengajar 20251', amount: 2646000 }], 'approval atomically updates an existing draft slip');
+  assert.deepEqual([taxedSlip.taxMethod, taxedSlip.totalTax, taxedSlip.netSalary],
+    ['ter', 114_690, 7_531_310]);
   assert.equal((await adminDb.collection('VakasiTambahan').get()).size, 1, 'concurrent approvals are idempotent');
   assert.equal((await adminDb.collection('KjmPaymentClaims').get()).size, 1);
   const approved = await load(id);
@@ -105,7 +109,10 @@ async function main() {
   await slipRef.update({ status: 'draft' });
   assert.equal((await command({ action: 'revoke', id, revision: draft.revision })).status, 200);
   assert.equal((await eventRef.get()).data()?.status, 'voided');
-  assert.deepEqual((await slipRef.get()).data()?.earnings, [{ label: 'Gaji Pokok', amount: 5000000 }], 'revocation removes only the KJM earning');
+  const revokedSlip = (await slipRef.get()).data()!;
+  assert.deepEqual(revokedSlip.earnings, [{ label: 'Gaji Pokok', amount: 5000000 }], 'revocation removes only the KJM earning');
+  assert.deepEqual([revokedSlip.taxApplied, revokedSlip.terRate, revokedSlip.totalTax, revokedSlip.netSalary],
+    [false, 0, 0, 5_000_000]);
   assert.equal((await adminDb.collection('KjmPaymentClaims').get()).size, 0);
   const revoked = await load(id);
   assert.equal((await command({ action: 'delete', id, revision: revoked.revision })).status, 200, 'revoked draft can be deleted');

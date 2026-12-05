@@ -17,6 +17,13 @@ async function main() {
   globalThis.fetch = async (input, options) => {
     if (String(input) === process.env.KOPERASI_PAYROLL_BRIDGE_URL) {
       const command = JSON.parse(String(options?.body));
+      if (command.action === 'apply') {
+        assert.equal(command.slipId, '2026_12_Loyalis_Ter');
+        return Response.json({
+          schemaVersion: 1, operationId: command.operationId, payrollPeriod: command.payrollPeriod,
+          planHash: command.plan.planHash, status: 'not_applicable', loans: [],
+        });
+      }
       assert.equal(command.action, 'preview', 'refresh never advances Koperasi installments');
       const plan = { schemaVersion: 1 as const, payrollPeriod: command.payrollPeriod,
         matchType: 'none' as const, resolvedUserId: null, expectedDeduction: 0, loans: [] };
@@ -121,6 +128,146 @@ async function main() {
     assert.equal(createdDraft.get('lockedSnapshot'), undefined);
     assert.equal((await close()).status, 200, 'repeated closure succeeds without rewriting the seal');
     console.log('PASS period closure API: named missing and invalid drafts, roster seal, preserved drafts, and idempotency');
+
+    const terEmployee = 'Loyalis_Ter';
+    const terPeriod = '2026_12';
+    const terTarget = { employeeId: terEmployee, period: terPeriod };
+    const terRef = adminDb.doc(`PayrollSlipStates/${terPeriod}_${terEmployee}`);
+    const terPeriodRef = adminDb.doc('PayrollPeriods/2026-12');
+    await adminDb.doc(`Employees_Loyalis/${terEmployee}`).set({
+      personal_info: { name: 'TER test', status: 'AKTIF' },
+      ptkp_status: 'K/2',
+    });
+    const draft = (amount: number, expectedRevision: number | null) => ({
+      ...terTarget, earnings: [{ label: 'Tunjangan', amount }], expectedRevision,
+    });
+    const auto = await call('ter-bulk-create-0001', draft(8_600_000, null));
+    assert.equal(auto.status, 201, JSON.stringify(auto.data));
+    assert.equal(auto.data.totalTax, 86_000, 'bulk draft creation must apply TER without a tax command');
+    assert.equal(auto.data.taxMethod, 'ter');
+    assert.equal(auto.data.ptkpStatus, 'K/2');
+    assert.equal(auto.data.terCategory, 'B');
+    assert.equal(auto.data.netSalary, 8_514_000);
+    const below = await call('ter-below-limit-0002', draft(6_000_000, 1));
+    assert.equal(below.status, 201);
+    assert.equal(below.data.totalTax, 0);
+    assert.equal(below.data.taxApplied, false);
+    assert.equal(below.data.taxMethod, 'ter', 'zero withholding retains the method');
+    const adjusted = await call('ter-bulk-refresh-0003', {
+      ...draft(8_600_000, 2), taxApplied: false, taxMethod: 'legacy_5pct', ptkpStatus: 'TK/0',
+      deductions: [{ label: 'Koperasi Rochmad', amount: 100_000 }],
+    });
+    assert.equal(adjusted.status, 201);
+    assert.equal(adjusted.data.totalTax, 86_000, 'the server uses the employee tax profile');
+    assert.equal(adjusted.data.ptkpStatus, 'K/2');
+    assert.equal(adjusted.data.netSalary, 8_414_000, 'a Koperasi deduction lowers net, while TER still uses gross');
+
+    const profileEmployee = 'Loyalis_Profile_Ter';
+    const profilePeriod = new Date();
+    const profilePeriodKey = `${profilePeriod.getFullYear()}_${String(profilePeriod.getMonth() + 1).padStart(2, '0')}`;
+    const profile = adminDb.doc(`Employees_Loyalis/${profileEmployee}`);
+    const profileSlip = adminDb.doc(`PayrollSlipStates/${profilePeriodKey}_${profileEmployee}`);
+    const initialProfile = { ptkp_status: 'K/2', personal_info: { name: 'Test PTKP', status: 'AKTIF' } };
+    await profile.set(initialProfile);
+    const { buildInitialEarnings, buildInitialDeductions } = await import('../src/lib/payroll/slipBuilders');
+    const profileDraft = {
+      ...draft(8_600_000, null), employeeId: profileEmployee, period: profilePeriodKey,
+      earnings: [...buildInitialEarnings(initialProfile, 0, 'loyalis'), { label: 'Tunjangan', amount: 8_600_000 }],
+      deductions: buildInitialDeductions(initialProfile, 'loyalis'),
+    };
+    assert.equal((await call('ter-prepare-profile-001', profileDraft)).status, 201);
+    const previousProfileDraft = (await profileSlip.get()).data()!;
+    await profile.update({ ptkp_status: 'TK/0' });
+    const { POST: propagateProfile } = await import('../src/app/api/payroll/employee-profile-propagation/route');
+    const syncProfile = (requestId: string) => propagateProfile(new NextRequest('http://localhost/api/payroll/employee-profile-propagation', {
+      method: 'POST', headers,
+      body: JSON.stringify({ employeeId: profileEmployee, requestId, changedFields: ['ptkp_status'] }),
+    }));
+    const profileResponse = await syncProfile('ter-profile-change-002');
+    assert.equal(profileResponse.status, 200);
+    assert.deepEqual((await profileResponse.json()).results.find((item: { period: string }) => item.period === profilePeriodKey.replace('_', '-'))?.changes, []);
+    const updatedProfileSlip = (await profileSlip.get()).data()!;
+    assert.deepEqual(updatedProfileSlip.earnings, previousProfileDraft.earnings);
+    assert.deepEqual(updatedProfileSlip.deductions, previousProfileDraft.deductions);
+    assert.deepEqual([updatedProfileSlip.ptkpStatus, updatedProfileSlip.terCategory, updatedProfileSlip.terRate, updatedProfileSlip.totalTax, updatedProfileSlip.netSalary],
+      ['TK/0', 'A', 0.0175, 150_500, 8_449_500], 'a PTKP-only update recalculates the stored figures');
+    assert.equal((await syncProfile('ter-profile-no-change-003')).status, 200);
+    assert.deepEqual((await profileSlip.get()).data(), updatedProfileSlip, 'unchanged PTKP does not create another revision');
+
+    const beforeLock = (await terRef.get()).data()!;
+    const { taxMethod, ptkpStatus, terCategory, terRate, ...legacyDraft } = beforeLock;
+    assert.deepEqual([taxMethod, ptkpStatus, terCategory, terRate], ['ter', 'K/2', 'B', 0.01]);
+    await terRef.set({ ...legacyDraft, taxes: [], totalTax: 0, taxApplied: false, netSalary: 8_500_000 });
+    await terPeriodRef.set({
+      attendanceStatus: 'closed',
+      payrollRosterSeal: { schemaVersion: 1, employeeIds: [terEmployee] },
+    });
+    const lock = { ...terTarget, action: 'verify_and_lock', reason: 'Verifikasi payroll TER' };
+    const locked = await call('ter-lock-0004', lock);
+    assert.equal(locked.status, 201, JSON.stringify(locked.data));
+    const finalized = (await terRef.get()).data()!;
+    assert.equal(finalized.totalTax, 86_000, 'an older draft cannot lock with missing TER');
+    assert.equal(finalized.lockedSnapshot.totalTax, 86_000);
+    assert.equal(finalized.lockedSnapshot.netSalary, 8_414_000);
+    assert.equal(finalized.ptkpStatus, 'K/2');
+    assert.deepEqual(locked.data.slip.taxes, finalized.lockedSnapshot.taxes, 'dashboard gets the sealed tax rows');
+    const lockRetry = await call('ter-lock-0004', lock);
+    assert.equal(lockRetry.status, 200);
+    assert.deepEqual(lockRetry.data.slip, locked.data.slip);
+    assert.deepEqual((await terRef.get()).data(), finalized, 'retry preserves the locked ledger');
+
+    const { GET: readEmployeeSlip } = await import('../src/app/api/employee/loyalis-payslip/route');
+    await terRef.update({ earnings: [{ label: 'Tunjangan', amount: 9_900_000 }], taxes: [] });
+    const employeeSlip = await readEmployeeSlip(new NextRequest(
+      `http://localhost/api/employee/loyalis-payslip?period=2026-12&employeeId=${terEmployee}`, { headers },
+    ));
+    assert.equal(employeeSlip.status, 200, JSON.stringify(await employeeSlip.clone().json()));
+    const sealed = await employeeSlip.json();
+    assert.deepEqual(sealed.earnings, finalized.lockedSnapshot.earnings);
+    assert.deepEqual(sealed.deductions, finalized.lockedSnapshot.deductions);
+    assert.deepEqual(sealed.taxes, finalized.lockedSnapshot.taxes);
+    console.log('PASS Loyalis TER: automatic draft creation, zero-rate drafts, profile-based refresh, final lock and retry');
+
+    const eventPeriod = '2027-01';
+    const eventEmployee = 'Loyalis_Vakasi_Ter';
+    const eventRef = adminDb.doc('VakasiTambahan/ter-vakasi-fixture');
+    const eventSlipRef = adminDb.doc(`PayrollSlipStates/2027_01_${eventEmployee}`);
+    await Promise.all([
+      adminDb.doc(`Employees_Loyalis/${eventEmployee}`).set({ ptkp_status: 'K/2' }),
+      eventSlipRef.set({
+        status: 'draft', period: '2027_01', employeeId: eventEmployee, revision: 1,
+        earnings: [{ label: 'Gaji Pokok', amount: 6_000_000 }],
+        deductions: [{ label: 'Koperasi Rochmad', amount: 200_000 }],
+        taxes: [], taxApplied: false,
+      }),
+      eventRef.set({
+        eventName: 'Vakasi Uji TER', period: eventPeriod, status: 'approved',
+        eventWorkers: { [eventEmployee]: { payGiven: 2_600_000, employeeCollection: 'Employees_Loyalis' } },
+      }),
+    ]);
+    const { POST: propagateVakasi } = await import('../src/app/api/payroll/vakasi-propagation/route');
+    const propagateEvent = (requestId: string) => propagateVakasi(new NextRequest('http://localhost/api/payroll/vakasi-propagation', {
+      method: 'POST', headers,
+      body: JSON.stringify({ period: eventPeriod, employeeIds: [eventEmployee], requestId }),
+    }));
+    assert.equal((await propagateEvent('ter-vakasi-add-001')).status, 200);
+    const withEvent = (await eventSlipRef.get()).data()!;
+    assert.deepEqual(
+      [withEvent.totalEarnings, withEvent.totalTax, withEvent.netSalary, withEvent.taxApplied, withEvent.terRate],
+      [8_600_000, 86_000, 8_314_000, true, 0.01],
+      'Vakasi propagation applies TER and writes a coherent ledger even on an old draft',
+    );
+    assert.equal((await propagateEvent('ter-vakasi-add-001')).status, 200);
+    assert.deepEqual((await eventSlipRef.get()).data(), withEvent, 'retry preserves the updated ledger');
+    await eventRef.update({ status: 'pending_review' });
+    assert.equal((await propagateEvent('ter-vakasi-remove-002')).status, 200);
+    const withoutEvent = (await eventSlipRef.get()).data()!;
+    assert.deepEqual(
+      [withoutEvent.totalEarnings, withoutEvent.totalTax, withoutEvent.netSalary, withoutEvent.taxApplied, withoutEvent.terRate],
+      [6_000_000, 0, 5_800_000, false, 0],
+      'removing the Vakasi restores a zero-rate draft and clears any old TER rate',
+    );
+    console.log('PASS Vakasi propagation updates and removes TER atomically on the saved draft');
   } finally {
     globalThis.fetch = originalFetch;
   }

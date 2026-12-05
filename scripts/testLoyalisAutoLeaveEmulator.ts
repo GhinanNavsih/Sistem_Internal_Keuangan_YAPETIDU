@@ -351,7 +351,7 @@ async function main() {
     decemberSlipRef.set({
       status: 'draft',
       earnings: [
-        { label: 'Gaji Pokok', amount: 1_000_000 },
+        { label: 'Gaji Pokok', amount: 6_000_000 },
         { label: 'Presensi', amount: 275_550 },
         { label: 'Bonus Presensi', amount: 150_000 },
       ],
@@ -368,7 +368,7 @@ async function main() {
   assert.equal(decemberRefresh.status, 200, JSON.stringify(await decemberRefresh.json()));
   const decemberSlip = (await decemberSlipRef.get()).data()!;
   assert.deepEqual(decemberSlip.earnings, [
-    { label: 'Gaji Pokok', amount: 1_000_000 },
+    { label: 'Gaji Pokok', amount: 6_000_000 },
     { label: 'Presensi', amount: 278_850 },
     { label: 'Bonus Presensi', amount: 250_000 },
   ]);
@@ -377,7 +377,8 @@ async function main() {
     { label: 'Potongan Presensi', amount: 3_300 },
     { label: 'Potongan Bonus Presensi', amount: 100_000 },
   ]);
-  assert.equal(decemberSlip.netSalary, 1_400_550);
+  assert.deepEqual([decemberSlip.taxMethod, decemberSlip.totalTax, decemberSlip.netSalary],
+    ['ter', 65_289, 6_335_261], 'attendance propagation saves TER on the updated gross and deducts it from net');
   assert.equal((await refreshDecember()).status, 200);
   assert.equal((await decemberSlipRef.get()).get('revision'), decemberSlip.revision);
 

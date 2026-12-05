@@ -199,6 +199,70 @@ function change(employeeId) {
     freshEarnings: fields(2000000), freshDeductions: [],
     diffs: [{ type: 'earnings', label: 'Gaji Pokok', oldValue: 1000000, newValue: 2000000 }] };
 }
+test('Loyalis review previews automatic TER on old drafts and shows the saved amount after locking', async () => {
+  reset();
+  const employee = { id: 'a', personal_info: { name: 'Test' }, ptkp_status: 'K/2' };
+  const slip = { earnings: fields(8_653_850), deductions: [], revision: 1 };
+  const taxLabel = 'Pajak Penghasilan PPh 21 (TER B 1%)';
+  try {
+    await mount(PaySlipDialog, props({
+      employee, period: 'Desember 2026', periodToken: '2026-12',
+      slipState: { ...slip, status: 'draft', taxes: [] },
+    }));
+    assert.match(document.body.textContent, /86\.539/);
+    assert.doesNotMatch(document.body.textContent, /Kenakan Pajak/);
+    await act(async () => app.render(React.createElement(PaySlipDialog, props({
+      employee, periodClosed: true,
+      slipState: { ...slip, status: 'locked', taxMethod: 'ter', taxes: [{ label: taxLabel, amount: 81_250 }] },
+    }))));
+    assert.match(document.body.textContent, /81\.250/);
+    assert.doesNotMatch(document.body.textContent, /86\.539/);
+  } finally { await unmount(); }
+});
+
+test('Loyalis edits update TER live and submit the revision Finance reviewed', async () => {
+  reset();
+  const base = props({
+    employee: { id: 'a', personal_info: { name: 'Test' }, ptkp_status: 'K/2' },
+    period: 'Desember 2026', periodToken: '2026-12',
+    slipState: {
+      status: 'draft', revision: 1, taxMethod: 'ter', ptkpStatus: 'K/2',
+      earnings: fields(6_000_000), deductions: [{ label: 'Tabungan', amount: 100_000 }],
+    },
+    onSave: async (employeeId, earnings, deductions, taxApplied, options) => {
+      T.writes.push({ employeeId, earnings, deductions, taxApplied, options });
+    },
+  });
+  const editAmount = async (index, value) => {
+    const input = document.querySelectorAll('input[placeholder="0"]')[index];
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+  };
+  try {
+    await mount(PaySlipDialog, base);
+    await act(async () => app.render(React.createElement(PaySlipDialog, {
+      ...base, slipState: { ...base.slipState, revision: 2, earnings: fields(6_100_000) },
+    })));
+    assert.equal(document.querySelector('input[placeholder="0"]').value, '6.100.000', 'unmodified review follows live drafts');
+    await editAmount(0, '8600000');
+    assert.match(document.body.textContent, /86\.000/);
+    assert.match(document.body.textContent, /8\.414\.000/);
+    await editAmount(1, '300000');
+    assert.match(document.body.textContent, /86\.000/);
+    assert.match(document.body.textContent, /8\.214\.000/);
+    assert.equal(T.writes.length, 0, 'typing only changes the preview');
+
+    await act(async () => app.render(React.createElement(PaySlipDialog, {
+      ...base, slipState: { ...base.slipState, revision: 3, earnings: fields(9_100_000) },
+    })));
+    assert.equal(document.querySelector('input[placeholder="0"]').value, '8.600.000', 'a new revision preserves active edits');
+    await click('Simpan Perubahan');
+    assert.deepEqual(T.writes.map(({ options }) => options), [{ expectedRevision: 2 }]);
+  } finally { await unmount(); }
+});
+
 test('single refresh confirmation persists the approved amount without a second save', async () => {
   reset();
   try {
