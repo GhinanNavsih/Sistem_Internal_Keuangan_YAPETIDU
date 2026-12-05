@@ -111,9 +111,8 @@ export interface PayrollSlipStateDocument {
    */
   taxes?: MoneyField[];
   /**
-   * Whether a super admin selected this employee for income tax. Stored
-   * separately from `taxes` because an empty `taxes` array cannot distinguish
-   * "not selected" from "selected but currently under the threshold".
+   * Withholding indicator for TER. For legacy slips, this is the manual
+   * selection and can stay true when earnings temporarily fall below the threshold.
    */
   taxApplied?: boolean;
   /** Tax calculation method applied: government TER (PP 58/2023) or legacy flat 5%. */
@@ -155,6 +154,10 @@ export interface PayrollSlipStateDocument {
   lastHistoricalCorrection?: unknown;
   schemaVersion?: number;
 }
+
+export type PayrollLockLedger = Pick<PayrollSlipStateDocument,
+  'earnings' | 'deductions' | 'taxes' | 'taxApplied' | 'taxMethod' |
+  'ptkpStatus' | 'terCategory' | 'terRate' | 'revision'>;
 
 /** Immutable audit evidence captured from the original image before upload compression. */
 export interface PhotoAuditMetadata {
@@ -1006,4 +1009,26 @@ export function isImmutablePayrollStatus(status: unknown): boolean {
 
 export function isTransferEligibleStatus(status: unknown): boolean {
   return isImmutablePayrollStatus(status);
+}
+
+/** Reads the ledger sealed at lock time, with a fallback for pre-snapshot records. */
+export function readPayrollSlipLedger<T extends Omit<PayrollSlipStateDocument, 'status'> & { status?: unknown }>(slip: T): T {
+  if (!isImmutablePayrollStatus(slip.status)) return slip;
+  const snapshot = slip.lockedSnapshot as PayrollSlipStateDocument | null | undefined;
+  if (!Array.isArray(snapshot?.earnings) || !Array.isArray(snapshot.deductions)) return slip;
+  return {
+    ...slip,
+    earnings: snapshot.earnings,
+    deductions: snapshot.deductions,
+    taxes: snapshot.taxes ?? slip.taxes,
+    taxApplied: snapshot.taxApplied ?? slip.taxApplied,
+    taxMethod: snapshot.taxMethod ?? slip.taxMethod,
+    ptkpStatus: snapshot.ptkpStatus ?? slip.ptkpStatus,
+    terCategory: snapshot.terCategory ?? slip.terCategory,
+    terRate: snapshot.terRate ?? slip.terRate,
+    totalEarnings: snapshot.totalEarnings ?? slip.totalEarnings,
+    totalDeductions: snapshot.totalDeductions ?? slip.totalDeductions,
+    totalTax: snapshot.totalTax ?? slip.totalTax,
+    netSalary: snapshot.netSalary ?? slip.netSalary,
+  };
 }

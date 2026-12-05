@@ -1,4 +1,4 @@
-import type { MoneyField } from '@/lib/payroll/domain';
+import { calculatePayrollTotals, type MoneyField, type PayrollLockLedger } from '@/lib/payroll/domain';
 import { eligibleFamilyMetrics, familyAllowancePeriodDate } from './familyAllowance';
 import { deriveGenderFromNik, formatGenderLabel, type Gender } from './gender';
 
@@ -328,6 +328,11 @@ export function resolveEmployeeTerCategory(
   return resolveTerCategory(resolveEmployeePtkpStatus(emp, period));
 }
 
+/** November 2026 is the last Loyalis period before automatic TER on every save. */
+export function usesAutomaticLoyalisTer(period: string): boolean {
+  return /^\d{4}[-_](0[1-9]|1[0-2])$/.test(period) && period.replace('_', '-') >= '2026-12';
+}
+
 /** Check if any tax row was generated from the TER system. */
 export function hasTerTax(taxes: readonly MoneyField[] | undefined | null): boolean {
   return (
@@ -358,26 +363,48 @@ export function resolveSlipTaxDetails(
   emp: unknown,
   earnings: readonly MoneyField[] | undefined | null,
   period?: string | Date,
+  ptkpStatus = resolveEmployeePtkpStatus(emp, period),
 ) {
-  const ptkpStatus = resolveEmployeePtkpStatus(emp, period);
+  return resolveTerSlipTaxDetails(earnings, ptkpStatus);
+}
+
+function resolveTerSlipTaxDetails(
+  earnings: readonly MoneyField[] | undefined | null,
+  ptkpStatus: PtkpStatus,
+) {
   const terCategory = resolveTerCategory(ptkpStatus);
   const gross = sumMoneyFields(earnings);
   const terRate = getTerRate(terCategory, gross);
-  const taxAmount = calculateTerTaxAmount(terCategory, gross);
-  const taxes: MoneyField[] =
-    taxAmount > 0
-      ? [{ label: formatTerTaxLabel(terCategory, terRate), amount: taxAmount }]
-      : [];
+  const taxes = resolveTerSlipTaxes(earnings, terCategory);
 
   return {
     ptkpStatus,
     terCategory,
     terRate,
     gross,
-    taxAmount,
+    taxAmount: taxes[0]?.amount ?? 0,
     taxes,
-    taxApplied: taxAmount > 0,
+    taxApplied: taxes.length > 0,
   };
+}
+
+/** Persist the method and category even when the current gross produces no withholding. */
+export function resolveTerSlipTaxState(earnings: readonly MoneyField[], ptkpStatus: PtkpStatus) {
+  const { taxes, taxApplied, terCategory, terRate } = resolveTerSlipTaxDetails(earnings, ptkpStatus);
+  return { taxes, taxApplied, taxMethod: 'ter' as const, ptkpStatus, terCategory, terRate };
+}
+
+interface LoyalisTaxContext {
+  employee: unknown;
+  period: string;
+  ptkpStatus?: PtkpStatus;
+}
+
+export function resolveAutomaticLoyalisTaxState(context: LoyalisTaxContext, earnings: readonly MoneyField[]) {
+  const { employee, period, ptkpStatus } = context;
+  return usesAutomaticLoyalisTer(period)
+    ? resolveTerSlipTaxState(earnings, ptkpStatus ?? resolveEmployeePtkpStatus(employee, period))
+    : null;
 }
 
 // ─── Legacy / Transition Tax Logic (Flat 5% with Super Admin Selection) ───
@@ -461,6 +488,10 @@ export interface TaxSelectionSource {
   terRate?: unknown;
 }
 
+export function savedTerPtkpStatus(slip: TaxSelectionSource | null | undefined): PtkpStatus | undefined {
+  return slip?.taxMethod === 'ter' && isPtkpStatus(slip.ptkpStatus) ? slip.ptkpStatus : undefined;
+}
+
 /**
  * Whether this employee is selected for tax.
  *
@@ -531,6 +562,25 @@ export function recalculateSlipTaxes(
   }
 
   return resolveSlipTaxes(earnings, deductions, resolveTaxSelection(storedSlip));
+}
+
+type RecalculatedSlipAmounts = ReturnType<typeof calculatePayrollTotals> &
+  Pick<PayrollLockLedger, 'taxApplied' | 'taxMethod' | 'ptkpStatus' | 'terCategory' | 'terRate'> & {
+    earnings: MoneyField[];
+    deductions: MoneyField[];
+    taxes: MoneyField[];
+  };
+
+/** Derive the ledger as one revision whenever a source changes draft money rows. */
+export function recalculateSlipAmounts(
+  storedSlip: TaxSelectionSource | null | undefined,
+  earnings: MoneyField[],
+  deductions: MoneyField[],
+  loyalis?: LoyalisTaxContext,
+): RecalculatedSlipAmounts {
+  const automaticTax = loyalis && resolveAutomaticLoyalisTaxState(loyalis, earnings);
+  const tax = automaticTax ?? { taxes: recalculateSlipTaxes(storedSlip, earnings, deductions) };
+  return { earnings, deductions, ...tax, ...calculatePayrollTotals(earnings, deductions, tax.taxes) };
 }
 
 /** Reads a Firestore slip's `taxes` array into displayable rows. */

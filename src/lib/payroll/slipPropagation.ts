@@ -239,6 +239,9 @@ export function resolvePropagationPeriods(
  * silently reintroduce the stale-slip bug for whichever field was forgotten.
  */
 export const PAY_RELEVANT_FIELD_PATHS: readonly string[] = [
+  'ptkp_status',
+  'ptkpStatus',
+  'tax_profile.',
   'bpjs.',
   'salaryProfile.',
   'kepangkatan.',
