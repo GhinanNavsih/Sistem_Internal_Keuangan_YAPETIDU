@@ -753,6 +753,7 @@ export default function Sidebar() {
                   size="icon"
                   onClick={() => setIsMobileOpen(false)}
                   className="rounded-xl border-slate-200 text-slate-500 hover:bg-slate-50 cursor-pointer size-7"
+                  aria-label="Tutup menu navigasi"
                 >
                   <X className="w-4 h-4" />
                 </Button>

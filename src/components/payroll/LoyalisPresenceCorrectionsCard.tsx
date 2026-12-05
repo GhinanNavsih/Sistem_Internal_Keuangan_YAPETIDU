@@ -1231,7 +1231,7 @@ export function LoyalisPresenceCorrectionsCard({
 
             <div className="flex flex-wrap items-center gap-2">
               {/* Quick Status Pill Filters */}
-              <div className="inline-flex rounded-md bg-slate-100/80 p-1 text-xs font-semibold">
+              <div className="inline-flex max-w-full flex-wrap rounded-md bg-slate-100/80 p-1 text-xs font-semibold">
                 <button
                   type="button"
                   onClick={() => setSelectedStatus('pending')}

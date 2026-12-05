@@ -210,7 +210,7 @@ export default function SuratMenyuratPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-8 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-4 sm:p-8 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800">
       {/* Decorative soft blurred background blobs */}
       <div className="absolute top-0 right-0 w-[600px] h-[600px] rounded-full bg-indigo-100/40 blur-[120px] pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-[500px] h-[500px] rounded-full bg-purple-100/30 blur-[100px] pointer-events-none" />
@@ -222,7 +222,7 @@ export default function SuratMenyuratPage() {
 
         {/* Main Card */}
         <Card className="gap-0 bg-white rounded-md shadow-[0_8px_30px_rgb(0,0,0,0.04)] border-none overflow-hidden">
-          <div className="p-8 pb-0">
+          <div className="p-4 sm:p-8 pb-0">
             {/* Title & Info Header */}
             <div className="flex justify-between items-start">
               <div className="w-full min-w-0">
@@ -386,7 +386,7 @@ export default function SuratMenyuratPage() {
           {/* Table / Content Section */}
           <div className="p-0">
             {/* Section Bar */}
-            <div className="px-8 py-4 flex flex-wrap justify-between items-center gap-4 border-b border-slate-100">
+            <div className="px-4 sm:px-8 py-4 flex flex-wrap justify-between items-center gap-4 border-b border-slate-100">
               <span className="font-semibold text-lg text-slate-900">
                 {activeTab === 'masuk'
                   ? 'Agenda Surat Masuk'
@@ -399,7 +399,7 @@ export default function SuratMenyuratPage() {
                   : 'Statistik Persuratan'}
               </span>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {/* Outline Soft Emerald Button */}
                 <button
                   type="button"

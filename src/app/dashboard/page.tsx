@@ -1681,7 +1681,7 @@ export default function TreasuryDashboard() {
         <GlobalHeader />
 
         {/* Section 1: Header & Period Selector */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 bg-white/40 backdrop-blur-md p-6 rounded-md border border-slate-200/50 shadow-sm">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 bg-white/40 backdrop-blur-md p-4 sm:p-6 rounded-md border border-slate-200/50 shadow-sm">
           <div>
             <span className="text-indigo-600 text-xs font-bold uppercase tracking-wider">Treasury & Financial Dashboard</span>
             <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 mt-1">
@@ -1690,9 +1690,9 @@ export default function TreasuryDashboard() {
           </div>
 
           {/* Middle: Period Selector & Employee type toggle */}
-          <div className="flex flex-col items-start md:items-center gap-2">
+          <div className="flex min-w-0 flex-col items-start md:items-center gap-2">
             {/* Period Selector */}
-            <div className="flex items-center gap-2 bg-white/80 border border-slate-200 px-4 py-2 rounded-md shadow-sm">
+            <div className="flex flex-wrap items-center gap-2 bg-white/80 border border-slate-200 px-4 py-2 rounded-md shadow-sm">
               <Calendar className="w-4 h-4 text-indigo-500 shrink-0" />
               <span className="text-sm font-semibold text-slate-700 whitespace-nowrap">Periode Laporan:</span>
               {sortedPeriods.length > 0 ? (
@@ -1727,7 +1727,7 @@ export default function TreasuryDashboard() {
             </div>
 
             {/* Employee Type Toggle */}
-            <div className="flex bg-slate-100 p-1 rounded-md border border-slate-200/60 shadow-sm gap-0.5 shrink-0">
+            <div className="flex flex-wrap bg-slate-100 p-1 rounded-md border border-slate-200/60 shadow-sm gap-0.5 max-w-full">
               <button
                 type="button"
                 onClick={() => setFilterCollar('semua')}

@@ -692,7 +692,7 @@ export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void
             </CardDescription>
           </div>
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
-            <div role="tablist" className="flex bg-white p-1 rounded-md w-fit shadow-sm border border-slate-200/60">
+            <div role="tablist" className="flex flex-wrap bg-white p-1 rounded-md w-fit max-w-full shadow-sm border border-slate-200/60">
               {tabButton('loyalis', 'SatKer Loyalis', loyalisSatkers.length)}
               {tabButton('pekarya', 'Kepala SatKer Pekarya', pekaryaHeads.length)}
             </div>

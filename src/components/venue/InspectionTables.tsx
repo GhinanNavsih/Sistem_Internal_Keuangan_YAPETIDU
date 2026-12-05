@@ -104,8 +104,8 @@ export function ReturnsTable({
       <TableHeader>
         <TableRow className="border-0 hover:bg-transparent">
           <TableHead className={HEAD}>Kegiatan</TableHead>
-          <TableHead className={cn(HEAD, 'hidden md:table-cell')}>Pemohon</TableHead>
-          <TableHead className={cn(HEAD, 'hidden sm:table-cell')}>Tanggal</TableHead>
+          <TableHead className={HEAD}>Pemohon</TableHead>
+          <TableHead className={HEAD}>Tanggal</TableHead>
           <TableHead className={HEAD}>Tahap</TableHead>
           <TableHead className={cn(HEAD, 'text-right')}>
             <span className="sr-only">Aksi</span>
@@ -120,16 +120,12 @@ export function ReturnsTable({
               <TableCell className={CELL}>
                 <p className="font-medium text-slate-900">{item.kegiatan}</p>
                 <p className="text-[13px] text-slate-500">{inspectionLocationLabel(item)}</p>
-                <p className="text-[13px] tabular-nums text-slate-400 sm:hidden">
-                  {formatInspectionDate(item.waktu)}
-                  {multiDay ? ` · hari ${item.groupIndex}/${item.groupTotal}` : ''}
-                </p>
               </TableCell>
-              <TableCell className={cn(CELL, 'hidden md:table-cell')}>
+              <TableCell className={CELL}>
                 <p className="text-slate-800">{item.pemohon}</p>
                 {item.ownerName && <p className="text-[13px] text-slate-500">PIC {item.ownerName}</p>}
               </TableCell>
-              <TableCell className={cn(CELL, 'hidden whitespace-nowrap tabular-nums sm:table-cell')}>
+              <TableCell className={cn(CELL, 'whitespace-nowrap tabular-nums')}>
                 {formatInspectionDate(item.waktu)}
                 {multiDay ? (
                   <span className="block text-[13px] text-slate-500">
@@ -179,8 +175,8 @@ export function RepairsTable({
       <TableHeader>
         <TableRow className="border-0 hover:bg-transparent">
           <TableHead className={HEAD}>Barang</TableHead>
-          <TableHead className={cn(HEAD, 'hidden md:table-cell')}>Keterangan</TableHead>
-          <TableHead className={cn(HEAD, 'hidden lg:table-cell')}>Penanggung jawab</TableHead>
+          <TableHead className={HEAD}>Keterangan</TableHead>
+          <TableHead className={HEAD}>Penanggung jawab</TableHead>
           <TableHead className={HEAD}>Status</TableHead>
           <TableHead className={cn(HEAD, 'text-right')}>
             <span className="sr-only">Aksi</span>
@@ -198,14 +194,14 @@ export function RepairsTable({
                   {log.jumlah} unit · {log.kondisi.toLowerCase()}
                 </p>
               </TableCell>
-              <TableCell className={cn(CELL, 'hidden max-w-sm md:table-cell')}>
+              <TableCell className={cn(CELL, 'max-w-sm')}>
                 <p className="line-clamp-2 text-slate-700">{log.keterangan || '—'}</p>
                 <p className="text-[13px] text-slate-500">
                   Dilaporkan {log.tanggalLapor ? formatInspectionDate(log.tanggalLapor) : '—'}
                   {log.reportedBy ? ` oleh ${log.reportedBy}` : ''}
                 </p>
               </TableCell>
-              <TableCell className={cn(CELL, 'hidden lg:table-cell')}>{log.penanggungJawab || '—'}</TableCell>
+              <TableCell className={CELL}>{log.penanggungJawab || '—'}</TableCell>
               <TableCell className={CELL}>
                 <StatusBadge tone={open ? 'warning' : 'success'} detail={!open && log.resolvedBy ? `oleh ${log.resolvedBy}` : undefined}>
                   {open ? 'Diservis' : 'Selesai'}

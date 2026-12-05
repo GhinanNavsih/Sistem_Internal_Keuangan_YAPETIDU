@@ -458,13 +458,13 @@ export default function SalaryMasterPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-8 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-4 sm:p-8 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800">
       {/* Subtle decorative blobs */}
       <div className="absolute top-0 right-0 w-[600px] h-[600px] rounded-full bg-indigo-100/40 blur-[120px] pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-[500px] h-[500px] rounded-full bg-purple-100/30 blur-[100px] pointer-events-none" />
       <div className="max-w-[1400px] mx-auto relative z-10">
         {/* Header */}
-        <div className="flex justify-between items-center mb-8">
+        <div className="flex flex-col items-start gap-4 sm:flex-row sm:justify-between sm:items-center mb-8">
           <div className="flex items-center gap-4">
             <Link href="/dashboard/payroll">
               <Button variant="ghost" size="icon" className="rounded-full bg-white shadow-sm border border-slate-200 hover:bg-slate-50">
@@ -480,7 +480,7 @@ export default function SalaryMasterPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <FloatingSnackbar message={message} />
             <Button variant="outline" className="rounded-xl bg-white border-slate-200 shadow-sm">
               <History className="w-4 h-4 mr-2" /> Riwayat

@@ -1181,7 +1181,7 @@ export default function KegiatanSatkerPage() {
             <p className="text-slate-400 text-xs mt-0.5">Pilih event untuk mengedit proposal anggaran atau mengisi Laporan LPJ pertanggungjawaban.</p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               onClick={handleOpenCloneModal}
               variant="outline"
@@ -1312,7 +1312,7 @@ export default function KegiatanSatkerPage() {
           </div>
 
           {/* Sequential Stage Switcher Tabs */}
-          <div className="flex items-center bg-slate-100 p-1 rounded-md gap-1">
+          <div className="flex flex-wrap items-center bg-slate-100 p-1 rounded-md gap-1">
             <button data-proposal-mutation
               data-proposal-view onClick={() => setActiveStage('proposal')}
               className={`px-4 py-2 rounded-sm text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${activeStage === 'proposal'
@@ -1444,7 +1444,7 @@ export default function KegiatanSatkerPage() {
 
             {/* Proposal Approved Banner */}
             {hasLpjAccess && (
-              <div className="p-4 bg-teal-50 border border-teal-200 rounded-md flex items-center justify-between gap-3 text-teal-900 text-xs shadow-sm">
+              <div className="p-4 bg-teal-50 border border-teal-200 rounded-md flex flex-wrap items-center justify-between gap-3 text-teal-900 text-xs shadow-sm">
                 <div className="flex items-center gap-3">
                   <CheckCircle2 className="w-6 h-6 text-teal-600 shrink-0" />
                   <div>
@@ -1622,7 +1622,7 @@ export default function KegiatanSatkerPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-1.5 bg-white p-3.5 rounded-md border border-slate-200/60">
                     <label className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1 font-sans">Dana Pengembangan Yayasan (%)</label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Input
                         type="number"
                         min={0}
@@ -1630,7 +1630,7 @@ export default function KegiatanSatkerPage() {
                         value={yayasanPercentage}
                         disabled={isProposalReadOnly}
                         onChange={(e) => setYayasanPercentage(parseFloat(e.target.value) || 0)}
-                        className={`rounded-sm font-bold text-xs h-8 w-20 text-center transition-all ${isProposalReadOnly ? 'bg-slate-100/90 border-transparent text-slate-800 disabled:opacity-100 cursor-default shadow-none' : 'border-slate-200 text-slate-900'}`}
+                        className={`rounded-sm font-bold text-xs h-8 w-20 shrink-0 text-center transition-all ${isProposalReadOnly ? 'bg-slate-100/90 border-transparent text-slate-800 disabled:opacity-100 cursor-default shadow-none' : 'border-slate-200 text-slate-900'}`}
                       />
                       <span className="text-xs font-bold text-slate-500">%</span>
                       <div className="text-right ml-auto text-xs font-semibold text-slate-600">
@@ -1641,7 +1641,7 @@ export default function KegiatanSatkerPage() {
 
                   <div className="space-y-1.5 bg-white p-3.5 rounded-md border border-slate-200/60">
                     <label className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1 font-sans">Dana Pengembangan UNIPDU (%)</label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Input
                         type="number"
                         min={0}
@@ -1649,7 +1649,7 @@ export default function KegiatanSatkerPage() {
                         value={unipduPercentage}
                         disabled={isProposalReadOnly}
                         onChange={(e) => setUnipduPercentage(parseFloat(e.target.value) || 0)}
-                        className={`rounded-sm font-bold text-xs h-8 w-20 text-center transition-all ${isProposalReadOnly ? 'bg-slate-100/90 border-transparent text-slate-800 disabled:opacity-100 cursor-default shadow-none' : 'border-slate-200 text-slate-900'}`}
+                        className={`rounded-sm font-bold text-xs h-8 w-20 shrink-0 text-center transition-all ${isProposalReadOnly ? 'bg-slate-100/90 border-transparent text-slate-800 disabled:opacity-100 cursor-default shadow-none' : 'border-slate-200 text-slate-900'}`}
                       />
                       <span className="text-xs font-bold text-slate-500">%</span>
                       <div className="text-right ml-auto text-xs font-semibold text-slate-600">

@@ -365,7 +365,7 @@ export default function SimulasiPerjalananPage() {
       <div className="w-full px-4 py-5 sm:px-6 sm:py-6">
         {!editor ? (
           <>
-            <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
               <h1 className="text-3xl font-semibold text-slate-900">Simulasi Biaya Perjalanan</h1>
               <Button type="button" variant="accent" onClick={openNew}>
                 <Plus />

@@ -3467,7 +3467,7 @@ export default function PayrollValidationDashboard() {
   const payrollPeriod = getPayrollPeriod(targetDate);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-8 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-4 sm:p-8 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800">
       {/* Subtle decorative blobs */}
       <div className="absolute top-0 right-0 w-[600px] h-[600px] rounded-full bg-indigo-100/40 blur-[120px] pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-[500px] h-[500px] rounded-full bg-purple-100/30 blur-[100px] pointer-events-none" />
@@ -3477,11 +3477,11 @@ export default function PayrollValidationDashboard() {
 
         {/* Main Card */}
         <Card className="bg-white rounded-md shadow-[0_8px_30px_rgb(0,0,0,0.04)] border-none overflow-hidden">
-          <div className="p-8 pb-0">
+          <div className="p-4 sm:p-8 pb-0">
             {/* Title & Info */}
             <div className="flex justify-between items-start mb-6">
-              <div>
-                <div className="flex items-center gap-3 mb-4">
+              <div className="min-w-0 w-full">
+                <div className="flex flex-wrap items-center gap-3 mb-4">
                   <div className="flex items-center gap-3 filter drop-shadow-sm">
                     <Image
                       src="/Logo YAPETIDU (Transparent bg).png"
@@ -3501,7 +3501,7 @@ export default function PayrollValidationDashboard() {
                       className="h-10 w-auto object-contain hover:scale-105 transition-transform duration-300 cursor-pointer"
                     />
                   </div>
-                  <h1 className="text-3xl font-bold tracking-tight ml-2">BAK UNIPDU Payroll</h1>
+                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight sm:ml-2">BAK UNIPDU Payroll</h1>
                   <div className="w-2.5 h-2.5 rounded-full bg-red-500 mt-1"></div>
                 </div>
 
@@ -3574,7 +3574,7 @@ export default function PayrollValidationDashboard() {
                   </div>
                   <div>
                     <span className="text-slate-500 block mb-1">Cutoff Kehadiran</span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {/* Periods collect input by default; only a permanent
                           closure ends them, so there is no "not configured"
                           state for an operator to act on any more. */}
@@ -3670,9 +3670,9 @@ export default function PayrollValidationDashboard() {
 
           {/* Table Section */}
           <div className="p-0">
-            <div className="px-8 py-4 flex flex-wrap justify-between items-center gap-4 border-b border-slate-100">
+            <div className="px-4 sm:px-8 py-4 flex flex-wrap justify-between items-center gap-4 border-b border-slate-100">
               <span className="font-semibold text-lg">Validasi Gaji</span>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={handleBulkVerifyAndLock}

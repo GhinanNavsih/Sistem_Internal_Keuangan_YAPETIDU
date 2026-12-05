@@ -2265,7 +2265,7 @@ export default function EmployeesPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-8 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-4 sm:p-8 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800">
       {/* Subtle decorative blobs */}
       <div className="absolute top-0 right-0 w-[600px] h-[600px] rounded-full bg-indigo-100/40 blur-[120px] pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-[500px] h-[500px] rounded-full bg-purple-100/30 blur-[100px] pointer-events-none" />
@@ -2273,7 +2273,7 @@ export default function EmployeesPage() {
         <GlobalHeader />
 
         {/* Header */}
-        <div className="flex justify-between items-center mb-8">
+        <div className="flex flex-col items-start gap-4 sm:flex-row sm:justify-between sm:items-center mb-8">
           <div className="flex items-center gap-4">
             <div>
               <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2">
@@ -2283,7 +2283,7 @@ export default function EmployeesPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <FloatingSnackbar message={message} />
             <Button onClick={handleExportExcel} variant="outline" className="rounded-sm border-slate-200 bg-white hover:bg-slate-50 text-slate-700 shadow-sm px-4 cursor-pointer">
               <FileSpreadsheet className="w-4 h-4 mr-2 text-emerald-600" /> Export Excel
@@ -2313,7 +2313,7 @@ export default function EmployeesPage() {
         </div>
 
         {/* Collar type tabs and Search Box */}
-        <div className="flex items-center gap-4 mb-6">
+        <div className="flex flex-col items-stretch sm:flex-row sm:items-center gap-4 mb-6">
           <div className="flex gap-2 shrink-0">
             {COLLAR_TABS.map(tab => (
               <button
@@ -2454,11 +2454,11 @@ export default function EmployeesPage() {
         </div>
 
         {/* Table View Mode Toggle */}
-        <div className="flex items-center justify-between mb-4 bg-slate-50/50 p-2 rounded-md border border-slate-100">
+        <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between mb-4 bg-slate-50/50 p-2 rounded-md border border-slate-100">
           <div className="flex items-center gap-2 pl-2">
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Mode Tampilan Tabel</span>
           </div>
-          <div className="flex bg-white p-1 rounded-md shadow-sm border border-slate-100 gap-1">
+          <div className="flex flex-wrap bg-white p-1 rounded-md shadow-sm border border-slate-100 gap-1">
             <button
               onClick={() => setTableViewMode('default')}
               className={`px-3 py-1.5 rounded-sm text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${tableViewMode === 'default'
@@ -2742,12 +2742,13 @@ export default function EmployeesPage() {
                             variant="ghost"
                             size="icon"
                             onClick={() => handleOpenEdit(emp)}
+                            aria-label={`Ubah data ${getEmpName(emp)}`}
                             disabled={activeTab === 'blue' && Boolean(readConversionToLink(emp))}
                             className="h-8 w-8 text-slate-400 hover:text-indigo-600 rounded-sm"
                           >
                             <Pencil className="w-4 h-4" />
                           </Button>
-                          <Button variant="ghost" size="icon" onClick={() => handleDelete(getEmpId(emp))} className="h-8 w-8 text-slate-400 hover:text-red-600 rounded-sm">
+                          <Button variant="ghost" size="icon" onClick={() => handleDelete(getEmpId(emp))} aria-label={`Hapus ${getEmpName(emp)}`} className="h-8 w-8 text-slate-400 hover:text-red-600 rounded-sm">
                             <Trash2 className="w-4 h-4" />
                           </Button>
                         </div>
@@ -2861,10 +2862,10 @@ export default function EmployeesPage() {
                       )}
                       {canEditEmployees && <TableCell className="text-right pr-8">
                         <div className="flex justify-end gap-1">
-                          <Button variant="ghost" size="icon" onClick={() => handleOpenEdit(empRow)} className="h-8 w-8 text-slate-400 hover:text-indigo-600 rounded-sm">
+                          <Button variant="ghost" size="icon" onClick={() => handleOpenEdit(empRow)} aria-label={`Ubah data ${getEmpName(empRow)}`} className="h-8 w-8 text-slate-400 hover:text-indigo-600 rounded-sm">
                             <Pencil className="w-4 h-4" />
                           </Button>
-                          <Button variant="ghost" size="icon" onClick={() => handleDelete(getEmpId(empRow))} className="h-8 w-8 text-slate-400 hover:text-red-600 rounded-sm">
+                          <Button variant="ghost" size="icon" onClick={() => handleDelete(getEmpId(empRow))} aria-label={`Hapus ${getEmpName(empRow)}`} className="h-8 w-8 text-slate-400 hover:text-red-600 rounded-sm">
                             <Trash2 className="w-4 h-4" />
                           </Button>
                         </div>
@@ -2910,10 +2911,10 @@ export default function EmployeesPage() {
                       )}
                       {canEditEmployees && <TableCell className="text-right pr-8">
                         <div className="flex justify-end gap-1">
-                          <Button variant="ghost" size="icon" onClick={() => handleOpenEdit(emp)} className="h-8 w-8 text-slate-400 hover:text-indigo-600 rounded-sm">
+                          <Button variant="ghost" size="icon" onClick={() => handleOpenEdit(emp)} aria-label={`Ubah data ${getEmpName(emp)}`} className="h-8 w-8 text-slate-400 hover:text-indigo-600 rounded-sm">
                             <Pencil className="w-4 h-4" />
                           </Button>
-                          <Button variant="ghost" size="icon" onClick={() => handleDelete(getEmpId(emp))} className="h-8 w-8 text-slate-400 hover:text-red-600 rounded-sm">
+                          <Button variant="ghost" size="icon" onClick={() => handleDelete(getEmpId(emp))} aria-label={`Hapus ${getEmpName(emp)}`} className="h-8 w-8 text-slate-400 hover:text-red-600 rounded-sm">
                             <Trash2 className="w-4 h-4" />
                           </Button>
                         </div>
@@ -3249,8 +3250,8 @@ export default function EmployeesPage() {
       {/* CRUD Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
         <DialogContent className="!max-w-5xl w-[90vw] rounded-md border-none shadow-2xl p-0 overflow-hidden bg-white">
-          <form onSubmit={handleSubmit}>
-            <DialogHeader className="p-6 bg-slate-50/50 border-b border-slate-100">
+          <form onSubmit={handleSubmit} className="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col">
+            <DialogHeader className="shrink-0 p-4 pr-12 sm:p-6 sm:pr-12 bg-slate-50/50 border-b border-slate-100">
               <DialogTitle className="text-xl font-bold flex items-center gap-2">
                 {editingEmployee ? <Pencil className="w-5 h-5 text-indigo-500" /> : <UserPlus className="w-5 h-5 text-indigo-500" />}
                 {editingEmployee
@@ -3260,9 +3261,9 @@ export default function EmployeesPage() {
               </DialogTitle>
             </DialogHeader>
 
-            <div className="p-8 max-h-[75vh] overflow-y-auto">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-8">
               {activeTab === 'loyalis' ? (
-                <div className="grid grid-cols-3 gap-6">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                   <div className="space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Identitas</h3>
                     <div className="space-y-2"><Label>Nama</Label><Input value={formData.personal_info?.name || ''} onChange={e => updateNestedField('personal_info', 'name', e.target.value)} className="rounded-sm border-slate-200" /></div>
@@ -3466,7 +3467,7 @@ export default function EmployeesPage() {
                             Tipe Loyalis dan status dosen disimpan terpisah. Keluarga dapat memiliki isDosen = Ya.
                           </p>
                         </div>
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div className="space-y-2">
                             <Label>Tipe Loyalis</Label>
                             <Select
@@ -3601,12 +3602,12 @@ export default function EmployeesPage() {
                     <div className="space-y-2"><Label>Nama Bank</Label><Input className="rounded-sm" value={formData.banking_info?.bank_name || ''} onChange={e => updateNestedField('banking_info', 'bank_name', e.target.value)} /></div>
                     <div className="space-y-2"><Label>Nomor Rekening</Label><Input className="rounded-sm" value={formData.banking_info?.account_number || ''} onChange={e => updateNestedField('banking_info', 'account_number', e.target.value)} /></div>
                   </div>
-                  <div className="col-span-3 pt-2 border-t border-slate-100 space-y-4">
+                  <div className="md:col-span-3 pt-2 border-t border-slate-100 space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Tanggungan Keluarga (Untuk Tunjangan)</h3>
                     <FamilyAllowanceFields value={formData.family_allowance_metrics} focusChildId={focusChildId}
                       onChange={family_allowance_metrics => setFormData((prev: FormData) => ({ ...prev, family_allowance_metrics }))} />
                   </div>
-                  <div className="col-span-3 pt-4 border-t border-slate-100 space-y-4">
+                  <div className="md:col-span-3 pt-4 border-t border-slate-100 space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                       <Coins className="w-4 h-4 text-indigo-500" />
                       Nilai Konstanta Gaji &amp; Potongan
@@ -3615,7 +3616,7 @@ export default function EmployeesPage() {
                     {/* Tunjangan / Earnings */}
                     <div className="p-4 bg-emerald-50/70 rounded-md border border-emerald-100 space-y-3">
                       <h4 className="text-xs font-bold text-emerald-800 uppercase tracking-wider">Tunjangan Tetap (Earning)</h4>
-                      <div className="grid grid-cols-5 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                         <div className="space-y-2">
                           <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">T. BPJS TK (Rp)</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all">
@@ -3690,7 +3691,7 @@ export default function EmployeesPage() {
                     {/* Potongan / Deductions */}
                     <div className="p-4 bg-rose-50/70 rounded-md border border-rose-100 space-y-3">
                       <h4 className="text-xs font-bold text-rose-800 uppercase tracking-wider">Potongan Tetap (Deduction)</h4>
-                      <div className="grid grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                         <div className="space-y-2">
                           <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Koperasi Rochmad (Rp)</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
@@ -3772,7 +3773,7 @@ export default function EmployeesPage() {
                       </div>
                     </div>
                   </div>
-                  <div className="col-span-3">
+                  <div className="md:col-span-3">
                     <div className="p-4 bg-slate-50 rounded-md border border-slate-100 flex items-center justify-between">
                       <div><h4 className="font-semibold text-slate-800 text-sm">Status Kepegawaian</h4><p className="text-xs text-slate-500 mt-0.5">Aktif atau sudah keluar?</p></div>
                       <Badge onClick={() => updateNestedField('personal_info', 'status', formData.personal_info?.status === 'AKTIF' ? 'KELUAR' : 'AKTIF')} className={`cursor-pointer px-4 py-1.5 rounded-sm border-none transition-all ${formData.personal_info?.status === 'AKTIF' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100' : 'bg-slate-200 text-slate-600'}`}>
@@ -3781,7 +3782,7 @@ export default function EmployeesPage() {
                     </div>
                   </div>
 
-                  <div className="col-span-3 pt-4 border-t border-slate-100 space-y-4">
+                  <div className="md:col-span-3 pt-4 border-t border-slate-100 space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                       <Building2 className="w-4 h-4 text-indigo-500" />
                       Tunjangan Jabatan Struktural Tambahan
@@ -3963,8 +3964,8 @@ export default function EmployeesPage() {
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-6">
-                  <div className="col-span-3 grid grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
                     <div className="space-y-2"><Label htmlFor="name">Nama Lengkap</Label><Input id="name" required value={formData.name || ''} onChange={e => setFormData({ ...formData, name: e.target.value })} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2">
                       <Label htmlFor="nipy">NIPY Presensi</Label>
@@ -4204,7 +4205,7 @@ export default function EmployeesPage() {
               )}
             </div>
 
-            <DialogFooter className="rounded-b-md p-6 bg-slate-50/50 border-t border-slate-100">
+            <DialogFooter className="shrink-0 rounded-b-md p-4 sm:p-6 bg-slate-50/50 border-t border-slate-100">
               <Button type="button" variant="ghost" onClick={() => setIsDialogOpen(false)} className="rounded-sm">Batal</Button>
               <Button type="submit" disabled={saving || hasUnsavedBirthDate} className="rounded-sm bg-indigo-600 hover:bg-indigo-700 text-white px-8">
                 {saving ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}

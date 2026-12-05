@@ -488,15 +488,15 @@ export default function SatkerFinancePage() {
   const journalComposer = canPost ? <tbody key={editingEntry?.id ?? 'composer'} ref={composerRef} className={`align-top ${editingEntry ? 'bg-amber-50' : 'bg-slate-50'}`}>
       {editingEntry && <tr><td colSpan={6} className="border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">Mengedit jurnal {editingEntry.date} · {editingEntry.description}. Simpan perubahan, atau batalkan untuk kembali.</td></tr>}
       {lines.map((line, index) => <tr key={index}>
-        {index === 0 && <td rowSpan={lines.length + 1} className="border-b border-slate-200 px-3 py-2"><input type="date" aria-label="Tanggal transaksi" className={field} value={voucherDate} onChange={(event) => setVoucherDate(event.target.value)} /></td>}
-        <td className="px-3 py-1.5"><div className="flex items-center gap-1">
+        {index === 0 && <td data-mobile-label="Tanggal transaksi" rowSpan={lines.length + 1} className="border-b border-slate-200 px-3 py-2"><input type="date" aria-label="Tanggal transaksi" className={field} value={voucherDate} onChange={(event) => setVoucherDate(event.target.value)} /></td>}
+        <td data-mobile-label={`Akun baris ${index + 1}`} className="px-3 py-1.5"><div className="flex items-center gap-1">
           <SearchSelect aria-label={`Akun baris ${index + 1}`} placeholder="Cari kode / nama akun" options={accountItems} value={line.accountCode} onValueChange={(value) => setLines((current) => current.map((item, i) => i === index ? { ...item, accountCode: value } : item))} />
           {lines.length > 2 && <button type="button" aria-label={`Hapus baris ${index + 1}`} className={`${lightButton} !px-2`} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>×</button>}
         </div></td>
-        <td className="px-3 py-1.5"><input aria-label={`Uraian baris ${index + 1}`} className={field} value={line.description} maxLength={300} onChange={(event) => setLines((current) => current.map((item, i) => i === index ? { ...item, description: event.target.value } : item))} placeholder="Uraian" /></td>
-        <td className="px-3 py-1.5"><CurrencyInput className={`${field} text-right`} aria-label={`Debet baris ${index + 1}`} value={amountNumber(line.debit)} onValue={(value) => setLines((current) => current.map((item, i) => i === index ? { ...item, debit: amountText(value) } : item))} /></td>
-        <td className="px-3 py-1.5"><CurrencyInput className={`${field} text-right`} aria-label={`Kredit baris ${index + 1}`} value={amountNumber(line.credit)} onValue={(value) => setLines((current) => current.map((item, i) => i === index ? { ...item, credit: amountText(value) } : item))} /></td>
-        {index === 0 && <td rowSpan={lines.length + 1} className="border-b border-slate-200 px-3 py-2"><div className="flex flex-col items-start gap-2">
+        <td data-mobile-label="Uraian" className="px-3 py-1.5"><input aria-label={`Uraian baris ${index + 1}`} className={field} value={line.description} maxLength={300} onChange={(event) => setLines((current) => current.map((item, i) => i === index ? { ...item, description: event.target.value } : item))} placeholder="Uraian" /></td>
+        <td data-mobile-label="Debet" className="px-3 py-1.5"><CurrencyInput className={`${field} text-right`} aria-label={`Debet baris ${index + 1}`} value={amountNumber(line.debit)} onValue={(value) => setLines((current) => current.map((item, i) => i === index ? { ...item, debit: amountText(value) } : item))} /></td>
+        <td data-mobile-label="Kredit" className="px-3 py-1.5"><CurrencyInput className={`${field} text-right`} aria-label={`Kredit baris ${index + 1}`} value={amountNumber(line.credit)} onValue={(value) => setLines((current) => current.map((item, i) => i === index ? { ...item, credit: amountText(value) } : item))} /></td>
+        {index === 0 && <td data-mobile-label="Aksi jurnal" rowSpan={lines.length + 1} className="border-b border-slate-200 px-3 py-2"><div className="flex flex-col items-start gap-2">
           <button type="button" className={button} disabled={busy || preparingReceipts || !draftValid} onClick={() => void postVoucher()}>{editingEntry ? <Save className="h-4 w-4" /> : <FilePlus2 className="h-4 w-4" />}{editingEntry ? 'Simpan perubahan' : 'Posting jurnal'}</button>
           {editingEntry && <button type="button" className={lightButton} disabled={busy} onClick={cancelEdit}>Batal</button>}
           {!draftValid && !busy && draftHint && lines.some((line) => line.accountCode || line.debit || line.credit || line.description) && <p className="text-xs text-amber-700">{draftHint}</p>}
@@ -533,8 +533,8 @@ export default function SatkerFinancePage() {
           {draftDebit !== draftCredit && <p className="mt-1 text-amber-700">Belum seimbang · selisih {money(Math.abs(draftDebit - draftCredit))}</p>}
           {draftNegativeCash.map((dip) => <p key={dip.accountCode} role="status" className="mt-1 text-amber-700">Saldo {dip.accountName} jadi minus {money(-dip.lowest)} mulai {dip.firstDate}. Catat dulu uang masuknya (mis. Tarik Tunai dari bank). Jurnal tetap bisa diposting.</p>)}
         </td>
-        <td className="border-b border-slate-200 px-3 py-1.5 text-right text-xs tabular-nums text-slate-600">{money(draftDebit)}</td>
-        <td className="border-b border-slate-200 px-3 py-1.5 text-right text-xs tabular-nums text-slate-600">{money(draftCredit)}</td>
+        <td data-mobile-label="Total debet" className="border-b border-slate-200 px-3 py-1.5 text-right text-xs tabular-nums text-slate-600">{money(draftDebit)}</td>
+        <td data-mobile-label="Total kredit" className="border-b border-slate-200 px-3 py-1.5 text-right text-xs tabular-nums text-slate-600">{money(draftCredit)}</td>
       </tr>
   </tbody> : null;
 
@@ -570,7 +570,7 @@ export default function SatkerFinancePage() {
           <Section title={month === 'ANNUAL' ? 'Perkembangan 12 bulan' : 'Bulan terpilih'}><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={leftCell}>Bulan</th><th className={cell}>Penerimaan</th><th className={cell}>Pengeluaran</th><th className={cell}>Surplus / Defisit</th><th className={cell}>Kas akhir</th></tr></thead><tbody>{(data.annualStatements || statement).monthlyIncome.filter((item) => month === 'ANNUAL' || item.monthIndex === month).map((item) => <tr key={item.period}><td className={leftCell}>{monthNames[item.monthIndex - 1]} {item.year}</td><td className={cell}>{money(item.income)}</td><td className={cell}>{money(item.expense)}</td><td className={cell}>{money(item.surplus)}</td><td className={cell}>{money(item.endingCash)}</td></tr>)}</tbody></table></div></Section>
           {unitId !== 'ALL' && <p className="text-sm text-slate-600">Cetak laporan pada tab Arus Kas dan serahkan salinan cetaknya ke kantor BAK. Pencatatan dan koreksi tetap dapat dilakukan untuk setiap bulan dan tahun buku.</p>}
         </div>}
-        {tab === 'jurnal' && unitId && <div className="space-y-5"><Section title="Riwayat jurnal"><div className="overflow-x-auto"><table className="w-full min-w-[960px] text-sm"><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={`${leftCell} w-40`}>Tanggal</th><th className={`${leftCell} w-96 min-w-52`}>Akun</th><th className={`${leftCell} min-w-56`}>Uraian</th><th className={`${cell} w-44`}>Debet</th><th className={`${cell} w-44`}>Kredit</th><th className={`${leftCell} w-60 min-w-60`}>Aksi</th></tr></thead>
+        {tab === 'jurnal' && unitId && <div className="space-y-5"><Section title="Riwayat jurnal"><div className="overflow-x-auto"><table data-mobile-journal className="w-full min-w-[960px] text-sm"><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={`${leftCell} w-40`}>Tanggal</th><th className={`${leftCell} w-96 min-w-52`}>Akun</th><th className={`${leftCell} min-w-56`}>Uraian</th><th className={`${cell} w-44`}>Debet</th><th className={`${cell} w-44`}>Kredit</th><th className={`${leftCell} w-60 min-w-60`}>Aksi</th></tr></thead>
             {!editingEntry && journalComposer}
             {/* A specific month lists its own journals; every period remains editable. */}
             {data.entries?.filter((entry) => month === 'ANNUAL' || entry.monthIndex === month).map((entry) => {
@@ -585,12 +585,12 @@ export default function SatkerFinancePage() {
             // Entries posted with a uraian on each line show them row by row; older ones and reversals show one for the whole entry.
             const perLine = entry.kind !== 'REVERSAL' && entry.lines.some((item) => item.description);
             return <tr key={index} className={line.debit ? debitRow : creditRow}>
-              {index === 0 && <td rowSpan={span} className={leftCell}>{entry.date}</td>}
-              <td className={`px-3 py-2 text-left ${rule}`}>{line.accountNumber || line.accountCode} · {line.accountName}</td>
-              {perLine ? <td className={`px-3 py-2 text-left ${rule}`}>{line.description}</td> : index === 0 ? <td rowSpan={span} className={`${leftCell} font-semibold`}>{entry.description}</td> : null}
-              <td className={`px-3 py-2 text-right tabular-nums ${rule}`}>{line.debit ? money(line.debit) : ''}</td>
-              <td className={`px-3 py-2 text-right tabular-nums ${rule}`}>{line.credit ? money(line.credit) : ''}</td>
-              {index === 0 && <td rowSpan={span} className={leftCell}><div className="flex flex-col items-start gap-1.5">
+              {index === 0 && <td data-mobile-label="Tanggal" rowSpan={span} className={leftCell}>{entry.date}</td>}
+              <td data-mobile-label="Akun" className={`px-3 py-2 text-left ${rule}`}>{line.accountNumber || line.accountCode} · {line.accountName}</td>
+              {perLine ? <td data-mobile-label="Uraian" className={`px-3 py-2 text-left ${rule}`}>{line.description}</td> : index === 0 ? <td data-mobile-label="Uraian" rowSpan={span} className={`${leftCell} font-semibold`}>{entry.description}</td> : null}
+              <td data-mobile-label="Debet" className={`px-3 py-2 text-right tabular-nums ${rule}`}>{line.debit ? money(line.debit) : ''}</td>
+              <td data-mobile-label="Kredit" className={`px-3 py-2 text-right tabular-nums ${rule}`}>{line.credit ? money(line.credit) : ''}</td>
+              {index === 0 && <td data-mobile-label="Aksi" rowSpan={span} className={leftCell}><div className="flex flex-col items-start gap-1.5">
                 {(entry.receiptCount ?? 0) > 0 && <button type="button" className={lightButton} aria-expanded={expandedReceipts.has(entry.id)} onClick={() => toggleReceipts(entry.id)}>{expandedReceipts.has(entry.id) ? 'Tutup bukti' : entry.receiptCount === 1 ? 'Lihat bukti' : `Lihat ${entry.receiptCount} bukti`}</button>}
                 {entry.kind === 'DEPRECIATION' && <span className="text-xs text-slate-500">Dibuat dari daftar aset tetap</span>}
                 {canPost && !changeBlocker && <div className="flex items-center gap-1">

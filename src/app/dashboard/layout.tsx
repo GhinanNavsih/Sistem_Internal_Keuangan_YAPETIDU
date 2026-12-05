@@ -8,6 +8,7 @@ import BulkEmailGlobalUI from '@/components/BulkEmailGlobalUI';
 import { PayrollLockJobProvider } from '@/lib/PayrollLockJobContext';
 import PayrollLockGlobalUI from '@/components/PayrollLockGlobalUI';
 import Sidebar from '@/components/Sidebar';
+import MobileAdminTables from '@/components/MobileAdminTables';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -19,7 +20,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <Suspense fallback={null}>
                 <Sidebar />
               </Suspense>
-              <main className="flex-1 min-h-screen overflow-x-hidden">
+              <main data-admin-content className="min-w-0 flex-1 min-h-screen overflow-x-hidden">
+                <MobileAdminTables />
                 {children}
               </main>
             </div>
