@@ -2158,7 +2158,11 @@ export default function EmployeePayslipPage() {
                             {/* Bullet Points (Only shown when no table is present) */}
                             {!item.table && item.bullets && item.bullets.length > 0 && (
                               <ul className="space-y-1 ml-4 pl-0">
-                                {item.bullets.map((bullet: string, bIdx: number) => (
+                                {(confirmedSlip?.bpjsContributions && ['bpjs_beras', 'bpjs_beras_pekarya'].includes(item.id)
+                                  ? ['Nominal tunjangan BPJS tercatat pada sisi Penerimaan.',
+                                    'Rincian kontribusi tercantum di bagian Rincian Iuran BPJS.',
+                                    'Tunjangan Beras adalah tunjangan pangan.']
+                                  : item.bullets).map((bullet: string, bIdx: number) => (
                                   <li key={bIdx} className="flex items-start gap-2 text-xs sm:text-sm text-black leading-relaxed">
                                     <span className="mt-2 w-1.5 h-1.5 rounded-full bg-slate-300 shrink-0" />
                                     <span>{bullet}</span>
@@ -2479,7 +2483,9 @@ export default function EmployeePayslipPage() {
                               {/* Bullet Points (Only shown when no table is present) */}
                               {!item.table && item.bullets && item.bullets.length > 0 && (
                                 <ul className="space-y-1 ml-4 pl-0">
-                                  {item.bullets.map((bullet: string, bIdx: number) => (
+                                  {(confirmedSlip?.bpjsContributions && item.id === 'bpjs_deduction'
+                                    ? ['Nominal BPJS yang dicatat pada sisi Potongan slip gaji.']
+                                    : item.bullets).map((bullet: string, bIdx: number) => (
                                     <li key={bIdx} className="flex items-start gap-2 text-xs sm:text-sm text-black leading-relaxed">
                                       <span className="mt-2 w-1.5 h-1.5 rounded-full bg-black shrink-0" />
                                       <span>{bullet}</span>

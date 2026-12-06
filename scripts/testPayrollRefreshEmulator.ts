@@ -313,6 +313,7 @@ async function main() {
       assert.match(pdf, /RINCIAN IURAN BPJS/);
       assert.ok(pdf.includes('Jaminan Hari Tua') && pdf.includes('Jaminan Pensiun'));
       assert.equal(pdf.includes('BPJS Kesehatan pemberi kerja'), !isLoyalis);
+      assert.doesNotMatch(pdf, /menanggung 100% iuran BPJS|Subsidi iuran 100%/);
     }
     console.log('PASS BPJS: closed drafts, authorization, missing shares, stale verification, both lock snapshots, employee read, and PDFs');
 

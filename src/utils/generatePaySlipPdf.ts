@@ -971,11 +971,13 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
 
     if (labelUpper.includes('BPJS')) {
       title = `${indexNum}. POTONGAN BPJS`;
-      bullets = [
+      bullets = data.bpjsContributions ? [
+        'Nominal BPJS yang dicatat pada sisi Potongan slip gaji.',
+      ] : [
         'Iuran BPJS Ketenagakerjaan dan/atau Kesehatan yang dicatat pada sisi Potongan.',
         'Karena iuran ditanggung 100% oleh lembaga, nominal Potongan ini persis seimbang dengan Tunjangan BPJS pada sisi Penerimaan (Net Zero Effect).'
       ];
-      note = 'Subsidi 100% Lembaga (Net Zero Effect)';
+      note = data.bpjsContributions ? 'Potongan pada slip gaji' : 'Subsidi 100% Lembaga (Net Zero Effect)';
     } else if (labelUpper === 'IURAN POKOK KOP. UNIPDU') {
       title = `${indexNum}. IURAN POKOK KOPERASI UNIPDU`;
       bullets = ['Iuran satu kali saat menjadi anggota Koperasi UNIPDU.'];
@@ -1213,7 +1215,11 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
       },
       {
         title: '8. Tunjangan BPJS & Beras',
-        bullets: [
+        bullets: data.bpjsContributions ? [
+          'T. BPJS TK dan T. BPJS KES adalah nominal tunjangan pada slip gaji.',
+          'Rincian kontribusi tercantum di bagian Rincian Iuran BPJS.',
+          'Tunjangan Beras adalah tunjangan pangan tetap.',
+        ] : [
           'T. BPJS (TK & KES): Subsidi iuran 100% yang ditanggung oleh lembaga.',
           'Lembaga membayarkan seluruh iuran BPJS pegawai secara penuh di sisi Penerimaan.',
           'Tunjangan Beras = tunjangan pangan pokok yang bersifat tetap.'
@@ -1359,7 +1365,11 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
       },
       {
         title: '5. BPJS (Tunjangan) & Tunjangan Beras',
-        bullets: [
+        bullets: data.bpjsContributions ? [
+          'BPJS (Tunjangan) adalah nominal tunjangan pada slip gaji.',
+          'Rincian kontribusi tercantum di bagian Rincian Iuran BPJS.',
+          'Tunjangan Beras adalah tunjangan pangan.',
+        ] : [
           'BPJS (Tunjangan): Subsidi iuran dari lembaga (Lembaga menanggung 100% iuran BPJS).',
           'Potongan BPJS: Dicatat seimbang pada sisi Potongan (Net Zero Effect).',
           'Tunjangan Beras: Tunjangan natura bulanan.'
