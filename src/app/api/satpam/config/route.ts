@@ -28,6 +28,7 @@ import {
   requireAuthenticatedProfile,
   requireRole,
 } from '@/lib/server/auth';
+import { satpamDayPos9, satpamReportRoster } from '@/lib/satpamTeams';
 
 export const dynamic = 'force-dynamic';
 
@@ -62,10 +63,9 @@ export async function GET(request: NextRequest) {
     const dutyPeriod = payrollPeriodForDutyDate(dutyDate);
     const historicalPlan = await adminDb.collection(SATPAM_DUTY_PLANS_COLLECTION)
       .doc(satpamDutyPlanId(dutyPeriod, teamSnapshot.id)).get();
-    const planRoster = historicalPlan.data()?.rosterEmployeeIds;
-    const memberIds = Array.isArray(planRoster) && planRoster.length === 10
-      ? planRoster.filter((id: unknown): id is string =>
-          typeof id === 'string' && id !== actor.linkedEmployeeId)
+    const reportRoster = satpamReportRoster(historicalPlan.data(), dutyDate, actor.linkedEmployeeId);
+    const memberIds = reportRoster
+      ? reportRoster.filter((id) => id !== actor.linkedEmployeeId)
       : Array.isArray(team.memberEmployeeIds)
       ? team.memberEmployeeIds.filter((id): id is string => typeof id === 'string')
       : [];
@@ -154,6 +154,8 @@ export async function GET(request: NextRequest) {
           value !== null,
       );
 
+    const dayPos9 = satpamDayPos9(historicalPlan.data(), dutyDate);
+
     const teamNumber = Number(teamSnapshot.id.split('_')[1]);
     if (![1, 2, 3].includes(teamNumber)) {
       throw new HttpError(409, 'Nomor regu Satpam tidak valid.');
@@ -218,6 +220,12 @@ export async function GET(request: NextRequest) {
           ketuaShiftId: actor.linkedEmployeeId,
           ketuaShiftName: String(team.ketuaShiftName || actor.displayName),
           memberEmployeeIds: memberIds,
+          // The team as configured now, for planning. `memberEmployeeIds` is
+          // who reports the requested date, which differs for a day that had
+          // already started when members moved.
+          currentMemberEmployeeIds: Array.isArray(team.memberEmployeeIds)
+            ? team.memberEmployeeIds.filter((id): id is string => typeof id === 'string')
+            : [],
         },
         employees,
         shiftName: getSatpamShiftForTeam(teamNumber, dutyDate),
@@ -228,7 +236,14 @@ export async function GET(request: NextRequest) {
         openPeriods,
         planningPeriods,
         flexibilityEnabled: isSatpamFlexibilityEnabled(teamSnapshot.id),
-        pos9Guards,
+        // A day kept from before a team change has its own Pos 9 guard.
+        pos9Guards: dayPos9 && !pos9Guards.some((guard) => guard.employeeId === dayPos9)
+          ? [...pos9Guards, {
+              employeeId: dayPos9,
+              teamId: teamSnapshot.id,
+              name: String(employeeDocuments.get(dayPos9)?.data()?.name || dayPos9),
+            }]
+          : pos9Guards,
         dutyPlan: {
           approvedLeaveEmployeeIds,
           enabled: isSatpamDutyPlanRequired(
@@ -245,7 +260,7 @@ export async function GET(request: NextRequest) {
               ? 'Rencana dinas masih memerlukan pemeriksaan Kepala SatKer.'
               : null,
           fixedPost9EmployeeId:
-            dutyPlanContext.plan?.fixedPost9EmployeeId || null,
+            dayPos9 || dutyPlanContext.plan?.fixedPost9EmployeeId || null,
           generatedDays: Array.isArray(dutyPlanContext.plan?.generatedDays)
             ? dutyPlanContext.plan.generatedDays
             : [],

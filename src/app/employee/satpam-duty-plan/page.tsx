@@ -45,14 +45,19 @@ export default function SatpamDutyPlanPage() {
     setError('');
     try {
       const config = await authenticatedJson<{
-        team: Team | null;
+        team: (Team & { currentMemberEmployeeIds?: string[] }) | null;
         employees: EmployeeOption[];
         openPeriods: OpenPeriod[];
         planningPeriods: OpenPeriod[];
       }>(`/api/satpam/config?dutyDate=${encodeURIComponent(jakartaToday())}`, {
         method: 'GET',
       });
-      setTeam(config.team);
+      // A plan is built for the team as it is now, which differs from the
+      // current period plan's roster right after Super Admin moves members.
+      setTeam(config.team && {
+        ...config.team,
+        memberEmployeeIds: config.team.currentMemberEmployeeIds ?? config.team.memberEmployeeIds,
+      });
       setEmployees(config.employees || []);
       setPlanningPeriods(config.planningPeriods || config.openPeriods || []);
     } catch (cause) {

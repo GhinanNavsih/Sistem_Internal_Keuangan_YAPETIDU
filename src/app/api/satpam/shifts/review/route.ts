@@ -64,6 +64,7 @@ import {
 } from '@/lib/server/annualPaidLeave';
 
 import { GANTI_LIBUR_REQUESTS_COLLECTION } from '@/lib/server/gantiLibur';
+import { satpamDayPos9, satpamReportRoster } from '@/lib/satpamTeams';
 
 export const dynamic = 'force-dynamic';
 
@@ -1499,18 +1500,20 @@ export async function PUT(request: NextRequest) {
         holidayDates,
       );
       const teamData = teamSnapshot.data()!;
-      const historicalRoster = dutyPlanSnapshot.data()?.rosterEmployeeIds;
+      const reportRoster = satpamReportRoster(
+        dutyPlanSnapshot.data(),
+        command.dutyDate,
+        String(teamData.ketuaShiftId || ''),
+      );
       const teamRoster = new Set<string>(
-        Array.isArray(historicalRoster)
-          ? historicalRoster.filter((value: unknown): value is string => typeof value === 'string')
-          : [
-              String(teamData.ketuaShiftId || ''),
-              ...(Array.isArray(teamData.memberEmployeeIds)
-                ? teamData.memberEmployeeIds.filter(
-                    (value: unknown): value is string => typeof value === 'string',
-                  )
-                : []),
-            ],
+        reportRoster ?? [
+          String(teamData.ketuaShiftId || ''),
+          ...(Array.isArray(teamData.memberEmployeeIds)
+            ? teamData.memberEmployeeIds.filter(
+                (value: unknown): value is string => typeof value === 'string',
+              )
+            : []),
+        ],
       );
       const pos9GuardIds = new Set<string>(
         pos9PlanSnapshots.docs
@@ -1518,6 +1521,8 @@ export async function PUT(request: NextRequest) {
           .map((snapshot) => String(snapshot.data()?.fixedPost9EmployeeId || ''))
           .filter(Boolean),
       );
+      const dayPos9 = satpamDayPos9(dutyPlanSnapshot.data(), command.dutyDate);
+      if (dayPos9) pos9GuardIds.add(dayPos9);
       const planDay: SatpamDutyPlanDay | null =
         dutyPlanSnapshot.exists &&
         Array.isArray(dutyPlanSnapshot.data()?.generatedDays)

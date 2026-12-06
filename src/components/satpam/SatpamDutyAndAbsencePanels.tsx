@@ -293,6 +293,17 @@ function statusLabel(status: string) {
   return status;
 }
 
+/** Whether a saved first-day arrangement still names only members of this team. */
+function arrangementFitsTeam(
+  team: Team,
+  fixedPost9EmployeeId: string,
+  assignments: readonly SatpamRotationSlotAssignment[],
+): boolean {
+  const members = new Set(team.memberEmployeeIds);
+  return members.has(fixedPost9EmployeeId) &&
+    assignments.every((assignment) => !assignment.employeeId || members.has(assignment.employeeId));
+}
+
 function buildManualFirstDayAssignments(
   team: Team,
   fixedPost9EmployeeId: string,
@@ -394,7 +405,10 @@ export function SatpamDutyPlanPanel(props: {
       if (
         current?.schemaVersion === 2 &&
         current.fixedPost9EmployeeId &&
-        current.firstDayAssignments?.length === SATPAM_ROTATION_SLOTS.length
+        current.firstDayAssignments?.length === SATPAM_ROTATION_SLOTS.length &&
+        // After members move, a stale plan's arrangement no longer fits the team.
+        (current.status !== 'stale' ||
+          arrangementFitsTeam(team, current.fixedPost9EmployeeId, current.firstDayAssignments))
       ) {
         setFixedPost9EmployeeId(current.fixedPost9EmployeeId);
         setRotationStartMode(current.rotationStartMode || 'manual');
@@ -415,7 +429,8 @@ export function SatpamDutyPlanPanel(props: {
             if (
               parsed.schemaVersion === 2 &&
               parsed.fixedPost9EmployeeId &&
-              parsed.firstDayAssignments?.length === SATPAM_ROTATION_SLOTS.length
+              parsed.firstDayAssignments?.length === SATPAM_ROTATION_SLOTS.length &&
+              arrangementFitsTeam(team, parsed.fixedPost9EmployeeId, parsed.firstDayAssignments)
             ) {
               const canContinue =
                 parsed.rotationStartMode === 'continued' &&
@@ -663,8 +678,8 @@ export function SatpamDutyPlanPanel(props: {
         guardAId,
         guardBId,
         postXId: postId,
-        guardAName: employeeName(rosterEmployees, guardAId),
-        guardBName: employeeName(rosterEmployees, guardBId),
+        guardAName: employeeName(employees, guardAId),
+        guardBName: employeeName(employees, guardBId),
       });
       return;
     }
@@ -867,10 +882,10 @@ export function SatpamDutyPlanPanel(props: {
                   onClick={() => {
                     generateSatpamDutyPlanPdf({
                       period,
-                      ketuaShiftName: employeeName(rosterEmployees, team?.ketuaShiftId || ''),
+                      ketuaShiftName: employeeName(employees, team?.ketuaShiftId || ''),
                       status: plan.status,
                       revision: plan.revision,
-                      employees: rosterEmployees,
+                      employees: [...employees],
                       days: plan.generatedDays || [],
                     });
                   }}
@@ -897,7 +912,7 @@ export function SatpamDutyPlanPanel(props: {
                           Libur:{' '}
                           <strong>
                             {employeeName(
-                              rosterEmployees,
+                              employees,
                               day.offDutyEmployeeId,
                             )}
                           </strong>
@@ -907,7 +922,7 @@ export function SatpamDutyPlanPanel(props: {
                             .map(
                               (assignment) =>
                                 `${formatSatpamPostLabel(assignment.postId)}: ${employeeName(
-                                  rosterEmployees,
+                                  employees,
                                   assignment.employeeId,
                                 )}`,
                             )
@@ -1028,7 +1043,7 @@ export function SatpamDutyPlanPanel(props: {
                   Pos 2 Stasiun — Ketua Shift / Keliling
                 </p>
                 <p className="mt-1 text-base text-blue-900">
-                  {employeeName(rosterEmployees, team.ketuaShiftId)}
+                  {employeeName(employees, team.ketuaShiftId)}
                 </p>
                 <p className="mt-1 text-sm text-blue-800">
                   Pos 2 tercatat atas nama Ketua. Ketua tetap berkeliling,
@@ -1133,7 +1148,7 @@ export function SatpamDutyPlanPanel(props: {
                       <p className="text-sm">
                         Libur:{' '}
                         {employeeName(
-                          rosterEmployees,
+                          employees,
                           day.offDutyEmployeeId,
                         )}
                       </p>
@@ -1142,7 +1157,7 @@ export function SatpamDutyPlanPanel(props: {
                           .map(
                             (assignment) =>
                               `${formatSatpamPostLabel(assignment.postId)}: ${employeeName(
-                                rosterEmployees,
+                                employees,
                                 assignment.employeeId,
                               )}`,
                           )
@@ -1179,10 +1194,10 @@ export function SatpamDutyPlanPanel(props: {
                 onClick={() => {
                   generateSatpamDutyPlanPdf({
                     period,
-                    ketuaShiftName: employeeName(rosterEmployees, team?.ketuaShiftId || ''),
+                    ketuaShiftName: employeeName(employees, team?.ketuaShiftId || ''),
                     status: 'Draft Pratinjau',
                     revision: (plan?.revision || 0) + 1,
-                    employees: rosterEmployees,
+                    employees: [...employees],
                     days: previewDays,
                   });
                 }}
@@ -1232,7 +1247,7 @@ export function SatpamDutyPlanPanel(props: {
                   <Label>{formatSatpamPostLabel(assignment.postId)}</Label>
                   {assignment.postId === 'Pos 2' || assignment.postId === 'Pos 9' ? (
                     <div className="min-h-14 rounded-sm border border-slate-200 bg-slate-100 px-4 py-4 text-base font-bold text-slate-700">
-                      {employeeName(rosterEmployees, assignment.employeeId)}
+                      {employeeName(employees, assignment.employeeId)}
                       <span className="mt-1 block text-sm font-medium text-slate-500">
                         {assignment.postId === 'Pos 2'
                           ? 'Ketua Shift / Keliling'
@@ -1263,7 +1278,7 @@ export function SatpamDutyPlanPanel(props: {
                 <Label>Libur</Label>
                 <div className="min-h-14 rounded-sm border border-amber-200 bg-white px-4 py-4 text-base font-bold text-amber-950">
                   {employeeName(
-                    rosterEmployees,
+                    employees,
                     editingDay.offDutyEmployeeId,
                   )}
                 </div>

@@ -60,6 +60,7 @@ import {
   satpamShiftDraftDocumentId,
   type SatpamShiftPendingDraft,
 } from '@/lib/satpamShiftDraft';
+import { satpamDayPos9, satpamReportRoster } from '@/lib/satpamTeams';
 
 export const dynamic = 'force-dynamic';
 
@@ -690,10 +691,8 @@ async function mutateShift(
   const period = payrollPeriodForDutyDate(command.dutyDate);
   const historicalPlan = await adminDb.collection(SATPAM_DUTY_PLANS_COLLECTION)
     .doc(satpamDutyPlanId(period, teamSnapshot.id)).get();
-  const historicalRoster = historicalPlan.data()?.rosterEmployeeIds;
-  const roster = Array.isArray(historicalRoster) && historicalRoster.length === 10
-    ? historicalRoster.filter((id: unknown): id is string => typeof id === 'string')
-    : Array.from(new Set([actor.linkedEmployeeId, ...members]));
+  const roster = satpamReportRoster(historicalPlan.data(), command.dutyDate, actor.linkedEmployeeId)
+    ?? Array.from(new Set([actor.linkedEmployeeId, ...members]));
   const suggestedShiftName = getSatpamShiftForTeam(teamNumber, command.dutyDate);
   const reportedShiftName = command.shiftName || suggestedShiftName;
   const flexibilityEnabled = isSatpamFlexibilityEnabled(teamSnapshot.id);
@@ -894,6 +893,9 @@ async function mutateShift(
         .map((snapshot) => String(snapshot.data()?.fixedPost9EmployeeId || ''))
         .filter(Boolean),
     );
+    // A day kept from before a team change has its own Pos 9 guard.
+    const dayPos9 = satpamDayPos9(dutyPlanSnapshot.data(), command.dutyDate);
+    if (dayPos9) pos9GuardIds.add(dayPos9);
     const annualHolidayDates =
       holidaySnapshot.exists && Array.isArray(holidaySnapshot.data()?.dates)
         ? holidaySnapshot
