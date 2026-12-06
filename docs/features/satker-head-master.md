@@ -65,7 +65,17 @@ There is no migration script; "Daftarkan semua" does it.
 
 **Account forms.** On Daftar Akun, a Kepala SatKer Loyalis gets a **SatKer** picker (`SatkerPicker`): an existing SatKer, or "SatKer baru…" with name and initials. It replaces the per-account name and initials fields. `/api/admin/users` accepts `satkerId` or `newSatker`. A role changed away from Kepala SatKer Loyalis leaves its SatKer and book.
 
+## Ketua Shift Satpam (shift teams)
+
+The third tab edits the three `SatpamShiftTeams` (Regu 1–3): Super Admin moves members between teams, takes them out or puts unassigned Satpam in, then saves every changed team at once. It does not switch Ketua Shift pages on or off. Rules are in `src/lib/satpamTeams.ts`, the server in `src/lib/server/satpamTeams.ts`, the API in `/api/admin/satpam-teams` (GET for the editor; POST `{ teams, reason }`, each with the `expected` roster it was loaded with).
+
+- **Nine members, always.** The duty plan rotation needs a Ketua plus nine, so a save is refused until every changed team is at nine. Duplicates are judged on the teams as they will be, which is what lets two teams exchange members.
+- **Ketua.** Changed on the account's Edit dialog (Daftar Akun), not here. That dialog posts one team (`{ teamId, ketuaShiftId, memberEmployeeIds, reason }`) to the same API.
+- **Duty plans republish themselves.** In the same transaction, every `published`, `pending_backfill_review` or `stale` plan of a moved team, for the current Pekarya period or later in a month that is not `closed`, is rewritten: a newcomer takes over the posts, Libur days, Pos 9 role and seed rotation of whoever left (`satpamSubstitutions`), so manual day edits survive and next month's automatic plan continues from it. The Ketua publishes nothing. Days that have started or been reported keep their guards; the new members apply from the day after the latest shift any moved team has started, so nobody is on duty twice that day. A month with a locked slip is left as it was and named in the save message. Saving a team unchanged rewrites nothing.
+- **A date is reported by that day's guards.** The report form (`/api/satpam/config`), the report and its approval take the team from the plan day (`satpamReportRoster`), not from the plan's latest roster. A day kept from before a change is paid to the people who served it as regu members, not as outside substitutes.
+- **Jadwal Regu uses the current team.** `/api/satpam/config` returns `currentMemberEmployeeIds` for planning, and the planner drops a stale or saved arrangement naming someone who has left.
+
 ## Deploy and test
 
 - **Rules.** Publish `Current_Firestore_Rules.md` before use. It adds `SatkerMaster` get/list and the `VakasiTambahan` page check.
-- **Unit tests.** `tsx --test src/lib/satkerHeadPages.test.ts src/lib/satkerMaster.test.ts src/lib/roleHome.test.ts`, all part of `npm test`.
+- **Unit tests.** `tsx --test src/lib/satkerHeadPages.test.ts src/lib/satkerMaster.test.ts src/lib/roleHome.test.ts src/lib/satpamTeams.test.ts`, all part of `npm test`. `npm run test:satpam-team-move:integration` (Auth + Firestore emulators; needs Java) moves members through the real API and approves reports before and after the change without anyone publishing.

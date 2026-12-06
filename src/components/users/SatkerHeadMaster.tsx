@@ -52,7 +52,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import SatkerInitialsField from '@/components/SatkerInitialsField';
-import { CountSkeleton, MasterRowsSkeleton } from '@/components/users/UserListSkeleton';
+import SatpamTeamEditor, { type SatpamTeamData } from '@/components/users/SatpamTeamEditor';
+import { CountSkeleton, MasterRowsSkeleton, SatpamTeamsSkeleton } from '@/components/users/UserListSkeleton';
 
 /**
  * Master Kepala SatKer (Super Admin, /dashboard/users?view=master): which
@@ -92,7 +93,7 @@ interface MasterData {
   registrations: RegistrationStep[];
 }
 
-type Tab = 'loyalis' | 'pekarya';
+type Tab = 'loyalis' | 'pekarya' | 'satpam';
 
 // The class vocabulary of the users page, in one place.
 const SECTION_CARD = 'p-4 rounded-md bg-slate-50 border border-slate-100 space-y-4 shadow-xs';
@@ -540,6 +541,23 @@ export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void
   const [managedId, setManagedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [registering, setRegistering] = useState<string | 'all' | null>(null);
+  // Shift teams load on their own, so saving a SatKer never resets unsaved team moves.
+  const [satpam, setSatpam] = useState<{ data: SatpamTeamData; version: number } | null>(null);
+  const [satpamError, setSatpamError] = useState<string | null>(null);
+
+  const loadSatpam = useCallback(
+    () => authenticatedJson<SatpamTeamData>(`/api/admin/satpam-teams?t=${Date.now()}`, { cache: 'no-store' })
+      .then((next) => {
+        setSatpam((current) => ({ data: next, version: (current?.version ?? 0) + 1 }));
+        setSatpamError(null);
+      })
+      .catch((err) => setSatpamError(errorText(err))),
+    [],
+  );
+
+  useEffect(() => {
+    void loadSatpam();
+  }, [loadSatpam]);
 
   const fetchMaster = () =>
     authenticatedJson<MasterData>(`/api/admin/satker-master?t=${Date.now()}`, { cache: 'no-store' });
@@ -630,7 +648,8 @@ export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void
     );
   };
 
-  const tabButton = (key: Tab, label: string, count: number) => (
+  /** `count` is null while its list is still loading. */
+  const tabButton = (key: Tab, label: string, count: number | null) => (
     <button
       type="button"
       role="tab"
@@ -642,7 +661,7 @@ export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void
     >
       {label}
       <span className={`tabular-nums ${tab === key ? 'text-indigo-100' : 'text-slate-400'}`}>
-        {data ? count : <CountSkeleton />}
+        {count ?? <CountSkeleton />}
       </span>
     </button>
   );
@@ -671,7 +690,8 @@ export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void
 
   return (
     <>
-      <FloatingSnackbar message={message} onDismiss={() => setMessage(null)} />
+      {/* Longer than usual: a team save says which schedules changed, and from when. */}
+      <FloatingSnackbar message={message} onDismiss={() => setMessage(null)} duration={9000} />
 
       {loadError && (
         <div role="alert" className="p-4 rounded-md bg-rose-50 border border-rose-100 text-sm font-semibold text-rose-600 flex items-center justify-between gap-3">
@@ -688,13 +708,16 @@ export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void
               Master Kepala SatKer
             </CardTitle>
             <CardDescription>
-              Kelompokkan akun Kepala SatKer per SatKer dan atur halaman yang dapat dibuka tiap akun.
+              {tab === 'satpam'
+                ? 'Atur anggota tiap regu Satpam yang dipimpin Ketua Shift.'
+                : 'Kelompokkan akun Kepala SatKer per SatKer dan atur halaman yang dapat dibuka tiap akun.'}
             </CardDescription>
           </div>
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
             <div role="tablist" className="flex flex-wrap bg-white p-1 rounded-md w-fit max-w-full shadow-sm border border-slate-200/60">
-              {tabButton('loyalis', 'SatKer Loyalis', loyalisSatkers.length)}
-              {tabButton('pekarya', 'Kepala SatKer Pekarya', pekaryaHeads.length)}
+              {tabButton('loyalis', 'SatKer Loyalis', data ? loyalisSatkers.length : null)}
+              {tabButton('pekarya', 'Kepala SatKer Pekarya', data ? pekaryaHeads.length : null)}
+              {tabButton('satpam', 'Ketua Shift Satpam', satpam ? satpam.data.teams.length : null)}
             </div>
             {tab === 'loyalis' && (
               <Button
@@ -769,7 +792,30 @@ export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void
             </div>
           )}
 
-          {!data && loading ? (
+          {tab === 'satpam' && satpamError && (
+            <div role="alert" className="m-6 p-4 rounded-md bg-rose-50 border border-rose-100 text-sm font-semibold text-rose-600 flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2"><AlertCircle className="w-4 h-4 shrink-0" />{satpamError}</span>
+              <Button variant="outline" size="sm" className={OUTLINE_BUTTON} onClick={loadSatpam}>Coba lagi</Button>
+            </div>
+          )}
+          {tab === 'satpam' && !satpam && !satpamError && <SatpamTeamsSkeleton />}
+          {/* Kept mounted so unsaved moves survive a look at another tab. */}
+          {satpam && (
+            <div className={tab === 'satpam' ? undefined : 'hidden'}>
+              <SatpamTeamEditor
+                key={satpam.version}
+                data={satpam.data}
+                onSaved={(text) => {
+                  setMessage({ type: 'success', text });
+                  void loadSatpam();
+                  // The account forms keep their own copy of the teams.
+                  onChanged?.();
+                }}
+              />
+            </div>
+          )}
+
+          {tab === 'satpam' ? null : !data && loading ? (
             // First load: the table of the open tab, with placeholder rows.
             <div className="overflow-x-auto">
               <Table>

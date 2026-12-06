@@ -65,7 +65,7 @@ Read the linked doc before changing the area.
 - Account switching (Ganti Peran): `docs/features/account-switching.md`
 - Tugas Loyalis (to-do tasks for individual Loyalis), `/dashboard/tugas` and `/employee/tugas`: `docs/features/loyalis-tasks.md`
 - Interaksi Sosmed (which Loyalis engaged with HuMas's posts), `/dashboard/interaksi-sosmed`: `docs/features/social-interactions.md`
-- Master Kepala SatKer (several head accounts per SatKer, pages per account), `/dashboard/users?view=master`: `docs/features/satker-head-master.md`
+- Master Kepala SatKer (several head accounts per SatKer, pages per account, Satpam shift teams), `/dashboard/users?view=master`: `docs/features/satker-head-master.md`
 
 ## Agent skills
 

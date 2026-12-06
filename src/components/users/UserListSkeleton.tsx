@@ -74,6 +74,32 @@ export function MasterRowsSkeleton({ count = 5 }: { count?: number }) {
   );
 }
 
+/** Three shift team cards: header, Ketua, nine member rows. */
+export function SatpamTeamsSkeleton() {
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 p-6" aria-hidden="true">
+      {Array.from({ length: 3 }).map((_, team) => (
+        <div key={team} className="p-4 rounded-md bg-slate-50 border border-slate-100 space-y-3">
+          <div className="flex items-center justify-between">
+            <Bar className="h-3 w-16" />
+            <Bar className="h-4 w-20" />
+          </div>
+          <div className="h-14 rounded-md bg-slate-200/60 animate-pulse" />
+          <div className="h-9 rounded-md bg-slate-200/60 animate-pulse" />
+          <div className="space-y-1.5">
+            {Array.from({ length: 9 }).map((__, member) => (
+              <div key={member} className="h-11 rounded-sm border border-slate-200/80 bg-white px-3 flex items-center gap-2">
+                <Bar className="h-3 flex-1" />
+                <Bar className="h-6 w-24 bg-slate-100" />
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** A count placeholder for tab labels and totals while the first load runs. */
 export function CountSkeleton() {
   return <span aria-hidden="true" className="inline-block h-3 w-5 translate-y-0.5 rounded-sm bg-slate-200/80 animate-pulse" />;
