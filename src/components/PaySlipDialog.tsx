@@ -53,6 +53,14 @@ import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompens
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
 import { applySlipRefresh, diffSlipRefresh, type SlipRefreshPreview } from '@/lib/payroll/slipRefresh';
+import {
+  BPJS_CONTRIBUTION_START_PERIOD,
+  type BpjsContributionRequest,
+  type BpjsContributionReview,
+  type BpjsVerificationSelection,
+  type VerifiedBpjsContributions,
+} from '@/lib/payroll/bpjsContributionDetails';
+import PaySlipBpjsDetails, { VerifiedBpjsSection } from '@/components/PaySlipBpjsDetails';
 
 // ─── Types ─────────────────────────────────────────────────────
 
@@ -77,6 +85,7 @@ export interface SlipState {
   verifiedBy?: string;
   lockedBy?: string;
   lockedSnapshotHash?: string;
+  bpjsContributions?: VerifiedBpjsContributions;
   paymentBatchId?: string;
   bankReference?: string;
   emailSent?: boolean;
@@ -109,6 +118,9 @@ interface PaySlipDialogProps {
   onMarkPaid: (employeeId: string, bankReference: string, reason: string) => Promise<void>;
   onRequestCorrection: (employeeId: string, reason: string) => Promise<void>;
   onRefresh: (employeeId: string) => Promise<SlipRefreshPreview>;
+  loadBpjsContributions: (request: BpjsContributionRequest, signal: AbortSignal) => Promise<BpjsContributionReview>;
+  verifyBpjsContributions: (request: BpjsContributionRequest, revision: string,
+    selection: BpjsVerificationSelection) => Promise<BpjsContributionReview>;
   actorRole?: UserRole;
   uraianEntry?: UraianEntry; // from UraianGaji collection
   activeTab?: string;
@@ -191,6 +203,8 @@ export default function PaySlipDialog({
   onMarkPaid,
   onRequestCorrection,
   onRefresh,
+  loadBpjsContributions,
+  verifyBpjsContributions,
   actorRole,
   uraianEntry,
   activeTab = 'blue',
@@ -747,6 +761,20 @@ export default function PaySlipDialog({
                   <span className="text-xs font-semibold text-emerald-600 uppercase">Total Uraian</span>
                   <span className="text-sm font-bold text-emerald-700 tabular-nums">{formatIDR(totalEarnings)}</span>
                 </div>
+                {isImmutablePayrollStatus(slipState?.status) && slipState?.bpjsContributions && (
+                  <VerifiedBpjsSection details={slipState.bpjsContributions} />
+                )}
+                {open && sessionKey && localStatus === 'draft' && !isImmutablePayrollStatus(slipState?.status) &&
+                  periodToken >= BPJS_CONTRIBUTION_START_PERIOD && canVerifyPayroll(actorRole) && (
+                    <PaySlipBpjsDetails
+                      key={sessionKey + ':' + activeTab}
+                      employeeId={employee.employeeId || employee.id}
+                      period={periodToken}
+                      collar={isPekaryaTab ? 'pekarya' : 'loyalis'}
+                      loadDetails={loadBpjsContributions}
+                      verifyDetails={verifyBpjsContributions}
+                    />
+                  )}
               </div>
 
               {/* ─── Deductions (Potongan) ──────────────────────────── */}

@@ -18,7 +18,7 @@ async function main() {
     if (String(input) === process.env.KOPERASI_PAYROLL_BRIDGE_URL) {
       const command = JSON.parse(String(options?.body));
       if (command.action === 'apply') {
-        assert.equal(command.slipId, '2026_12_Loyalis_Ter');
+        assert.ok(['2026_12_Loyalis_Ter', '2026_12_BC_Bpjs'].includes(command.slipId));
         return Response.json({
           schemaVersion: 1, operationId: command.operationId, payrollPeriod: command.payrollPeriod,
           planHash: command.plan.planHash, status: 'not_applicable', loans: [],
@@ -200,8 +200,40 @@ async function main() {
     await terRef.set({ ...legacyDraft, taxes: [], totalTax: 0, taxApplied: false, netSalary: 8_500_000 });
     await terPeriodRef.set({
       attendanceStatus: 'closed',
-      payrollRosterSeal: { schemaVersion: 1, employeeIds: [terEmployee] },
+      payrollRosterSeal: { schemaVersion: 1, employeeIds: [terEmployee, 'BC_Bpjs'] },
     });
+    const { GET: getBpjs, POST: verifyBpjs } = await import('../src/app/api/payroll/bpjs-contributions/route');
+    const source = adminDb.doc('Employees_Loyalis/' + terEmployee + '/BpjsContributions/2026-12');
+    const contribution = {
+      schemaVersion: 1, employeeId: terEmployee, employeeCollection: 'Employees_Loyalis',
+      effectiveFromPeriod: '2026-12',
+      employmentContributions: { jkk: 7970, jkm: 9962, jht: { total: 189283.90 }, jp: { total: 99623.10 }, sourceTotal: 306839 },
+      healthContributions: { sourceTotal: 166039 },
+    };
+    await source.set(contribution);
+    const bpjsRequest = (employeeId: string, collar: string, body?: object) => new NextRequest(
+      'http://localhost/api/payroll/bpjs-contributions?' + new URLSearchParams({ period: '2026-12', employeeId, collar }),
+      body ? { headers, method: 'POST', body: JSON.stringify(body) } : { headers },
+    );
+    const preview = await getBpjs(bpjsRequest(terEmployee, 'loyalis'));
+    assert.equal(preview.status, 200);
+    const currentBpjs = await preview.json();
+    assert.equal(currentBpjs.verified, null);
+    assert.equal(currentBpjs.source.employment.total, 306839);
+    const selection = { employment: true, health: 'total', jkp: 'unknown' };
+    assert.equal((await verifyBpjs(bpjsRequest(terEmployee, 'loyalis', {
+      selection: { ...selection, health: 'shares' }, revision: currentBpjs.revision,
+    }))).status, 400);
+    await adminDb.doc('users/' + identity.localId).update({ role: 'loyalis' });
+    assert.equal((await verifyBpjs(bpjsRequest(terEmployee, 'loyalis', {
+      selection, revision: currentBpjs.revision,
+    }))).status, 403);
+    await adminDb.doc('users/' + identity.localId).update({ role: 'super_admin' });
+    const verifiedLoyalis = await verifyBpjs(bpjsRequest(terEmployee, 'loyalis', { selection, revision: currentBpjs.revision }));
+    assert.equal(verifiedLoyalis.status, 200, JSON.stringify(await verifiedLoyalis.clone().json()));
+    const verifiedBpjs = (await verifiedLoyalis.json()).verified;
+    assert.equal(verifiedBpjs.healthShares, null);
+    assert.deepEqual((await terRef.get()).data()?.earnings, beforeLock.earnings);
     const lock = { ...terTarget, action: 'verify_and_lock', reason: 'Verifikasi payroll TER' };
     const locked = await call('ter-lock-0004', lock);
     assert.equal(locked.status, 201, JSON.stringify(locked.data));
@@ -209,6 +241,11 @@ async function main() {
     assert.equal(finalized.totalTax, 86_000, 'an older draft cannot lock with missing TER');
     assert.equal(finalized.lockedSnapshot.totalTax, 86_000);
     assert.equal(finalized.lockedSnapshot.netSalary, 8_414_000);
+    assert.deepEqual(finalized.lockedSnapshot.bpjsContributions, verifiedBpjs);
+    assert.deepEqual(locked.data.slip.bpjsContributions, verifiedBpjs);
+    assert.equal((await verifyBpjs(bpjsRequest(terEmployee, 'loyalis', {
+      selection, revision: currentBpjs.revision,
+    }))).status, 409);
     assert.equal(finalized.ptkpStatus, 'K/2');
     assert.deepEqual(locked.data.slip.taxes, finalized.lockedSnapshot.taxes, 'dashboard gets the sealed tax rows');
     const lockRetry = await call('ter-lock-0004', lock);
@@ -217,6 +254,7 @@ async function main() {
     assert.deepEqual((await terRef.get()).data(), finalized, 'retry preserves the locked ledger');
 
     const { GET: readEmployeeSlip } = await import('../src/app/api/employee/loyalis-payslip/route');
+    await source.update({ 'employmentContributions.jht.total': 189000 });
     await terRef.update({ earnings: [{ label: 'Tunjangan', amount: 9_900_000 }], taxes: [] });
     const employeeSlip = await readEmployeeSlip(new NextRequest(
       `http://localhost/api/employee/loyalis-payslip?period=2026-12&employeeId=${terEmployee}`, { headers },
@@ -226,7 +264,57 @@ async function main() {
     assert.deepEqual(sealed.earnings, finalized.lockedSnapshot.earnings);
     assert.deepEqual(sealed.deductions, finalized.lockedSnapshot.deductions);
     assert.deepEqual(sealed.taxes, finalized.lockedSnapshot.taxes);
+    assert.deepEqual(sealed.bpjsContributions, verifiedBpjs, 'a later source edit never alters the locked breakdown');
     console.log('PASS Loyalis TER: automatic draft creation, zero-rate drafts, profile-based refresh, final lock and retry');
+
+    const pekaryaId = 'BC_Bpjs';
+    const pekarya = adminDb.doc('Employees_BlueCollar/' + pekaryaId);
+    await pekarya.set({ name: 'Pekarya Uji', employment: { jobCategory: 'PEKARYA' }, flags: { isActive: true } });
+    await pekarya.collection('BpjsContributions').doc('2026-12').set({
+      ...contribution, employeeId: pekaryaId, employeeCollection: 'Employees_BlueCollar',
+      employmentContributions: { ...contribution.employmentContributions, jht: { total: 189284 }, jp: { total: 0 }, sourceTotal: 207216 },
+      healthContributions: { sourceTotal: 166039, estimatedPpuBreakdown: {
+        statutoryEmployerShare: 132831.2, statutoryEmployeeShare: 33207.8, additionalFamilyShare: 0,
+      } },
+    });
+    const { prepareKoperasiPlanForDraft } = await import('../src/lib/server/payrollKoperasiSaga');
+    const blueTarget = { period: terPeriod, employeeId: pekaryaId, deductions: [], requestId: 'bpjs-blue-preview' };
+    const bluePlan = await prepareKoperasiPlanForDraft(blueTarget, {
+      role: 'super_admin', uid: identity.localId, email: null, displayName: 'Finance Uji', permittedCategories: [],
+    });
+    const blueSlip = adminDb.doc('PayrollSlipStates/' + terPeriod + '_' + pekaryaId);
+    await blueSlip.set({
+      employeeId: pekaryaId, period: terPeriod, status: 'draft', revision: 1,
+      earnings: [{ label: 'BPJS (Tunjangan)', amount: 207216 }], deductions: [], koperasiInstallmentPlan: bluePlan,
+    });
+    const blueReview = await (await getBpjs(bpjsRequest(pekaryaId, 'pekarya'))).json();
+    assert.equal(blueReview.source.employment.jp, 0);
+    assert.equal(blueReview.source.healthShares.additionalFamily, 0);
+    const blueSelection = { employment: true, health: 'shares', jkp: 'active' };
+    const blueVerified = await verifyBpjs(bpjsRequest(pekaryaId, 'pekarya', {
+      selection: blueSelection, revision: blueReview.revision,
+    }));
+    assert.equal(blueVerified.status, 200, JSON.stringify(await blueVerified.clone().json()));
+    assert.equal((await verifyBpjs(bpjsRequest(pekaryaId, 'pekarya', {
+      selection, revision: blueReview.revision,
+    }))).status, 409);
+    const blueLock = await call('bpjs-blue-lock-0001', { ...lock, employeeId: pekaryaId });
+    assert.equal(blueLock.status, 201, JSON.stringify(blueLock.data));
+    const blueFinal = (await blueSlip.get()).data()!;
+    assert.equal(blueFinal.lockedSnapshot.netSalary, 207216);
+    assert.equal(blueFinal.lockedSnapshot.bpjsContributions.jkp, 'active');
+    const { generatePaySlipPdf } = await import('../src/utils/generatePaySlipPdf');
+    for (const [isLoyalis, saved] of [[true, finalized], [false, blueFinal]] as const) {
+      const pdf = generatePaySlipPdf({
+        employeeName: 'Pegawai Uji', employeeNo: 1, period: 'Desember 2026', jobCategory: isLoyalis ? 'Loyalis' : 'PEKARYA',
+        earnings: saved.lockedSnapshot.earnings, deductions: saved.lockedSnapshot.deductions,
+        bpjsContributions: saved.lockedSnapshot.bpjsContributions, isLoyalis,
+      }, false).output();
+      assert.match(pdf, /RINCIAN IURAN BPJS/);
+      assert.ok(pdf.includes('Jaminan Hari Tua') && pdf.includes('Jaminan Pensiun'));
+      assert.equal(pdf.includes('BPJS Kesehatan pemberi kerja'), !isLoyalis);
+    }
+    console.log('PASS BPJS: closed drafts, authorization, missing shares, stale verification, both lock snapshots, employee read, and PDFs');
 
     const eventPeriod = '2027-01';
     const eventEmployee = 'Loyalis_Vakasi_Ter';

@@ -48,6 +48,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { generatePaySlipPdf, PaySlipField, PaySlipData } from '@/utils/generatePaySlipPdf';
+import { VerifiedBpjsSection } from '@/components/PaySlipBpjsDetails';
 import {
   PAYROLL_TAX_THRESHOLD,
   normalizeTaxFields,
@@ -977,7 +978,7 @@ export default function EmployeePayslipPage() {
           const shownSlip = isFinal || roleStr !== 'loyalis' ? historySlip : null;
           setPekaryaHistoryMonth(true);
           setEmployeeData(source);
-          setConfirmedSlip(isFinal ? historySlip : null);
+          setConfirmedSlip(isFinal && historySlip ? readPayrollSlipLedger(historySlip) : null);
           setIsConfirmed(isFinal);
           setCalculatedEarnings(shownSlip ? normalizeSlipFields(shownSlip.earnings) : []);
           setCalculatedDeductions(shownSlip ? normalizeSlipFields(shownSlip.deductions) : []);
@@ -1708,6 +1709,7 @@ export default function EmployeePayslipPage() {
       earnings: earnings,
       deductions: deductions,
       taxes: taxes,
+      bpjsContributions: confirmedSlip?.bpjsContributions,
       taxMethod: confirmedSlip?.taxMethod,
       ptkpStatus: confirmedSlip?.ptkpStatus,
       terCategory: confirmedSlip?.terCategory,
@@ -2083,6 +2085,10 @@ export default function EmployeePayslipPage() {
                   </div>
                 )}
               </div>
+
+              {isConfirmed && confirmedSlip?.bpjsContributions && (
+                <VerifiedBpjsSection details={confirmedSlip.bpjsContributions} />
+              )}
 
               {/* NET SALARY CARD BOX */}
               <div className="py-6 px-4 sm:px-6 bg-gradient-to-r from-indigo-50/40 via-indigo-50/70 to-purple-50/40 border border-indigo-100/80 rounded-md flex flex-col md:flex-row items-center justify-between gap-4 my-6">

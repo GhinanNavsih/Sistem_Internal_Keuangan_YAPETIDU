@@ -102,6 +102,11 @@ import {
   authenticatedJson,
   createFinancialRequestId,
 } from '@/lib/payroll/client';
+import type {
+  BpjsContributionRequest,
+  BpjsContributionReview,
+  BpjsVerificationSelection,
+} from '@/lib/payroll/bpjsContributionDetails';
 import type { LoyalisPresenceDocument } from '@/lib/payroll/loyalisPresencePay';
 import {
   defaultPayrollPeriodToken,
@@ -254,6 +259,7 @@ function readPayrollSlipState(data: DocumentData): SlipState {
     ptkpStatus: ledger.ptkpStatus,
     terCategory: ledger.terCategory,
     terRate: ledger.terRate,
+    bpjsContributions: ledger.bpjsContributions,
     generatedAt: data.generatedAt,
     lockedAt: data.lockedAt || data.confirmedAt,
     emailSent: data.emailSent || false,
@@ -297,6 +303,23 @@ async function fetchLoyalisPresence(period: string, reconcile = false) {
     reconcile ? { method: 'POST', body: JSON.stringify({ period }) } : undefined,
   );
   return result.presence;
+}
+
+async function fetchBpjsContributions({ employeeId, period, collar }: BpjsContributionRequest, signal: AbortSignal) {
+  const params = new URLSearchParams({ employeeId, period, collar });
+  return authenticatedJson<BpjsContributionReview>('/api/payroll/bpjs-contributions?' + params, { signal });
+}
+
+async function verifyBpjsContributions(
+  { employeeId, period, collar }: BpjsContributionRequest,
+  revision: string,
+  selection: BpjsVerificationSelection,
+) {
+  const params = new URLSearchParams({ employeeId, period, collar });
+  return authenticatedJson<BpjsContributionReview>(
+    '/api/payroll/bpjs-contributions?' + params,
+    { method: 'POST', body: JSON.stringify({ revision, selection }) },
+  );
 }
 
 export default function PayrollValidationDashboard() {
@@ -1585,6 +1608,7 @@ export default function PayrollValidationDashboard() {
       earnings: fields.earnings,
       deductions: fields.deductions,
       taxes: fields.taxes || [],
+      bpjsContributions: isTransferEligibleStatus(slip?.status) ? slip?.bpjsContributions : undefined,
       taxMethod: slip?.taxMethod === 'legacy_5pct' ? 'legacy_flat_5_percent' : slip?.taxMethod,
       ptkpStatus: slip?.ptkpStatus,
       terCategory: slip?.terCategory,
@@ -3975,6 +3999,8 @@ export default function PayrollValidationDashboard() {
         onMarkPaid={handleMarkPaid}
         onRequestCorrection={handleSlipCorrectionRequest}
         onRefresh={handleSlipRefresh}
+        loadBpjsContributions={fetchBpjsContributions}
+        verifyBpjsContributions={verifyBpjsContributions}
         actorRole={profile?.role}
         activeTab={payrollCollar}
         uraianEntry={(() => {

@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { MoneyField } from '@/lib/payroll/domain';
+import { bpjsContributionRows, bpjsPeriodLabel, type VerifiedBpjsContributions } from '@/lib/payroll/bpjsContributionDetails';
 import { LOGO_YAPETIDU_BASE64, LOGO_UNIPDU_BASE64 } from './logoConstants';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
 import { explainFamilyAllowance } from '@/lib/payroll/familyAllowanceSnapshot';
@@ -26,6 +27,7 @@ export interface PaySlipData {
    * which case the block is omitted entirely and the document is unchanged.
    */
   taxes?: PaySlipField[];
+  bpjsContributions?: VerifiedBpjsContributions;
   taxMethod?: 'ter' | 'legacy_flat_5_percent';
   ptkpStatus?: string;
   terCategory?: string;
@@ -877,6 +879,25 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
   }
 
   drawPageHeader();
+
+  if (data.bpjsContributions) {
+    const details = data.bpjsContributions;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(40);
+    doc.text('RINCIAN IURAN BPJS', startX, y);
+    y += 5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.text('Terverifikasi untuk ' + bpjsPeriodLabel(details.period), startX, y);
+    y += 5;
+    for (const { label, value } of bpjsContributionRows(details)) {
+      doc.text(label, startX + 2, y);
+      doc.text(value, startX + tableWidth - 2, y, { align: 'right' });
+      y += 4.5;
+    }
+    y += 5;
+  }
 
   // Extract all amounts from data.earnings / data.deductions for calculations
   const gapokVal = earnings.find((e) => e.label.toUpperCase() === 'GAJI POKOK')?.amount || 0;

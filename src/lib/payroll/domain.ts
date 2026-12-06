@@ -1,3 +1,5 @@
+import type { VerifiedBpjsContributions } from './bpjsContributionDetails';
+
 export const PAYROLL_TIME_ZONE = 'Asia/Jakarta';
 export const SATPAM_HOLIDAY_CALENDAR_VERSION = 'ID-UNIPDU-2026-V1';
 
@@ -138,6 +140,7 @@ export interface PayrollSlipStateDocument {
   lockedBy?: string;
   lockedSnapshotHash?: string;
   lockedSnapshot?: unknown;
+  bpjsContributions?: VerifiedBpjsContributions;
   paymentBatchId?: string;
   paymentCreatedAt?: unknown;
   paymentCreatedBy?: string;
@@ -157,7 +160,7 @@ export interface PayrollSlipStateDocument {
 
 export type PayrollLockLedger = Pick<PayrollSlipStateDocument,
   'earnings' | 'deductions' | 'taxes' | 'taxApplied' | 'taxMethod' |
-  'ptkpStatus' | 'terCategory' | 'terRate' | 'revision'>;
+  'ptkpStatus' | 'terCategory' | 'terRate' | 'revision' | 'bpjsContributions'>;
 
 /** Immutable audit evidence captured from the original image before upload compression. */
 export interface PhotoAuditMetadata {
@@ -1030,5 +1033,6 @@ export function readPayrollSlipLedger<T extends Omit<PayrollSlipStateDocument, '
     totalDeductions: snapshot.totalDeductions ?? slip.totalDeductions,
     totalTax: snapshot.totalTax ?? slip.totalTax,
     netSalary: snapshot.netSalary ?? slip.netSalary,
+    bpjsContributions: snapshot.bpjsContributions,
   };
 }

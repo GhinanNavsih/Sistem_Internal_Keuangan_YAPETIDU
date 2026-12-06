@@ -10,6 +10,8 @@ import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompens
 import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
 import { createFamilyAllowanceSnapshot } from '@/lib/payroll/familyAllowanceSnapshot';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
+import { BPJS_CONTRIBUTION_START_PERIOD } from '@/lib/payroll/bpjsContributionDetails';
+import { bpjsVerificationRef, readBpjsVerification } from '@/lib/server/bpjsContributions';
 import { AuthenticatedProfile, HttpError } from '@/lib/server/auth';
 import {
   applyKoperasiInstallmentPlan,
@@ -157,11 +159,11 @@ function lockResult(
   receipt: KoperasiProgressionReceipt,
   idempotent: boolean,
 ) {
-  const { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision } =
+  const { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision, bpjsContributions } =
     readPayrollSlipLedger(slip);
   return {
     slipId, status: 'locked' as const, idempotent, koperasi: receipt,
-    slip: { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision },
+    slip: { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision, bpjsContributions },
   };
 }
 
@@ -383,6 +385,13 @@ export async function verifyAndLockWithKoperasi(command: PayrollCommandLike, act
       !blueSnapshot.exists && loyalisSnapshot.exists
         ? { employee: loyalisSnapshot.data(), period: command.period, ptkpStatus: savedTerPtkpStatus(before) }
         : undefined);
+    const bpjsPeriod = command.period.replace('_', '-');
+    const bpjsVerification = bpjsPeriod >= BPJS_CONTRIBUTION_START_PERIOD
+      ? await transaction.get(bpjsVerificationRef(command.employeeId, bpjsPeriod))
+      : null;
+    const bpjsContributions = readBpjsVerification(
+      bpjsVerification?.data(), (blueSnapshot.exists ? blueSnapshot : loyalisSnapshot).ref, bpjsPeriod,
+    );
     const now = admin.firestore.FieldValue.serverTimestamp();
     const immutableSnapshot = {
       // v5 adds the `taxes` category and its `totalTax`; a v4 snapshot has
@@ -391,6 +400,7 @@ export async function verifyAndLockWithKoperasi(command: PayrollCommandLike, act
       employeeId: before.employeeId,
       period: before.period,
       ...amounts,
+      ...(bpjsContributions ? { bpjsContributions } : {}),
       ...(loyalisSnapshot.exists ? {
         familyAllowanceSnapshot: createFamilyAllowanceSnapshot(
           loyalisSnapshot.data()?.family_allowance_metrics,
