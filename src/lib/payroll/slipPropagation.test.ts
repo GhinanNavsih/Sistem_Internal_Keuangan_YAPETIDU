@@ -108,19 +108,34 @@ test('owned rows are appended when new and removed when the profile drops them',
   ]);
 });
 
-test('editing or clearing T. Developer replaces or removes the row on draft propagation', () => {
+test('editing or clearing Developer replaces or removes the row on draft propagation', () => {
   const fresh = (amount: number) => buildInitialEarnings({ t_developer: amount }, 4_000_000, 'loyalis');
   const stored = [...fresh(450_000), { label: 'Revisi Gaji', amount: 100_000 }];
   const { merged: updated, changes } = mergeProfileOwnedFields(stored, fresh(500_000), 'earnings');
   assert.deepEqual(changes, [
-    { kind: 'earnings', label: 'T. Developer', oldValue: 450_000, newValue: 500_000 },
+    { kind: 'earnings', label: 'Developer', oldValue: 450_000, newValue: 500_000 },
   ]);
   const cleared = mergeProfileOwnedFields(updated, fresh(0), 'earnings');
   assert.deepEqual(cleared.changes, [
-    { kind: 'earnings', label: 'T. Developer', oldValue: 500_000, newValue: null },
+    { kind: 'earnings', label: 'Developer', oldValue: 500_000, newValue: null },
   ]);
   assert.deepEqual(cleared.merged, [...fresh(0), { label: 'Revisi Gaji', amount: 100_000 }]);
   assert.equal(isPayRelevantChange(['t_developer']), true);
+
+  // Legacy saved drafts that still carry the older "T. Developer" label are migrated instead of duplicated.
+  const legacyStored = [
+    ...buildInitialEarnings({}, 4_000_000, 'loyalis'),
+    { label: 'T. Developer', amount: 450_000 },
+  ];
+  const migrated = mergeProfileOwnedFields(legacyStored, fresh(450_000), 'earnings');
+  assert.deepEqual(
+    migrated.merged.filter((field) => field.label.toLowerCase().includes('developer')),
+    [{ label: 'Developer', amount: 450_000 }],
+  );
+  assert.deepEqual(migrated.changes, [
+    { kind: 'earnings', label: 'T. Developer', oldValue: 450_000, newValue: null },
+    { kind: 'earnings', label: 'Developer', oldValue: null, newValue: 450_000 },
+  ]);
 });
 
 test('the label allowlist fails closed', () => {

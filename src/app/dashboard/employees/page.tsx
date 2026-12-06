@@ -1703,7 +1703,7 @@ export default function EmployeesPage() {
         }
         if (activeTab === 'loyalis' && editingEmployee && employeeWritePayload.t_developer !== undefined &&
             latest.data()?.t_developer !== editingEmployee.t_developer) {
-          throw new Error('T. Developer telah berubah. Muat ulang data sebelum menyimpan.');
+          throw new Error(`${DEVELOPER_ALLOWANCE_LABEL} telah berubah. Muat ulang data sebelum menyimpan.`);
         }
         if (activeTab === 'blue' && editingEmployee && (
             latest.data()?.employment?.jobCategory !== editingEmployee.employment?.jobCategory ||

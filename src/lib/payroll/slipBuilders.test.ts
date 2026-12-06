@@ -65,10 +65,10 @@ test('Loyalis earnings derive from the profile and the pay rules', () => {
   assert.equal(amountOf(earnings, 'Instruksional'), 300_000);
 });
 
-test('T. Developer adds to Loyalis earnings only when it has a positive amount', () => {
+test('Developer adds to Loyalis earnings only when it has a positive amount', () => {
   const baseline = buildInitialEarnings({}, 4_000_000, 'loyalis');
   const earnings = buildInitialEarnings({ t_developer: 450_000 }, 4_000_000, 'loyalis');
-  assert.equal(amountOf(earnings, 'T. Developer'), 450_000);
+  assert.equal(amountOf(earnings, 'Developer'), 450_000);
   assert.equal(
     calculatePayrollTotals(earnings, []).totalEarnings,
     calculatePayrollTotals(baseline, []).totalEarnings + 450_000,
@@ -76,7 +76,7 @@ test('T. Developer adds to Loyalis earnings only when it has a positive amount',
   for (const amount of [undefined, null, 0]) {
     assert.deepEqual(buildInitialEarnings({ t_developer: amount }, 4_000_000, 'loyalis'), baseline);
   }
-  assert.equal(amountOf(buildInitialEarnings({ t_developer: 450_000 }, 4_000_000, 'blue'), 'T. Developer'), undefined);
+  assert.equal(amountOf(buildInitialEarnings({ t_developer: 450_000 }, 4_000_000, 'blue'), 'Developer'), undefined);
 });
 
 test('a Loyalis slip leaves out Instruksional when its amount is missing or zero', () => {

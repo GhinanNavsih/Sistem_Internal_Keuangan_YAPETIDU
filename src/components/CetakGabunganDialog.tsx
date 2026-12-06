@@ -14,6 +14,7 @@ import { FileText, Printer } from 'lucide-react';
 import { generateGabunganPdf, type GabunganRow } from '@/utils/generateGabunganPdf';
 import { sumSlipFields, type DashboardSlipData } from '@/lib/payroll/dashboardSlipData';
 import { isImmutablePayrollStatus } from '@/lib/payroll/domain';
+import { isDeveloperAllowanceLabel } from '@/lib/payroll/developerAllowance';
 import { normalizeLabel } from '@/lib/payroll/slipPropagation';
 
 interface EmployeeRow {
@@ -41,7 +42,7 @@ const STAFF_EARNING_LABELS = new Set([
   'Gaji Pokok', 'Gapok', 'T. Keluarga', 'Tunjangan Keluarga', 'T. Fungsional', 'Tunjangan Fungsional',
   'Kepangkatan', 'Tunjangan Kepangkatan', 'T. Hari Tua', 'Tabungan Hari Tua',
   'T. BPJS TK', 'BPJS Tenaga Kerja', 'BPJS TK', 'T. BPJS KES', 'BPJS Kesehatan', 'BPJS KES',
-  'Beras', 'Tunjangan Beras', 'T. Developer', 'Presensi', 'Vakasi Jam', 'Uang Presensi',
+  'Beras', 'Tunjangan Beras', 'Presensi', 'Vakasi Jam', 'Uang Presensi',
   'Bonus Presensi', 'Uang Kehadiran',
 ].map(normalizeLabel));
 
@@ -92,7 +93,7 @@ export default function CetakGabunganDialog({
         return key.startsWith('struktural:') || key === 'tunjangan jabatan';
       }));
       const vakasiPimpinanStaf = sumSlipFields(earnings.filter(({ label }) =>
-        STAFF_EARNING_LABELS.has(normalizeLabel(label))));
+        STAFF_EARNING_LABELS.has(normalizeLabel(label)) || isDeveloperAllowanceLabel(label)));
       const potonganGaji = sumSlipFields(deductions);
       const pajak = sumSlipFields(taxes);
 
