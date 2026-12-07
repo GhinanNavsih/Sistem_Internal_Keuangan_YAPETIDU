@@ -55,12 +55,12 @@ import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowanc
 import { applySlipRefresh, diffSlipRefresh, type SlipRefreshPreview } from '@/lib/payroll/slipRefresh';
 import {
   BPJS_CONTRIBUTION_START_PERIOD,
+  socialPayrollLabel,
+  type BpjsContributionDetails,
   type BpjsContributionRequest,
-  type BpjsContributionReview,
-  type BpjsVerificationSelection,
-  type VerifiedBpjsContributions,
+  type BpjsContributionSnapshot,
 } from '@/lib/payroll/bpjsContributionDetails';
-import PaySlipBpjsDetails, { VerifiedBpjsSection } from '@/components/PaySlipBpjsDetails';
+import PaySlipBpjsDetails, { BpjsDetailsSection } from '@/components/PaySlipBpjsDetails';
 
 // ─── Types ─────────────────────────────────────────────────────
 
@@ -85,7 +85,7 @@ export interface SlipState {
   verifiedBy?: string;
   lockedBy?: string;
   lockedSnapshotHash?: string;
-  bpjsContributions?: VerifiedBpjsContributions;
+  bpjsContributions?: BpjsContributionSnapshot;
   paymentBatchId?: string;
   bankReference?: string;
   emailSent?: boolean;
@@ -118,9 +118,7 @@ interface PaySlipDialogProps {
   onMarkPaid: (employeeId: string, bankReference: string, reason: string) => Promise<void>;
   onRequestCorrection: (employeeId: string, reason: string) => Promise<void>;
   onRefresh: (employeeId: string) => Promise<SlipRefreshPreview>;
-  loadBpjsContributions: (request: BpjsContributionRequest, signal: AbortSignal) => Promise<BpjsContributionReview>;
-  verifyBpjsContributions: (request: BpjsContributionRequest, revision: string,
-    selection: BpjsVerificationSelection) => Promise<BpjsContributionReview>;
+  loadBpjsContributions: (request: BpjsContributionRequest, signal: AbortSignal) => Promise<BpjsContributionDetails | null>;
   actorRole?: UserRole;
   uraianEntry?: UraianEntry; // from UraianGaji collection
   activeTab?: string;
@@ -204,7 +202,6 @@ export default function PaySlipDialog({
   onRequestCorrection,
   onRefresh,
   loadBpjsContributions,
-  verifyBpjsContributions,
   actorRole,
   uraianEntry,
   activeTab = 'blue',
@@ -236,6 +233,8 @@ export default function PaySlipDialog({
 
   const [localStatus, setLocalStatus] = useState<SlipStatus>('draft');
   const localIsLocked = localStatus !== 'draft' || periodClosed;
+  const expandSocialNames = Boolean(slipState?.bpjsContributions) ||
+    (!isImmutablePayrollStatus(slipState?.status) && periodToken >= BPJS_CONTRIBUTION_START_PERIOD);
   const automaticLoyalisTer = activeTab === 'loyalis' && usesAutomaticLoyalisTer(periodToken);
 
   // Preview gating applies to Pekarya only; Loyalis keeps its own flow.
@@ -723,7 +722,7 @@ export default function PaySlipDialog({
                   {earnings.map((item, idx) => (
                     <div key={idx} className="flex items-center gap-2 group">
                       <Input
-                        value={item.label}
+                        value={socialPayrollLabel(item.label, expandSocialNames)}
                         onChange={(e) => updateField('earnings', idx, 'label', (e.target as HTMLInputElement).value)}
                         placeholder="Nama"
                         disabled={localIsLocked || saving || refreshLoading}
@@ -762,7 +761,7 @@ export default function PaySlipDialog({
                   <span className="text-sm font-bold text-emerald-700 tabular-nums">{formatIDR(totalEarnings)}</span>
                 </div>
                 {isImmutablePayrollStatus(slipState?.status) && slipState?.bpjsContributions && (
-                  <VerifiedBpjsSection details={slipState.bpjsContributions} />
+                  <BpjsDetailsSection details={slipState.bpjsContributions} />
                 )}
                 {open && sessionKey && localStatus === 'draft' && !isImmutablePayrollStatus(slipState?.status) &&
                   periodToken >= BPJS_CONTRIBUTION_START_PERIOD && canVerifyPayroll(actorRole) && (
@@ -772,7 +771,6 @@ export default function PaySlipDialog({
                       period={periodToken}
                       collar={isPekaryaTab ? 'pekarya' : 'loyalis'}
                       loadDetails={loadBpjsContributions}
-                      verifyDetails={verifyBpjsContributions}
                     />
                   )}
               </div>
@@ -802,7 +800,7 @@ export default function PaySlipDialog({
                   {deductions.map((item, idx) => (
                     <div key={idx} className="flex items-center gap-2 group">
                       <Input
-                        value={item.label}
+                        value={socialPayrollLabel(item.label, expandSocialNames)}
                         onChange={(e) => updateField('deductions', idx, 'label', (e.target as HTMLInputElement).value)}
                         placeholder="Nama"
                         disabled={localIsLocked || saving || refreshLoading}

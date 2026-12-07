@@ -102,11 +102,8 @@ import {
   authenticatedJson,
   createFinancialRequestId,
 } from '@/lib/payroll/client';
-import type {
-  BpjsContributionRequest,
-  BpjsContributionReview,
-  BpjsVerificationSelection,
-} from '@/lib/payroll/bpjsContributionDetails';
+import { fetchPayslipBpjs } from '@/lib/payroll/bpjsContributionClient';
+import { BPJS_CONTRIBUTION_START_PERIOD } from '@/lib/payroll/bpjsContributionDetails';
 import type { LoyalisPresenceDocument } from '@/lib/payroll/loyalisPresencePay';
 import {
   defaultPayrollPeriodToken,
@@ -304,23 +301,6 @@ async function fetchLoyalisPresence(period: string, reconcile = false) {
     reconcile ? { method: 'POST', body: JSON.stringify({ period }) } : undefined,
   );
   return result.presence;
-}
-
-async function fetchBpjsContributions({ employeeId, period, collar }: BpjsContributionRequest, signal: AbortSignal) {
-  const params = new URLSearchParams({ employeeId, period, collar });
-  return authenticatedJson<BpjsContributionReview>('/api/payroll/bpjs-contributions?' + params, { signal });
-}
-
-async function verifyBpjsContributions(
-  { employeeId, period, collar }: BpjsContributionRequest,
-  revision: string,
-  selection: BpjsVerificationSelection,
-) {
-  const params = new URLSearchParams({ employeeId, period, collar });
-  return authenticatedJson<BpjsContributionReview>(
-    '/api/payroll/bpjs-contributions?' + params,
-    { method: 'POST', body: JSON.stringify({ revision, selection }) },
-  );
 }
 
 export default function PayrollValidationDashboard() {
@@ -4001,8 +3981,7 @@ export default function PayrollValidationDashboard() {
         onMarkPaid={handleMarkPaid}
         onRequestCorrection={handleSlipCorrectionRequest}
         onRefresh={handleSlipRefresh}
-        loadBpjsContributions={fetchBpjsContributions}
-        verifyBpjsContributions={verifyBpjsContributions}
+        loadBpjsContributions={fetchPayslipBpjs}
         actorRole={profile?.role}
         activeTab={payrollCollar}
         uraianEntry={(() => {
@@ -4555,14 +4534,24 @@ export default function PayrollValidationDashboard() {
             <button
               type="button"
               disabled={sendingSingleEmail}
-              onClick={() => {
+              onClick={async () => {
                 if (!selectedEmployee) return;
-                const slipData = buildPaySlipDocument(
-                  selectedEmployee,
-                  buildFreshSlipData(selectedEmployee),
-                );
-                generatePaySlipPdf(slipData, true);
-                setCetakKirimOpen(false);
+                try {
+                  const slip = slipStates[selectedEmployee.id];
+                  const slipData = buildPaySlipDocument(selectedEmployee, buildFreshSlipData(selectedEmployee));
+                  const period = currentPekaryaPreviewPeriod;
+                  if (period >= BPJS_CONTRIBUTION_START_PERIOD && !isTransferEligibleStatus(slip?.status)) {
+                    const details = await fetchPayslipBpjs({
+                      employeeId: selectedEmployee.id, period,
+                      collar: payrollCollar === 'loyalis' ? 'loyalis' : 'pekarya',
+                    });
+                    slipData.bpjsContributions = details ? { ...details, period } : undefined;
+                  }
+                  generatePaySlipPdf(slipData, true);
+                  setCetakKirimOpen(false);
+                } catch {
+                  setNotification({ show: true, type: 'error', message: 'Rincian iuran gagal dimuat. Coba cetak kembali.' });
+                }
               }}
               className="group flex items-start gap-4 p-4 rounded-md border border-slate-100 bg-slate-50/40 hover:bg-slate-100 hover:border-slate-300 transition-all duration-200 text-left outline-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >

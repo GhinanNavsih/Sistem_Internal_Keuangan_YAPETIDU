@@ -10,8 +10,8 @@ import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompens
 import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
 import { createFamilyAllowanceSnapshot } from '@/lib/payroll/familyAllowanceSnapshot';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
-import { BPJS_CONTRIBUTION_START_PERIOD } from '@/lib/payroll/bpjsContributionDetails';
-import { bpjsVerificationRef, readBpjsVerification } from '@/lib/server/bpjsContributions';
+import { BPJS_CONTRIBUTION_START_PERIOD, emptyBpjsContributions } from '@/lib/payroll/bpjsContributionDetails';
+import { bpjsContributionQuery, readBpjsContributionSource } from '@/lib/server/bpjsContributions';
 import { AuthenticatedProfile, HttpError } from '@/lib/server/auth';
 import {
   applyKoperasiInstallmentPlan,
@@ -386,12 +386,14 @@ export async function verifyAndLockWithKoperasi(command: PayrollCommandLike, act
         ? { employee: loyalisSnapshot.data(), period: command.period, ptkpStatus: savedTerPtkpStatus(before) }
         : undefined);
     const bpjsPeriod = command.period.replace('_', '-');
-    const bpjsVerification = bpjsPeriod >= BPJS_CONTRIBUTION_START_PERIOD
-      ? await transaction.get(bpjsVerificationRef(command.employeeId, bpjsPeriod))
+    const employeeRef = (blueSnapshot.exists ? blueSnapshot : loyalisSnapshot).ref;
+    const bpjsSource = bpjsPeriod >= BPJS_CONTRIBUTION_START_PERIOD
+      ? await transaction.get(bpjsContributionQuery(employeeRef, bpjsPeriod))
       : null;
-    const bpjsContributions = readBpjsVerification(
-      bpjsVerification?.data(), (blueSnapshot.exists ? blueSnapshot : loyalisSnapshot).ref, bpjsPeriod,
-    );
+    const bpjsContributions = bpjsSource ? {
+      ...(readBpjsContributionSource(bpjsSource.docs[0], employeeRef) ?? emptyBpjsContributions(bpjsPeriod)),
+      period: bpjsPeriod,
+    } : null;
     const now = admin.firestore.FieldValue.serverTimestamp();
     const immutableSnapshot = {
       // v5 adds the `taxes` category and its `totalTax`; a v4 snapshot has

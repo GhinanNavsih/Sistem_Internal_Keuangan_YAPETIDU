@@ -21,7 +21,7 @@ const { act } = React;
 const T = globalThis.__payrollRefreshTest = {};
 globalThis.alert = text => T.alerts.push(text);
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'payroll-refresh-test-'));
-let PaySlipDialog, BulkProbe, ClosePeriodProbe, app;
+let PaySlipDialog, EmployeeBpjsEditor, BulkProbe, ClosePeriodProbe, app;
 const fields = amount => [{ label: 'Gaji Pokok', amount }];
 const clone = structuredClone;
 function reset() { Object.assign(T, { writes: [], alerts: [], states: {}, changes: [], errors: {}, notification: null, closed: false, period: '2026_11', errorsUI: {}, gate: null }); }
@@ -48,6 +48,17 @@ before(async () => {
       b.onLoad({ filter: /.*/, namespace: 'pdf' }, () => ({ contents: 'exports.generatePaySlipPdf=async()=>{};', loader: 'js' }));
     }}] });
   PaySlipDialog = require(path.join(directory, 'dialog.cjs')).default;
+  await build({ stdin: { contents: sourceAtRevision('src/components/EmployeeBpjsEditor.tsx'), loader: 'tsx', resolveDir: rootDir },
+    bundle: true, packages: 'external', platform: 'node', format: 'cjs', outfile: path.join(directory, 'benefits.cjs'),
+    tsconfig: path.join(rootDir, 'tsconfig.json'), plugins: [{ name: 'benefits-fixture', setup(b) {
+      b.onResolve({ filter: /^@\/components\/ui\// }, args => ({ path: args.path, namespace: 'ui' }));
+      b.onLoad({ filter: /.*/, namespace: 'ui' }, () => ({ contents: ui, loader: 'js', resolveDir: rootDir }));
+      b.onResolve({ filter: /^@\/lib\/payroll\/client$/ }, args => ({ path: args.path, namespace: 'client' }));
+      b.onLoad({ filter: /.*/, namespace: 'client' }, () => ({
+        contents: 'exports.authenticatedJson=(...args)=>globalThis.__payrollRefreshTest.bpjsRequest(...args);', loader: 'js',
+      }));
+    }}] });
+  EmployeeBpjsEditor = require(path.join(directory, 'benefits.cjs')).default;
   await build({ stdin: { contents: `import React,{useState,useRef} from 'react';
     import {normalizeTaxFields} from '@/lib/payroll/payrollTax';
     import {applySlipRefresh,refreshFieldKey} from '@/lib/payroll/slipRefresh';
@@ -191,9 +202,7 @@ function props(overrides = {}) {
     slipState: { status: 'draft', earnings: fields(1000000), deductions: [], taxes: [], revision: 1 },
     activeTab: 'loyalis', vakasiTambahanList: [], customColumns: [], actorRole: 'super_admin',
     onOpenChange: () => {}, onRefresh: async () => ({ earnings: fields(2000000), deductions: [] }),
-    loadBpjsContributions: async () => ({
-      source: null, verified: null, revision: null, selection: { employment: false, health: 'none', jkp: 'unknown' },
-    }),
+    loadBpjsContributions: async () => null,
     onSave: async (employeeId, earnings, deductions) => { T.writes.push({ employeeId, earnings: clone(earnings), deductions: clone(deductions) }); },
     ...overrides };
 }
@@ -202,50 +211,72 @@ function change(employeeId) {
     freshEarnings: fields(2000000), freshDeductions: [],
     diffs: [{ type: 'earnings', label: 'Gaji Pokok', oldValue: 1000000, newValue: 2000000 }] };
 }
-test('Finance verifies BPJS on a sealed draft and locked slips show the captured details', async () => {
+test('Draft and locked slips show individual social contributions without another verification step', async () => {
   reset();
   const earnings = [{ label: 'T. BPJS TK', amount: 207216 }];
   const load = [];
   const source = { effectiveFromPeriod: '2026-12',
     employment: { jkk: 7970, jkm: 9962, jht: 189283.9, jp: 99623.1, total: 306839 },
     healthShares: null, healthTotal: 166039, jkp: 'unknown' };
-  const selection = { employment: false, health: 'none', jkp: 'unknown' };
-  const verified = { ...source, period: '2026-12', healthTotal: null };
-  const verify = [];
+  const captured = { ...source, period: '2026-12', healthTotal: null };
   const input = props({
     period: 'Desember 2026', periodToken: '2026-12', periodClosed: true,
     slipState: { status: 'draft', earnings, deductions: [], revision: 1 },
     loadBpjsContributions: async (request) => {
       load.push(request);
-      return { source, selection, verified: null, revision: 'v1' };
-    },
-    verifyBpjsContributions: async (request, revision, nextSelection) => {
-      verify.push({ request, revision, nextSelection });
-      return { source, selection: nextSelection, verified, revision: 'v2' };
+      return source;
     },
   });
   try {
     await mount(PaySlipDialog, input);
-    const section = document.querySelector('[aria-label="Rincian Iuran BPJS"]');
+    const section = document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]');
     assert.match(section.textContent, /Jaminan Hari Tua.*189\.283,9/);
     assert.match(section.textContent, /Jaminan Pensiun.*99\.623,1/);
     assert.ok([...document.querySelectorAll('input')].some(i => i.value === '207.216'));
     assert.deepEqual(load, [{ employeeId: 'a', period: '2026-12', collar: 'loyalis' }]);
-    await act(async () => section.querySelector('input[type="checkbox"]').click());
-    await click('Simpan verifikasi iuran');
-    assert.deepEqual(verify, [{ request: load[0], revision: 'v1', nextSelection: { ...selection, employment: true } }]);
-    assert.match(section.textContent, /Verifikasi iuran disimpan/);
+    assert.doesNotMatch(section.textContent, /BPJS|JHT|JKM|Verifikasi/);
+    assert.equal(section.querySelector('input'), null);
     await act(async () => app.render(React.createElement(PaySlipDialog, {
-      ...input, slipState: { ...input.slipState, status: 'locked', revision: 2, bpjsContributions: verified },
+      ...input, slipState: { ...input.slipState, status: 'locked', revision: 2, bpjsContributions: captured },
     })));
-    assert.match(document.querySelector('[aria-label="Rincian Iuran BPJS"]').textContent, /Terverifikasi.*189\.283,9/);
+    assert.match(document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]').textContent, /189\.283,9/);
     assert.doesNotMatch(document.body.textContent, /Simpan verifikasi iuran|166\.039/);
     await act(async () => app.render(React.createElement(PaySlipDialog, {
       ...input, slipState: { ...input.slipState, status: 'locked', revision: 1 },
     })));
-    assert.equal(document.querySelector('[aria-label="Rincian Iuran BPJS"]'), null, 'legacy lock does not fall back to live data');
+    assert.equal(document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]'), null, 'legacy lock does not fall back to live data');
     assert.equal(load.length, 1);
     assert.deepEqual(T.writes, []);
+  } finally { await unmount(); }
+});
+test('An employee contribution edit saves zero separately from a missing share', async () => {
+  reset();
+  const source = { period: '2026-12', revision: 'v1', details: { effectiveFromPeriod: '2026-12',
+    employment: { jkk: 7970, jkm: 9962, jht: 189283.9, jp: 99623.1, total: 306839 },
+    healthShares: null, healthTotal: 166039, jkp: 'unknown' } };
+  const requests = [];
+  T.bpjsRequest = async (url, options) => {
+    assert.match(url, /employeeId=BC_test&collar=pekarya&view=employee-profile/);
+    if (options.method !== 'POST') return source;
+    const payload = JSON.parse(options.body);
+    requests.push(payload);
+    return { ...source, details: payload.details, revision: 'v2' };
+  };
+  try {
+    await mount(EmployeeBpjsEditor, { employeeId: 'BC_test', collar: 'pekarya' });
+    const label = [...document.querySelectorAll('label')].find(el => el.textContent === 'Jaminan Pensiun');
+    const input = document.getElementById(label.htmlFor);
+    assert.equal(input.value, '99623.1');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, '0');
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await click('Simpan rincian iuran');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].details.employment.jp, 0);
+    assert.equal(requests[0].details.healthShares.employee, null);
+    assert.equal(requests[0].revision, 'v1');
+    assert.match(document.body.textContent, /Rincian iuran disimpan/);
   } finally { await unmount(); }
 });
 test('Loyalis review previews automatic TER on old drafts and shows the saved amount after locking', async () => {

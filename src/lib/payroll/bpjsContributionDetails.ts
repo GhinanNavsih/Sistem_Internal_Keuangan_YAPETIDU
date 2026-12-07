@@ -1,73 +1,60 @@
 export const BPJS_CONTRIBUTION_START_PERIOD = '2026-12';
 export const BPJS_PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
-
-export interface BpjsEmploymentContributions {
-  jkk: number;
-  jkm: number;
-  jht: number;
-  jp: number;
-  total: number;
-}
-
-export interface BpjsHealthShares {
-  employer: number;
-  employee: number;
-  additionalFamily: number;
-}
+export const SOCIAL_CONTRIBUTION_TITLE = 'Rincian Iuran Jaminan Sosial';
 
 export type JkpEnrollment = 'active' | 'inactive' | 'unknown';
-export type BpjsVerificationSelection = {
-  employment: boolean;
-  health: 'none' | 'total' | 'shares';
-  jkp: JkpEnrollment;
-};
+
+export const EMPLOYMENT_CONTRIBUTION_FIELDS = [
+  ['jkk', 'Jaminan Kecelakaan Kerja'],
+  ['jkm', 'Jaminan Kematian'],
+  ['jht', 'Jaminan Hari Tua'],
+  ['jp', 'Jaminan Pensiun'],
+] as const;
+
+export const HEALTH_CONTRIBUTION_FIELDS = [
+  ['employer', 'Porsi Pemberi Kerja'],
+  ['employee', 'Porsi Pekerja'],
+  ['additionalFamily', 'Porsi Keluarga Tambahan'],
+] as const;
+
+type EmploymentAmounts = Record<(typeof EMPLOYMENT_CONTRIBUTION_FIELDS)[number][0], number | null>;
+export type BpjsHealthShares = Record<(typeof HEALTH_CONTRIBUTION_FIELDS)[number][0], number | null>;
 
 export interface BpjsContributionDetails {
   effectiveFromPeriod: string;
-  employment: BpjsEmploymentContributions | null;
+  employment: (EmploymentAmounts & { total: number | null }) | null;
   healthTotal: number | null;
   healthShares: BpjsHealthShares | null;
   jkp: JkpEnrollment;
 }
 
-export interface VerifiedBpjsContributions extends BpjsContributionDetails {
+export interface BpjsContributionSnapshot extends BpjsContributionDetails {
   period: string;
 }
 
 export interface BpjsContributionRequest {
   employeeId: string;
-  period: string;
+  period?: string;
   collar: 'loyalis' | 'pekarya';
 }
 
-export interface BpjsContributionReview {
-  source: BpjsContributionDetails | null;
-  verified: VerifiedBpjsContributions | null;
+export interface BpjsContributionProfile {
+  period: string;
+  details: BpjsContributionDetails;
   revision: string | null;
-  selection: BpjsVerificationSelection;
-  sourceChanged?: boolean;
 }
 
-export const EMPTY_BPJS_SELECTION: BpjsVerificationSelection = {
-  employment: false,
-  health: 'none',
-  jkp: 'unknown',
-};
+export const EMPTY_EMPLOYMENT_AMOUNTS: EmploymentAmounts = { jkk: null, jkm: null, jht: null, jp: null };
+export const EMPTY_HEALTH_SHARES: BpjsHealthShares = { employer: null, employee: null, additionalFamily: null };
 
-export function reviewVerifiedBpjs(
-  source: BpjsContributionDetails,
-  period: string,
-  selection: BpjsVerificationSelection,
-): VerifiedBpjsContributions | null {
-  if (!selection.employment && selection.health === 'none' && selection.jkp === 'unknown') return null;
-  return {
-    period,
-    effectiveFromPeriod: source.effectiveFromPeriod,
-    employment: selection.employment ? source.employment : null,
-    healthTotal: selection.health === 'none' ? null : source.healthTotal,
-    healthShares: selection.health === 'shares' ? source.healthShares : null,
-    jkp: selection.jkp,
-  };
+export function emptyBpjsContributions(period: string): BpjsContributionDetails {
+  return { effectiveFromPeriod: period, employment: null, healthTotal: null, healthShares: null, jkp: 'unknown' };
+}
+
+export function totalContributionAmounts(amounts: Record<string, number | null>): number | null {
+  const values = Object.values(amounts);
+  return values.some((value) => value === null) ? null
+    : values.reduce<number>((total, value) => total + Math.round((value ?? 0) * 100), 0) / 100;
 }
 
 const formatContribution = new Intl.NumberFormat('id-ID', {
@@ -85,28 +72,33 @@ export function bpjsPeriodLabel(period: string): string {
   return formatMonth.format(new Date(period + '-01T00:00:00Z'));
 }
 
+const socialPayrollLabels: Record<string, string> = {
+  'T. BPJS TK': 'Tunjangan Jaminan Sosial Ketenagakerjaan',
+  'BPJS TK': 'Jaminan Sosial Ketenagakerjaan',
+  'T. BPJS KES': 'Tunjangan Jaminan Kesehatan',
+  'BPJS KES': 'Jaminan Kesehatan',
+  'BPJS (TUNJANGAN)': 'Tunjangan Jaminan Sosial',
+  'T. BPJS (SUBSIDI)': 'Tunjangan Jaminan Sosial',
+  'BPJS': 'Potongan Jaminan Sosial',
+  'POTONGAN BPJS': 'Potongan Jaminan Sosial',
+  'BPJS (POTONGAN)': 'Potongan Jaminan Sosial',
+};
+
+export function socialPayrollLabel(label: string, expanded: boolean): string {
+  return expanded ? socialPayrollLabels[label.trim().toUpperCase()] ?? label : label;
+}
+
 export function bpjsContributionRows(details: BpjsContributionDetails) {
   const { employment, healthTotal, healthShares, jkp } = details;
-  const amount = (value: number) => 'Rp ' + formatContribution.format(value);
+  const amount = (value: number | null | undefined) => value == null ? 'Belum tersedia' : 'Rp ' + formatContribution.format(value);
   return [
-    ...(employment ? [
-      { label: 'Jaminan Kecelakaan Kerja (JKK)', value: amount(employment.jkk) },
-      { label: 'Jaminan Kematian (JKM)', value: amount(employment.jkm) },
-      { label: 'Jaminan Hari Tua (JHT)', value: amount(employment.jht) },
-      { label: 'Jaminan Pensiun (JP)', value: amount(employment.jp) },
-      { label: 'Total BPJS Ketenagakerjaan', value: amount(employment.total) },
-    ] : []),
+    ...EMPLOYMENT_CONTRIBUTION_FIELDS.map(([key, label]) => ({ label, value: amount(employment?.[key]) })),
+    { label: 'Total Jaminan Sosial Ketenagakerjaan', value: amount(employment?.total) },
     {
-      label: 'Jaminan Kehilangan Pekerjaan (JKP)',
-      value: jkp === 'active' ? 'Terdaftar' : jkp === 'inactive' ? 'Tidak terdaftar' : 'Belum terverifikasi',
+      label: 'Kepesertaan Jaminan Kehilangan Pekerjaan',
+      value: jkp === 'active' ? 'Terdaftar' : jkp === 'inactive' ? 'Tidak terdaftar' : 'Belum tersedia',
     },
-    ...(healthShares ? [
-      { label: 'BPJS Kesehatan pemberi kerja', value: amount(healthShares.employer) },
-      { label: 'BPJS Kesehatan pekerja', value: amount(healthShares.employee) },
-      { label: 'BPJS Kesehatan keluarga tambahan', value: amount(healthShares.additionalFamily) },
-    ] : []),
-    ...(healthTotal === null ? [] : [
-      { label: 'Total BPJS Kesehatan', value: amount(healthTotal) },
-    ]),
+    ...HEALTH_CONTRIBUTION_FIELDS.map(([key, label]) => ({ label: 'Jaminan Kesehatan — ' + label, value: amount(healthShares?.[key]) })),
+    { label: 'Total Jaminan Kesehatan', value: amount(healthTotal) },
   ];
 }

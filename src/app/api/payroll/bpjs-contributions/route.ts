@@ -1,33 +1,34 @@
+import { isDeepStrictEqual } from 'node:util';
 import { NextRequest } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import {
   BPJS_CONTRIBUTION_START_PERIOD,
   BPJS_PERIOD_PATTERN,
-  EMPTY_BPJS_SELECTION,
-  reviewVerifiedBpjs,
-  type BpjsContributionReview,
-  type BpjsVerificationSelection,
+  emptyBpjsContributions,
+  totalContributionAmounts,
+  type BpjsContributionDetails,
+  type BpjsContributionProfile,
 } from '@/lib/payroll/bpjsContributionDetails';
 import { employeeInPayrollPeriod } from '@/lib/employeeConversion';
-import { isImmutablePayrollStatus } from '@/lib/payroll/domain';
-import { FINANCE_ROLES } from '@/lib/payroll/roles';
+import { isImmutablePayrollStatus, readPayrollSlipLedger, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
+import { canEditEmployeeProfiles, canVerifyPayroll, EMPLOYEE_PROFILE_EDITOR_ROLES } from '@/lib/payroll/roles';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole } from '@/lib/server/auth';
+import { jakartaToday } from '@/lib/server/payrollPeriod';
 import {
   BPJS_CONTRIBUTION_COLLECTIONS,
   bpjsContributionQuery,
-  bpjsVerificationRef,
   readBpjsContributionSource,
-  readBpjsVerification,
 } from '@/lib/server/bpjsContributions';
 
 export const dynamic = 'force-dynamic';
 
 function readTarget(request: NextRequest) {
   const params = request.nextUrl.searchParams;
-  const period = params.get('period') ?? '';
   const employeeId = params.get('employeeId') ?? '';
   const collar = params.get('collar');
+  const profileView = params.get('view') === 'employee-profile';
+  const period = profileView ? jakartaToday().slice(0, 7) : params.get('period') ?? '';
   if (!BPJS_PERIOD_PATTERN.test(period) || !/^[a-zA-Z0-9_-]{1,128}$/.test(employeeId) ||
     (collar !== 'loyalis' && collar !== 'pekarya')) {
     throw new HttpError(400, 'Periode atau pegawai tidak valid.');
@@ -36,15 +37,8 @@ function readTarget(request: NextRequest) {
   return {
     employee: adminDb.collection(collection).doc(employeeId),
     slip: adminDb.collection('PayrollSlipStates').doc(period.replace('-', '_') + '_' + employeeId),
-    verification: bpjsVerificationRef(employeeId, period),
-    collection,
-    period,
+    collection, collar, period, profileView,
   };
-}
-
-function protectedSlip(slip: FirebaseFirestore.DocumentData | undefined): boolean {
-  return Boolean(slip && (isImmutablePayrollStatus(slip.status) ||
-    slip.status !== 'draft' || slip.lockedAt || slip.lockedSnapshotHash));
 }
 
 function assertPayrollEmployee(target: ReturnType<typeof readTarget>, employee: FirebaseFirestore.DocumentSnapshot) {
@@ -53,55 +47,82 @@ function assertPayrollEmployee(target: ReturnType<typeof readTarget>, employee: 
   }
 }
 
-function version(snapshot: FirebaseFirestore.DocumentSnapshot | undefined) {
-  const updated = snapshot?.updateTime;
-  return updated ? updated.seconds + '.' + updated.nanoseconds : '-';
-}
-
-function makeReview(
+function readProfile(
   target: ReturnType<typeof readTarget>,
-  source: FirebaseFirestore.QueryDocumentSnapshot | undefined,
-  verification: FirebaseFirestore.DocumentSnapshot,
-): BpjsContributionReview {
-  const data = verification.data();
-  const verified = readBpjsVerification(data, target.employee, target.period);
-  const sourceChanged = Boolean(verified && source && data?.sourceRevision !== version(source));
+  snapshot?: FirebaseFirestore.QueryDocumentSnapshot,
+): BpjsContributionProfile {
+  const updated = snapshot?.updateTime;
   return {
-    source: readBpjsContributionSource(source, target.employee),
-    verified,
-    selection: verified && !sourceChanged ? data?.selection ?? EMPTY_BPJS_SELECTION : EMPTY_BPJS_SELECTION,
-    revision: source ? version(source) + '/' + version(verification) : null,
-    sourceChanged,
+    period: target.period,
+    details: readBpjsContributionSource(snapshot, target.employee) ?? emptyBpjsContributions(target.period),
+    revision: snapshot && updated ? snapshot.id + '/' + updated.seconds + '.' + updated.nanoseconds : null,
   };
 }
 
-function readSelection(data: Partial<BpjsVerificationSelection> | null | undefined): BpjsVerificationSelection {
-  if (!data || typeof data.employment !== 'boolean' ||
-    (data.health !== 'none' && data.health !== 'total' && data.health !== 'shares') ||
-    (data.jkp !== 'active' && data.jkp !== 'inactive' && data.jkp !== 'unknown')) {
-    throw new HttpError(400, 'Pilih rincian iuran yang sudah dicocokkan dengan tagihan BPJS.');
+function readAmount(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1_000_000_000 ||
+    Math.round(value * 100) / 100 !== value) {
+    throw new HttpError(400, 'Masukkan nominal antara 0 dan 1.000.000.000 dengan maksimal dua angka desimal.');
   }
-  return { employment: data.employment, health: data.health, jkp: data.jkp };
+  return value;
 }
 
-function respond(review: BpjsContributionReview) {
-  return Response.json(review, { headers: { 'Cache-Control': 'private, no-store' } });
+function readDetails(value: Partial<BpjsContributionDetails> | undefined, period: string): BpjsContributionDetails {
+  if (!value || (value.jkp !== 'active' && value.jkp !== 'inactive' && value.jkp !== 'unknown')) {
+    throw new HttpError(400, 'Rincian iuran tidak valid.');
+  }
+  const employment = {
+    jkk: readAmount(value.employment?.jkk), jkm: readAmount(value.employment?.jkm),
+    jht: readAmount(value.employment?.jht), jp: readAmount(value.employment?.jp),
+  };
+  const healthShares = {
+    employer: readAmount(value.healthShares?.employer),
+    employee: readAmount(value.healthShares?.employee),
+    additionalFamily: readAmount(value.healthShares?.additionalFamily),
+  };
+  const calculatedHealthTotal = totalContributionAmounts(healthShares);
+  const healthTotal = calculatedHealthTotal ?? readAmount(value.healthTotal);
+  const knownHealthCents = Object.values(healthShares).reduce<number>(
+    (total, share) => total + Math.round((share ?? 0) * 100), 0,
+  );
+  if (healthTotal !== null && Math.round(healthTotal * 100) < knownHealthCents) {
+    throw new HttpError(400, 'Total Jaminan Kesehatan tidak boleh lebih kecil dari jumlah porsi yang diisi.');
+  }
+  return {
+    effectiveFromPeriod: period,
+    employment: { ...employment, total: totalContributionAmounts(employment) },
+    healthShares,
+    healthTotal,
+    jkp: value.jkp,
+  };
 }
 
-const emptyReview: BpjsContributionReview = {
-  source: null, verified: null, selection: EMPTY_BPJS_SELECTION, revision: null,
-};
+function respond(profile: BpjsContributionProfile | { details: BpjsContributionDetails | null }) {
+  return Response.json(profile, { headers: { 'Cache-Control': 'private, no-store' } });
+}
 
 export async function GET(request: NextRequest) {
   try {
-    requireRole(await requireAuthenticatedProfile(request), FINANCE_ROLES);
+    const actor = await requireAuthenticatedProfile(request);
     const target = readTarget(request);
-    if (target.period < BPJS_CONTRIBUTION_START_PERIOD) return respond(emptyReview);
-    const [employee, slip, verification] = await adminDb.getAll(target.employee, target.slip, target.verification);
-    if (protectedSlip(slip.data())) return respond(emptyReview);
+    const finance = canVerifyPayroll(actor.role);
+    const ownPekarya = target.collar === 'pekarya' &&
+      (actor.role === 'honorer' || actor.role === 'ketua_shift_satpam') && actor.linkedEmployeeId === target.employee.id;
+    if (target.profileView ? !canEditEmployeeProfiles(actor.role) : !finance && !ownPekarya) {
+      throw new HttpError(403, 'Anda tidak memiliki akses ke rincian iuran ini.');
+    }
+    if (target.period < BPJS_CONTRIBUTION_START_PERIOD) return respond({ details: null });
+
+    const [employee, slip] = await adminDb.getAll(target.employee, target.slip);
+    if (!target.profileView && isImmutablePayrollStatus(slip.get('status'))) {
+      const ledger = readPayrollSlipLedger<PayrollSlipStateDocument>(slip.data()!);
+      return respond({ details: ledger.bpjsContributions ?? null });
+    }
     assertPayrollEmployee(target, employee);
     const source = await bpjsContributionQuery(target.employee, target.period).get();
-    return respond(makeReview(target, source.docs[0], verification));
+    const profile = readProfile(target, source.docs[0]);
+    return respond(target.profileView ? profile : { details: profile.details });
   } catch (error) {
     return errorResponse(error);
   }
@@ -110,54 +131,48 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, FINANCE_ROLES);
+    requireRole(actor, EMPLOYEE_PROFILE_EDITOR_ROLES);
     const target = readTarget(request);
     const body = await request.json().catch(() => null);
-    const selection = readSelection(body?.selection);
-    if (target.period < BPJS_CONTRIBUTION_START_PERIOD || typeof body?.revision !== 'string') {
-      throw new HttpError(400, 'Periode atau versi rincian iuran tidak valid.');
+    if (!target.profileView || target.period < BPJS_CONTRIBUTION_START_PERIOD || body?.period !== target.period ||
+      (body.revision !== null && typeof body.revision !== 'string')) {
+      throw new HttpError(400, 'Periode atau versi rincian iuran tidak valid. Muat ulang data karyawan.');
     }
-
+    const details = readDetails(body.details, target.period);
     const audit = newFinancialAuditRef();
+    const ref = target.employee.collection('BpjsContributions').doc(target.period);
+
     await adminDb.runTransaction(async (tx) => {
-      const [employee, slip, verification] = await tx.getAll(target.employee, target.slip, target.verification);
-      if (protectedSlip(slip.data())) throw new HttpError(409, 'Slip terkunci.');
+      const employee = await tx.get(target.employee);
       assertPayrollEmployee(target, employee);
-      const matches = await tx.get(bpjsContributionQuery(target.employee, target.period));
-      const review = makeReview(target, matches.docs[0], verification);
-      if (!review.source || review.revision !== body.revision) {
-        throw new HttpError(409, 'Data iuran berubah. Muat ulang rincian sebelum verifikasi.');
+      const eligible = await tx.get(bpjsContributionQuery(target.employee, target.period));
+      const existing = eligible.docs[0];
+      const before = readProfile(target, existing);
+      if (existing?.id === target.period && isDeepStrictEqual(existing.get('profileDetails'), details)) return;
+      if (before.revision !== body.revision) {
+        throw new HttpError(409, 'Rincian iuran telah berubah. Muat ulang data karyawan sebelum menyimpan.');
       }
-      const source = review.source;
-      if ((selection.employment && !source.employment) ||
-        (selection.health !== 'none' && source.healthTotal === null) ||
-        (selection.health === 'shares' && !source.healthShares)) {
-        throw new HttpError(400, 'Rincian yang dipilih belum tersedia atau belum sesuai total iuran.');
-      }
-      const details = reviewVerifiedBpjs(source, target.period, selection);
-      tx.set(target.verification, {
-        employeePath: target.employee.path,
-        period: target.period,
-        sourceRevision: version(matches.docs[0]),
-        details,
-        selection,
-        verifiedBy: actor.uid,
-        verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
+      tx.set(ref, {
+        schemaVersion: 1,
+        employeeId: target.employee.id,
+        employeeCollection: target.collection,
+        effectiveFromPeriod: target.period,
+        profileDetails: details,
+        updatedBy: actor.uid,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
       tx.create(audit, buildFinancialAuditRecord(actor, {
-        action: 'VERIFY_BPJS_CONTRIBUTIONS',
-        entityType: 'PayrollBpjsVerification',
-        entityId: target.verification.id,
-        reason: 'Pencocokan rincian iuran dengan tagihan BPJS untuk periode payroll.',
-        before: review.verified,
+        action: 'UPDATE_EMPLOYEE_BPJS_COMPONENTS',
+        entityType: 'EmployeeBpjsContributions',
+        entityId: target.employee.id,
+        reason: 'Pembaruan rincian iuran pada data karyawan.',
+        before: before.details,
         after: details,
+        metadata: { employeeCollection: target.collection, period: target.period },
       }));
     });
-
-    const [verification, matches] = await Promise.all([
-      target.verification.get(), bpjsContributionQuery(target.employee, target.period).get(),
-    ]);
-    return respond(makeReview(target, matches.docs[0], verification));
+    const eligible = await bpjsContributionQuery(target.employee, target.period).get();
+    return respond(readProfile(target, eligible.docs[0]));
   } catch (error) {
     return errorResponse(error);
   }

@@ -1,4 +1,4 @@
-import type { VerifiedBpjsContributions } from './bpjsContributionDetails';
+import type { BpjsContributionSnapshot } from './bpjsContributionDetails';
 
 export const PAYROLL_TIME_ZONE = 'Asia/Jakarta';
 export const SATPAM_HOLIDAY_CALENDAR_VERSION = 'ID-UNIPDU-2026-V1';
@@ -140,7 +140,7 @@ export interface PayrollSlipStateDocument {
   lockedBy?: string;
   lockedSnapshotHash?: string;
   lockedSnapshot?: unknown;
-  bpjsContributions?: VerifiedBpjsContributions;
+  bpjsContributions?: BpjsContributionSnapshot;
   paymentBatchId?: string;
   paymentCreatedAt?: unknown;
   paymentCreatedBy?: string;

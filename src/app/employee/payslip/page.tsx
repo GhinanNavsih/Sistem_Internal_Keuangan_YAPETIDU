@@ -48,7 +48,9 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { generatePaySlipPdf, PaySlipField, PaySlipData } from '@/utils/generatePaySlipPdf';
-import { VerifiedBpjsSection } from '@/components/PaySlipBpjsDetails';
+import PaySlipBpjsDetails, { BpjsDetailsSection } from '@/components/PaySlipBpjsDetails';
+import { fetchPayslipBpjs } from '@/lib/payroll/bpjsContributionClient';
+import { BPJS_CONTRIBUTION_START_PERIOD, socialPayrollLabel } from '@/lib/payroll/bpjsContributionDetails';
 import {
   PAYROLL_TAX_THRESHOLD,
   normalizeTaxFields,
@@ -1779,6 +1781,8 @@ export default function EmployeePayslipPage() {
   }
 
   const showLoyalisLayout = profile.role === 'loyalis' && !pekaryaHistoryMonth;
+  const expandSocialNames = Boolean(confirmedSlip?.bpjsContributions) ||
+    (!isConfirmed && periodToken >= BPJS_CONTRIBUTION_START_PERIOD);
 
   const employeeHomeHref = profile.role === 'loyalis'
     ? null
@@ -2000,8 +2004,8 @@ export default function EmployeePayslipPage() {
                       .filter((item) => !showLoyalisLayout || !isOptionalLoyalisAllowanceLabel(item.label) || item.amount > 0)
                       .map((item: PaySlipField, idx: number) => (
                         <div key={idx} className="flex justify-between items-center pt-2 text-xs font-medium">
-                          <span className="text-black uppercase min-w-0 flex-1 pr-3 break-words" title={item.label}>
-                            {item.label}
+                          <span className="text-black uppercase min-w-0 flex-1 pr-3 break-words" title={socialPayrollLabel(item.label, expandSocialNames)}>
+                            {socialPayrollLabel(item.label, expandSocialNames)}
                           </span>
                           <span className="text-black font-semibold tabular-nums">
                             {item.amount > 0 ? formatIDR(item.amount) : '-'}
@@ -2022,8 +2026,8 @@ export default function EmployeePayslipPage() {
                       .filter((item: PaySlipField) => item.amount && item.amount > 0)
                       .map((item: PaySlipField, idx: number) => (
                         <div key={idx} className="flex justify-between items-center pt-2 text-xs font-medium">
-                          <span className="text-black uppercase min-w-0 flex-1 pr-3 break-words" title={item.label}>
-                            {item.label}
+                          <span className="text-black uppercase min-w-0 flex-1 pr-3 break-words" title={socialPayrollLabel(item.label, expandSocialNames)}>
+                            {socialPayrollLabel(item.label, expandSocialNames)}
                           </span>
                           <span className="text-black font-semibold tabular-nums">
                             {formatIDR(item.amount)}
@@ -2087,7 +2091,12 @@ export default function EmployeePayslipPage() {
               </div>
 
               {isConfirmed && confirmedSlip?.bpjsContributions && (
-                <VerifiedBpjsSection details={confirmedSlip.bpjsContributions} />
+                <BpjsDetailsSection details={confirmedSlip.bpjsContributions} />
+              )}
+              {!isConfirmed && periodToken >= BPJS_CONTRIBUTION_START_PERIOD &&
+                (profile.role === 'honorer' || profile.role === 'ketua_shift_satpam') && profile.linkedEmployeeId && (
+                <PaySlipBpjsDetails key={periodToken + ':' + profile.linkedEmployeeId}
+                  employeeId={profile.linkedEmployeeId} period={periodToken} collar="pekarya" loadDetails={fetchPayslipBpjs} />
               )}
 
               {/* NET SALARY CARD BOX */}
@@ -2151,16 +2160,17 @@ export default function EmployeePayslipPage() {
                             {/* Section Header */}
                             <div className="mb-2">
                               <h4 className="text-sm font-bold text-black tracking-wide">
-                                {idx + 1}. {item.title.toUpperCase()}
+                                {idx + 1}. {(expandSocialNames && ['bpjs_beras', 'bpjs_beras_pekarya'].includes(item.id)
+                                  ? 'Tunjangan Jaminan Sosial dan Beras' : item.title).toUpperCase()}
                               </h4>
                             </div>
 
                             {/* Bullet Points (Only shown when no table is present) */}
                             {!item.table && item.bullets && item.bullets.length > 0 && (
                               <ul className="space-y-1 ml-4 pl-0">
-                                {(confirmedSlip?.bpjsContributions && ['bpjs_beras', 'bpjs_beras_pekarya'].includes(item.id)
-                                  ? ['Nominal tunjangan BPJS tercatat pada sisi Penerimaan.',
-                                    'Rincian kontribusi tercantum di bagian Rincian Iuran BPJS.',
+                                {(expandSocialNames && ['bpjs_beras', 'bpjs_beras_pekarya'].includes(item.id)
+                                  ? ['Nominal tunjangan jaminan sosial tercatat pada sisi Penerimaan.',
+                                    'Rincian kontribusi tercantum di bagian Rincian Iuran Jaminan Sosial.',
                                     'Tunjangan Beras adalah tunjangan pangan.']
                                   : item.bullets).map((bullet: string, bIdx: number) => (
                                   <li key={bIdx} className="flex items-start gap-2 text-xs sm:text-sm text-black leading-relaxed">
@@ -2298,8 +2308,8 @@ export default function EmployeePayslipPage() {
                                 )}
                                 {item.id === 'bpjs_beras' && (
                                   <div className="grid grid-cols-[auto_24px_1fr] gap-y-1.5 items-baseline">
-                                    <DocRow label="T. BPJS TK" value={formatIDR(userVariables.bpjsTkVal)} highlight />
-                                    <DocRow label="T. BPJS KES" value={formatIDR(userVariables.bpjsKesVal)} highlight />
+                                    <DocRow label={socialPayrollLabel('T. BPJS TK', expandSocialNames)} value={formatIDR(userVariables.bpjsTkVal)} highlight />
+                                    <DocRow label={socialPayrollLabel('T. BPJS KES', expandSocialNames)} value={formatIDR(userVariables.bpjsKesVal)} highlight />
                                     <DocRow label="Tunjangan Beras" value={formatIDR(userVariables.berasVal)} highlight />
                                   </div>
                                 )}
@@ -2373,7 +2383,7 @@ export default function EmployeePayslipPage() {
                                     const berasVal = getEarningAmount(['TUNJANGAN BERAS', 'BERAS']);
                                     const tunjKhususVal = getEarningAmount(['TUNJANGAN KHUSUS']);
                                     const tunjJabatanVal = getEarningAmount(['TUNJANGAN JABATAN']);
-                                    return (<div className="grid grid-cols-[auto_24px_1fr] gap-y-1.5 items-baseline"><DocRow label="T. BPJS (Subsidi)" value={formatIDR(bpjsVal)} /><DocRow label="Tunjangan Beras" value={formatIDR(berasVal)} />{tunjKhususVal > 0 && <DocRow label="Tunjangan Khusus" value={formatIDR(tunjKhususVal)} />}{tunjJabatanVal > 0 && <DocRow label="Tunjangan Jabatan" value={formatIDR(tunjJabatanVal)} />}<DocRow label="Total Tunjangan Tambahan" value={formatIDR(bpjsVal + berasVal + tunjKhususVal + tunjJabatanVal)} highlight /></div>);
+                                    return (<div className="grid grid-cols-[auto_24px_1fr] gap-y-1.5 items-baseline"><DocRow label={socialPayrollLabel("T. BPJS (Subsidi)", expandSocialNames)} value={formatIDR(bpjsVal)} /><DocRow label="Tunjangan Beras" value={formatIDR(berasVal)} />{tunjKhususVal > 0 && <DocRow label="Tunjangan Khusus" value={formatIDR(tunjKhususVal)} />}{tunjJabatanVal > 0 && <DocRow label="Tunjangan Jabatan" value={formatIDR(tunjJabatanVal)} />}<DocRow label="Total Tunjangan Tambahan" value={formatIDR(bpjsVal + berasVal + tunjKhususVal + tunjJabatanVal)} highlight /></div>);
                                   }
                                   return null;
                                 })()}
@@ -2476,15 +2486,15 @@ export default function EmployeePayslipPage() {
                               {/* Section Header */}
                               <div className="mb-2">
                                 <h4 className="text-sm font-bold text-black tracking-wide">
-                                  {idx + 1}. {item.title.toUpperCase()}
+                                    {idx + 1}. {socialPayrollLabel(item.title, expandSocialNames).toUpperCase()}
                                 </h4>
                               </div>
 
                               {/* Bullet Points (Only shown when no table is present) */}
                               {!item.table && item.bullets && item.bullets.length > 0 && (
                                 <ul className="space-y-1 ml-4 pl-0">
-                                  {(confirmedSlip?.bpjsContributions && item.id === 'bpjs_deduction'
-                                    ? ['Nominal BPJS yang dicatat pada sisi Potongan slip gaji.']
+                                  {(expandSocialNames && item.id === 'bpjs_deduction'
+                                    ? ['Nominal jaminan sosial yang dicatat pada sisi Potongan slip gaji.']
                                     : item.bullets).map((bullet: string, bIdx: number) => (
                                     <li key={bIdx} className="flex items-start gap-2 text-xs sm:text-sm text-black leading-relaxed">
                                       <span className="mt-2 w-1.5 h-1.5 rounded-full bg-black shrink-0" />
@@ -2498,7 +2508,7 @@ export default function EmployeePayslipPage() {
                               {item.id !== 'pinjaman_kop' && !item.fieldLabel.toUpperCase().includes('PINJAMAN KOP') && (
                                 <div className="mt-3 ml-0 w-full py-2 animate-in fade-in duration-200">
                                   <div className="grid grid-cols-[auto_24px_1fr] gap-y-1.5 items-baseline">
-                                    <DocRow label={item.fieldLabel} value={formatIDR(item.amount)} highlight tone="negative" />
+                                    <DocRow label={socialPayrollLabel(item.fieldLabel, expandSocialNames)} value={formatIDR(item.amount)} highlight tone="negative" />
                                   </div>
                                 </div>
                               )}
@@ -2508,7 +2518,7 @@ export default function EmployeePayslipPage() {
                                 <div className="mt-3 ml-0 w-full py-2 space-y-4 animate-in fade-in duration-200">
                                   {/* Primary Deduction Row */}
                                   <div className="grid grid-cols-[auto_24px_1fr] gap-y-1.5 items-baseline">
-                                    <DocRow label={item.fieldLabel} value={formatIDR(item.amount)} highlight tone="negative" />
+                                    <DocRow label={socialPayrollLabel(item.fieldLabel, expandSocialNames)} value={formatIDR(item.amount)} highlight tone="negative" />
                                   </div>
 
                                   {/* Integrated Loan Timeline & History Trail */}

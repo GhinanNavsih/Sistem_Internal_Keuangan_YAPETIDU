@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { MoneyField } from '@/lib/payroll/domain';
-import { bpjsContributionRows, bpjsPeriodLabel, type VerifiedBpjsContributions } from '@/lib/payroll/bpjsContributionDetails';
+import { bpjsContributionRows, SOCIAL_CONTRIBUTION_TITLE, socialPayrollLabel, type BpjsContributionSnapshot } from '@/lib/payroll/bpjsContributionDetails';
 import { LOGO_YAPETIDU_BASE64, LOGO_UNIPDU_BASE64 } from './logoConstants';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
 import { explainFamilyAllowance } from '@/lib/payroll/familyAllowanceSnapshot';
@@ -27,7 +27,7 @@ export interface PaySlipData {
    * which case the block is omitted entirely and the document is unchanged.
    */
   taxes?: PaySlipField[];
-  bpjsContributions?: VerifiedBpjsContributions;
+  bpjsContributions?: BpjsContributionSnapshot;
   taxMethod?: 'ter' | 'legacy_flat_5_percent';
   ptkpStatus?: string;
   terCategory?: string;
@@ -100,6 +100,7 @@ function terbilang(n: number): string {
 
 export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
   const pageWidth = doc.internal.pageSize.getWidth();
+  const displayLabel = (label: string) => socialPayrollLabel(label, Boolean(data.bpjsContributions));
   const formatIDR = (amount: number): string => {
     if (amount === 0) return '-';
     return new Intl.NumberFormat('id-ID', {
@@ -305,11 +306,11 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
 
     // T. BPJS TK
     const bpjsTkItem = data.earnings.find(e => e.label.toUpperCase() === 'T. BPJS TK');
-    leftRows.push({ type: 'item', label: 'T. BPJS TK', amount: bpjsTkItem ? bpjsTkItem.amount : 0 });
+    leftRows.push({ type: 'item', label: displayLabel('T. BPJS TK'), amount: bpjsTkItem ? bpjsTkItem.amount : 0 });
 
     // T. BPJS KES
     const bpjsKesItem = data.earnings.find(e => e.label.toUpperCase() === 'T. BPJS KES');
-    leftRows.push({ type: 'item', label: 'T. BPJS KES', amount: bpjsKesItem ? bpjsKesItem.amount : 0 });
+    leftRows.push({ type: 'item', label: displayLabel('T. BPJS KES'), amount: bpjsKesItem ? bpjsKesItem.amount : 0 });
 
     // Beras
     const berasItem = data.earnings.find(e => e.label.toUpperCase() === 'BERAS' || e.label.toUpperCase() === 'TUNJANGAN BERAS');
@@ -390,7 +391,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
 
     if (eventItems.length > 0) {
       eventItems.forEach((item, idx) => {
-        leftRows.push({ type: 'item', label: `${idx + 1}   ${item.label}`, amount: item.amount });
+        leftRows.push({ type: 'item', label: `${idx + 1}   ${displayLabel(item.label)}`, amount: item.amount });
       });
     } else {
       leftRows.push({ type: 'item', label: '-', amount: 0 });
@@ -421,7 +422,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
       .forEach((item, index) => {
         rightRows.push({
           type: 'item',
-          label: `${String(index + 1).padEnd(4)}${item.label}`,
+          label: `${String(index + 1).padEnd(4)}${displayLabel(item.label)}`,
           amount: item.field ? item.field.amount : 0,
         });
       });
@@ -727,7 +728,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     earnings.forEach((item, index) => {
       drawRow(y, rowH);
       doc.text((index + 1).toString(), startX + colWidths.no / 2, y + 4.5, { align: 'center' as const });
-      doc.text(item.label.toUpperCase(), startX + colWidths.no + 2, y + 4.5);
+      doc.text(displayLabel(item.label).toUpperCase(), startX + colWidths.no + 2, y + 4.5);
       doc.text(formatIDR(item.amount), startX + colWidths.no + colWidths.uraian + colWidths.jumlah - 2, y + 4.5, { align: 'right' as const });
       totalEarnings += item.amount;
       y += rowH;
@@ -758,7 +759,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     data.deductions.forEach((item, index) => {
       drawRow(y, rowH);
       doc.text((index + 1).toString(), startX + colWidths.no / 2, y + 4.5, { align: 'center' as const });
-      doc.text(item.label.toUpperCase(), startX + colWidths.no + 2, y + 4.5);
+      doc.text(displayLabel(item.label).toUpperCase(), startX + colWidths.no + 2, y + 4.5);
       doc.text(formatIDR(item.amount), startX + colWidths.no + colWidths.uraian + colWidths.jumlah - 2, y + 4.5, { align: 'right' as const });
       totalDeductions += item.amount;
       y += rowH;
@@ -844,6 +845,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
 }
 
 function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
+  const displayLabel = (label: string) => socialPayrollLabel(label, Boolean(data.bpjsContributions));
   const formatIDR = (amount: number): string => {
     return 'Rp ' + new Intl.NumberFormat('id-ID', {
       minimumFractionDigits: 0,
@@ -885,12 +887,10 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(40);
-    doc.text('RINCIAN IURAN BPJS', startX, y);
+    doc.text(SOCIAL_CONTRIBUTION_TITLE.toUpperCase(), startX, y);
     y += 5;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
-    doc.text('Terverifikasi untuk ' + bpjsPeriodLabel(details.period), startX, y);
-    y += 5;
     for (const { label, value } of bpjsContributionRows(details)) {
       doc.text(label, startX + 2, y);
       doc.text(value, startX + tableWidth - 2, y, { align: 'right' });
@@ -970,9 +970,9 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
     let note = '';
 
     if (labelUpper.includes('BPJS')) {
-      title = `${indexNum}. POTONGAN BPJS`;
+      title = `${indexNum}. ${displayLabel('POTONGAN BPJS').toUpperCase()}`;
       bullets = data.bpjsContributions ? [
-        'Nominal BPJS yang dicatat pada sisi Potongan slip gaji.',
+        'Nominal jaminan sosial yang dicatat pada sisi Potongan slip gaji.',
       ] : [
         'Iuran BPJS Ketenagakerjaan dan/atau Kesehatan yang dicatat pada sisi Potongan.',
         'Karena iuran ditanggung 100% oleh lembaga, nominal Potongan ini persis seimbang dengan Tunjangan BPJS pada sisi Penerimaan (Net Zero Effect).'
@@ -1214,10 +1214,10 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
         ]
       },
       {
-        title: '8. Tunjangan BPJS & Beras',
+        title: data.bpjsContributions ? '8. Tunjangan Jaminan Sosial dan Beras' : '8. Tunjangan BPJS & Beras',
         bullets: data.bpjsContributions ? [
-          'T. BPJS TK dan T. BPJS KES adalah nominal tunjangan pada slip gaji.',
-          'Rincian kontribusi tercantum di bagian Rincian Iuran BPJS.',
+          'Tunjangan jaminan sosial dan kesehatan tercatat pada sisi Penerimaan.',
+          'Rincian kontribusi tercantum di bagian Rincian Iuran Jaminan Sosial.',
           'Tunjangan Beras adalah tunjangan pangan tetap.',
         ] : [
           'T. BPJS (TK & KES): Subsidi iuran 100% yang ditanggung oleh lembaga.',
@@ -1225,8 +1225,8 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
           'Tunjangan Beras = tunjangan pangan pokok yang bersifat tetap.'
         ],
         params: [
-          { label: 'T. BPJS TK', val: formatIDR(bpjsTkVal) },
-          { label: 'T. BPJS KES', val: formatIDR(bpjsKesVal) },
+          { label: displayLabel('T. BPJS TK'), val: formatIDR(bpjsTkVal) },
+          { label: displayLabel('T. BPJS KES'), val: formatIDR(bpjsKesVal) },
           { label: 'Tunjangan Beras', val: formatIDR(berasVal) }
         ]
       },
@@ -1364,10 +1364,10 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
         ]
       },
       {
-        title: '5. BPJS (Tunjangan) & Tunjangan Beras',
+        title: data.bpjsContributions ? '5. Tunjangan Jaminan Sosial dan Beras' : '5. BPJS (Tunjangan) & Tunjangan Beras',
         bullets: data.bpjsContributions ? [
-          'BPJS (Tunjangan) adalah nominal tunjangan pada slip gaji.',
-          'Rincian kontribusi tercantum di bagian Rincian Iuran BPJS.',
+          'Tunjangan jaminan sosial tercatat pada sisi Penerimaan.',
+          'Rincian kontribusi tercantum di bagian Rincian Iuran Jaminan Sosial.',
           'Tunjangan Beras adalah tunjangan pangan.',
         ] : [
           'BPJS (Tunjangan): Subsidi iuran dari lembaga (Lembaga menanggung 100% iuran BPJS).',
@@ -1375,7 +1375,7 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
           'Tunjangan Beras: Tunjangan natura bulanan.'
         ],
         params: [
-          { label: 'T. BPJS (Subsidi)', val: formatIDR(bpjsPekaryaVal) },
+          { label: data.bpjsContributions ? 'Tunjangan Jaminan Sosial' : 'T. BPJS (Subsidi)', val: formatIDR(bpjsPekaryaVal) },
           { label: 'Tunjangan Beras', val: formatIDR(berasVal) },
           { label: 'Total Tunjangan Tambahan', val: formatIDR(bpjsPekaryaVal + berasVal), highlight: true }
         ]

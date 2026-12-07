@@ -5,6 +5,7 @@ import { bankDetailsDiffer, sakuBankDetails, type KoperasiEmployeeCollection } f
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { FloatingSnackbar } from '@/components/ui/floating-snackbar';
+import EmployeeBpjsEditor from '@/components/EmployeeBpjsEditor';
 import GlobalHeader from '@/components/GlobalHeader';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -2595,10 +2596,10 @@ export default function EmployeesPage() {
                         <div className="flex items-center">Nama Lengkap <SortIcon active={sortConfig.key === 'name'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('t_bpjs_tk')} className="w-[130px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
-                        <div className="flex items-center justify-end">T. BPJS TK <SortIcon active={sortConfig.key === 't_bpjs_tk'} direction={sortConfig.direction} /></div>
+                        <div className="flex items-center justify-end">Tunjangan Ketenagakerjaan <SortIcon active={sortConfig.key === 't_bpjs_tk'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('t_bpjs_kes')} className="w-[130px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
-                        <div className="flex items-center justify-end">T. BPJS KES <SortIcon active={sortConfig.key === 't_bpjs_kes'} direction={sortConfig.direction} /></div>
+                        <div className="flex items-center justify-end">Tunjangan Kesehatan <SortIcon active={sortConfig.key === 't_bpjs_kes'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('t_beras')} className="w-[110px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
                         <div className="flex items-center justify-end">T. Beras <SortIcon active={sortConfig.key === 't_beras'} direction={sortConfig.direction} /></div>
@@ -2618,7 +2619,7 @@ export default function EmployeesPage() {
                         <div className="flex items-center justify-end">{DEVELOPER_ALLOWANCE_LABEL} <SortIcon active={sortConfig.key === 't_developer'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('pot_bpjs')} className="w-[120px] font-semibold text-rose-800 bg-rose-50/40 text-right cursor-pointer hover:text-rose-900 transition-colors">
-                        <div className="flex items-center justify-end">Pot. BPJS <SortIcon active={sortConfig.key === 'pot_bpjs'} direction={sortConfig.direction} /></div>
+                        <div className="flex items-center justify-end">Potongan Jaminan Sosial <SortIcon active={sortConfig.key === 'pot_bpjs'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('pot_tabungan')} className="w-[140px] font-semibold text-rose-800 bg-rose-50/40 text-right cursor-pointer hover:text-rose-900 transition-colors">
                         <div className="flex items-center justify-end">Pot. Tabungan <SortIcon active={sortConfig.key === 'pot_tabungan'} direction={sortConfig.direction} /></div>
@@ -2640,13 +2641,13 @@ export default function EmployeesPage() {
                         <div className="flex items-center">Nama Lengkap <SortIcon active={sortConfig.key === 'name'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('bpjs_pekarya')} className="w-[160px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
-                        <div className="flex items-center justify-end">BPJS Pekarya <SortIcon active={sortConfig.key === 'bpjs_pekarya'} direction={sortConfig.direction} /></div>
+                        <div className="flex items-center justify-end">Tunjangan Jaminan Sosial <SortIcon active={sortConfig.key === 'bpjs_pekarya'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('t_beras')} className="w-[120px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
                         <div className="flex items-center justify-end">T. Beras <SortIcon active={sortConfig.key === 't_beras'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('pot_bpjs')} className="w-[130px] font-semibold text-rose-800 bg-rose-50/40 text-right cursor-pointer hover:text-rose-900 transition-colors">
-                        <div className="flex items-center justify-end">Pot. BPJS <SortIcon active={sortConfig.key === 'pot_bpjs'} direction={sortConfig.direction} /></div>
+                        <div className="flex items-center justify-end">Potongan Jaminan Sosial <SortIcon active={sortConfig.key === 'pot_bpjs'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       {canEditEmployees && <TableHead className="w-[120px] font-semibold text-slate-900 text-right pr-8 select-none">Aksi</TableHead>}
                     </TableRow>
@@ -3618,7 +3619,7 @@ export default function EmployeesPage() {
                       <h4 className="text-xs font-bold text-emerald-800 uppercase tracking-wider">Tunjangan Tetap (Earning)</h4>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">T. BPJS TK (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Tunjangan Jaminan Sosial Ketenagakerjaan (Rp)</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3631,7 +3632,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">T. BPJS KES (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Tunjangan Jaminan Kesehatan (Rp)</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3706,7 +3707,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan BPJS (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Jaminan Sosial (Rp)</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -4188,9 +4189,9 @@ export default function EmployeesPage() {
                     <div className="space-y-2"><Label>Nama Bank</Label><Input value={formData.bankAccount?.bankName || ''} onChange={e => setFormData({ ...formData, bankAccount: { ...formData.bankAccount!, bankName: e.target.value } })} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2"><Label>Nomor Rekening</Label><Input value={formData.bankAccount?.accountNumber || ''} onChange={e => setFormData({ ...formData, bankAccount: { ...formData.bankAccount!, accountNumber: e.target.value } })} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2"><Label>Kode Koperasi Rochmad</Label><Input type="number" value={formData.deductions?.koperasiRochmad ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, deductions: { ...(prev.deductions || {}), koperasiRochmad: Number(e.target.value) } as any }))} className="rounded-sm border-slate-200" /></div>
-                    <div className="space-y-2"><Label>BPJS Pekarya (Rp)</Label><Input type="number" value={formData.bpjs?.allowanceAmount ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, bpjs: { ...(prev.bpjs || {}), allowanceAmount: e.target.value !== '' ? Number(e.target.value) : 0 } }))} className="rounded-sm border-slate-200" /></div>
+                    <div className="space-y-2"><Label>Tunjangan Jaminan Sosial (Rp)</Label><Input type="number" value={formData.bpjs?.allowanceAmount ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, bpjs: { ...(prev.bpjs || {}), allowanceAmount: e.target.value !== '' ? Number(e.target.value) : 0 } }))} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2"><Label>T. Beras (Rp)</Label><Input type="number" value={formData.salaryProfile?.tunjanganBeras ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, salaryProfile: { ...(prev.salaryProfile || {}), tunjanganBeras: e.target.value !== '' ? Number(e.target.value) : 0 } }))} className="rounded-sm border-slate-200" /></div>
-                    <div className="space-y-2"><Label>Potongan BPJS (Rp)</Label><Input type="number" value={formData.bpjs?.deductionAmount ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, bpjs: { ...(prev.bpjs || {}), deductionAmount: e.target.value !== '' ? Number(e.target.value) : 0 } }))} className="rounded-sm border-slate-200" /></div>
+                    <div className="space-y-2"><Label>Potongan Jaminan Sosial (Rp)</Label><Input type="number" value={formData.bpjs?.deductionAmount ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, bpjs: { ...(prev.bpjs || {}), deductionAmount: e.target.value !== '' ? Number(e.target.value) : 0 } }))} className="rounded-sm border-slate-200" /></div>
                   </div>
                   <div className="space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Status</h3>
@@ -4202,6 +4203,13 @@ export default function EmployeesPage() {
                     </div>
                   </div>
                 </div>
+              )}
+              {isDialogOpen && editingEmployee && canEditEmployees && (
+                <EmployeeBpjsEditor
+                  key={activeTab + ':' + (editingEmployee.id || getEmpId(editingEmployee))}
+                  employeeId={editingEmployee.id || getEmpId(editingEmployee)}
+                  collar={activeTab === 'loyalis' ? 'loyalis' : 'pekarya'}
+                />
               )}
             </div>
 

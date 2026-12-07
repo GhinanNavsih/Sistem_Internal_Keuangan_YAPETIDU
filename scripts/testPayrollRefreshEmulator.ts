@@ -202,7 +202,7 @@ async function main() {
       attendanceStatus: 'closed',
       payrollRosterSeal: { schemaVersion: 1, employeeIds: [terEmployee, 'BC_Bpjs'] },
     });
-    const { GET: getBpjs, POST: verifyBpjs } = await import('../src/app/api/payroll/bpjs-contributions/route');
+    const { GET: getBpjs, POST: editBpjs } = await import('../src/app/api/payroll/bpjs-contributions/route');
     const source = adminDb.doc('Employees_Loyalis/' + terEmployee + '/BpjsContributions/2026-12');
     const contribution = {
       schemaVersion: 1, employeeId: terEmployee, employeeCollection: 'Employees_Loyalis',
@@ -211,28 +211,18 @@ async function main() {
       healthContributions: { sourceTotal: 166039 },
     };
     await source.set(contribution);
-    const bpjsRequest = (employeeId: string, collar: string, body?: object) => new NextRequest(
-      'http://localhost/api/payroll/bpjs-contributions?' + new URLSearchParams({ period: '2026-12', employeeId, collar }),
+    const bpjsRequest = (employeeId: string, collar: string, body?: object, profile = false, period = '2026-12') => new NextRequest(
+      'http://localhost/api/payroll/bpjs-contributions?' + new URLSearchParams({
+        ...(profile ? { view: 'employee-profile' } : { period }), employeeId, collar,
+      }),
       body ? { headers, method: 'POST', body: JSON.stringify(body) } : { headers },
     );
     const preview = await getBpjs(bpjsRequest(terEmployee, 'loyalis'));
     assert.equal(preview.status, 200);
     const currentBpjs = await preview.json();
-    assert.equal(currentBpjs.verified, null);
-    assert.equal(currentBpjs.source.employment.total, 306839);
-    const selection = { employment: true, health: 'total', jkp: 'unknown' };
-    assert.equal((await verifyBpjs(bpjsRequest(terEmployee, 'loyalis', {
-      selection: { ...selection, health: 'shares' }, revision: currentBpjs.revision,
-    }))).status, 400);
-    await adminDb.doc('users/' + identity.localId).update({ role: 'loyalis' });
-    assert.equal((await verifyBpjs(bpjsRequest(terEmployee, 'loyalis', {
-      selection, revision: currentBpjs.revision,
-    }))).status, 403);
-    await adminDb.doc('users/' + identity.localId).update({ role: 'super_admin' });
-    const verifiedLoyalis = await verifyBpjs(bpjsRequest(terEmployee, 'loyalis', { selection, revision: currentBpjs.revision }));
-    assert.equal(verifiedLoyalis.status, 200, JSON.stringify(await verifiedLoyalis.clone().json()));
-    const verifiedBpjs = (await verifiedLoyalis.json()).verified;
-    assert.equal(verifiedBpjs.healthShares, null);
+    assert.equal(currentBpjs.details.employment.total, 306839);
+    const capturedBpjs = { ...currentBpjs.details, period: '2026-12' };
+    assert.equal(capturedBpjs.healthShares, null);
     assert.deepEqual((await terRef.get()).data()?.earnings, beforeLock.earnings);
     const lock = { ...terTarget, action: 'verify_and_lock', reason: 'Verifikasi payroll TER' };
     const locked = await call('ter-lock-0004', lock);
@@ -241,11 +231,8 @@ async function main() {
     assert.equal(finalized.totalTax, 86_000, 'an older draft cannot lock with missing TER');
     assert.equal(finalized.lockedSnapshot.totalTax, 86_000);
     assert.equal(finalized.lockedSnapshot.netSalary, 8_414_000);
-    assert.deepEqual(finalized.lockedSnapshot.bpjsContributions, verifiedBpjs);
-    assert.deepEqual(locked.data.slip.bpjsContributions, verifiedBpjs);
-    assert.equal((await verifyBpjs(bpjsRequest(terEmployee, 'loyalis', {
-      selection, revision: currentBpjs.revision,
-    }))).status, 409);
+    assert.deepEqual(finalized.lockedSnapshot.bpjsContributions, capturedBpjs);
+    assert.deepEqual(locked.data.slip.bpjsContributions, capturedBpjs);
     assert.equal(finalized.ptkpStatus, 'K/2');
     assert.deepEqual(locked.data.slip.taxes, finalized.lockedSnapshot.taxes, 'dashboard gets the sealed tax rows');
     const lockRetry = await call('ter-lock-0004', lock);
@@ -254,7 +241,35 @@ async function main() {
     assert.deepEqual((await terRef.get()).data(), finalized, 'retry preserves the locked ledger');
 
     const { GET: readEmployeeSlip } = await import('../src/app/api/employee/loyalis-payslip/route');
-    await source.update({ 'employmentContributions.jht.total': 189000 });
+    const editorRequest = () => bpjsRequest(terEmployee, 'loyalis', undefined, true);
+    await adminDb.doc('users/' + identity.localId).update({ role: 'loyalis_admin' });
+    const editor = await (await getBpjs(editorRequest())).json();
+    const edit = { period: editor.period, revision: editor.revision, details: {
+      ...editor.details, employment: { ...editor.details.employment, jht: 189000 },
+      healthShares: { employer: 132831.2, employee: null, additionalFamily: 0 },
+    }};
+    const editRequest = (body: object) => bpjsRequest(terEmployee, 'loyalis', body, true);
+    assert.equal((await editBpjs(editRequest({ ...edit, details: { ...edit.details, employment: { ...edit.details.employment, jht: 1.005 } } }))).status, 400);
+    await adminDb.doc('users/' + identity.localId).update({ role: 'loyalis' });
+    assert.equal((await editBpjs(editRequest(edit))).status, 403);
+    await adminDb.doc('users/' + identity.localId).update({ role: 'loyalis_admin' });
+    const savedBpjs = await editBpjs(editRequest(edit));
+    assert.equal(savedBpjs.status, 200, JSON.stringify(await savedBpjs.clone().json()));
+    const changedBpjs = (await savedBpjs.json()).details;
+    assert.equal(changedBpjs.employment.total, 306555.1);
+    assert.equal(changedBpjs.healthShares.employee, null);
+    assert.equal(changedBpjs.healthShares.additionalFamily, 0);
+    assert.equal(changedBpjs.healthTotal, 166039);
+    assert.equal((await editBpjs(editRequest(edit))).status, 200, 'same write is safe to retry');
+    assert.equal((await editBpjs(editRequest({
+      ...edit, details: { ...edit.details, healthTotal: 200000 },
+    }))).status, 409);
+    assert.deepEqual((await terRef.get()).data(), finalized, 'editing employee data leaves a locked slip untouched');
+    await adminDb.doc('users/' + identity.localId).update({ role: 'super_admin' });
+    const nextDate = new Date(editor.period + '-01T00:00:00Z');
+    nextDate.setUTCMonth(nextDate.getUTCMonth() + 1);
+    const future = await (await getBpjs(bpjsRequest(terEmployee, 'loyalis', undefined, false, nextDate.toISOString().slice(0, 7)))).json();
+    assert.deepEqual(future.details, changedBpjs);
     await terRef.update({ earnings: [{ label: 'Tunjangan', amount: 9_900_000 }], taxes: [] });
     const employeeSlip = await readEmployeeSlip(new NextRequest(
       `http://localhost/api/employee/loyalis-payslip?period=2026-12&employeeId=${terEmployee}`, { headers },
@@ -264,7 +279,7 @@ async function main() {
     assert.deepEqual(sealed.earnings, finalized.lockedSnapshot.earnings);
     assert.deepEqual(sealed.deductions, finalized.lockedSnapshot.deductions);
     assert.deepEqual(sealed.taxes, finalized.lockedSnapshot.taxes);
-    assert.deepEqual(sealed.bpjsContributions, verifiedBpjs, 'a later source edit never alters the locked breakdown');
+    assert.deepEqual(sealed.bpjsContributions, capturedBpjs, 'a later source edit never alters the locked breakdown');
     console.log('PASS Loyalis TER: automatic draft creation, zero-rate drafts, profile-based refresh, final lock and retry');
 
     const pekaryaId = 'BC_Bpjs';
@@ -288,21 +303,19 @@ async function main() {
       earnings: [{ label: 'BPJS (Tunjangan)', amount: 207216 }], deductions: [], koperasiInstallmentPlan: bluePlan,
     });
     const blueReview = await (await getBpjs(bpjsRequest(pekaryaId, 'pekarya'))).json();
-    assert.equal(blueReview.source.employment.jp, 0);
-    assert.equal(blueReview.source.healthShares.additionalFamily, 0);
-    const blueSelection = { employment: true, health: 'shares', jkp: 'active' };
-    const blueVerified = await verifyBpjs(bpjsRequest(pekaryaId, 'pekarya', {
-      selection: blueSelection, revision: blueReview.revision,
-    }));
-    assert.equal(blueVerified.status, 200, JSON.stringify(await blueVerified.clone().json()));
-    assert.equal((await verifyBpjs(bpjsRequest(pekaryaId, 'pekarya', {
-      selection, revision: blueReview.revision,
-    }))).status, 409);
+    assert.equal(blueReview.details.employment.jp, 0);
+    assert.equal(blueReview.details.healthShares.additionalFamily, 0);
+    const actorRef = adminDb.doc('users/' + identity.localId);
+    await actorRef.update({ role: 'honorer', linkedEmployeeId: 'BC_other' });
+    assert.equal((await getBpjs(bpjsRequest(pekaryaId, 'pekarya'))).status, 403);
+    await actorRef.update({ linkedEmployeeId: pekaryaId });
+    assert.equal((await getBpjs(bpjsRequest(pekaryaId, 'pekarya'))).status, 200);
+    await actorRef.update({ role: 'super_admin' });
     const blueLock = await call('bpjs-blue-lock-0001', { ...lock, employeeId: pekaryaId });
     assert.equal(blueLock.status, 201, JSON.stringify(blueLock.data));
     const blueFinal = (await blueSlip.get()).data()!;
     assert.equal(blueFinal.lockedSnapshot.netSalary, 207216);
-    assert.equal(blueFinal.lockedSnapshot.bpjsContributions.jkp, 'active');
+    assert.equal(blueFinal.lockedSnapshot.bpjsContributions.jkp, 'unknown');
     const { generatePaySlipPdf } = await import('../src/utils/generatePaySlipPdf');
     for (const [isLoyalis, saved] of [[true, finalized], [false, blueFinal]] as const) {
       const pdf = generatePaySlipPdf({
@@ -310,12 +323,12 @@ async function main() {
         earnings: saved.lockedSnapshot.earnings, deductions: saved.lockedSnapshot.deductions,
         bpjsContributions: saved.lockedSnapshot.bpjsContributions, isLoyalis,
       }, false).output();
-      assert.match(pdf, /RINCIAN IURAN BPJS/);
+      assert.match(pdf, /RINCIAN IURAN JAMINAN SOSIAL/);
       assert.ok(pdf.includes('Jaminan Hari Tua') && pdf.includes('Jaminan Pensiun'));
-      assert.equal(pdf.includes('BPJS Kesehatan pemberi kerja'), !isLoyalis);
-      assert.doesNotMatch(pdf, /menanggung 100% iuran BPJS|Subsidi iuran 100%/);
+      assert.ok(pdf.includes('Porsi Pemberi Kerja'));
+      assert.doesNotMatch(pdf, /menanggung 100% iuran BPJS|Subsidi iuran 100%|\(JHT\)|\(JKM\)/);
     }
-    console.log('PASS BPJS: closed drafts, authorization, missing shares, stale verification, both lock snapshots, employee read, and PDFs');
+    console.log('PASS contribution details: imported drafts, profile edits, authorization, partial amounts, retry, historic lock snapshots and both PDFs');
 
     const eventPeriod = '2027-01';
     const eventEmployee = 'Loyalis_Vakasi_Ter';
