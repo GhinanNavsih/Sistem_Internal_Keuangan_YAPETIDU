@@ -70,7 +70,7 @@ import { usePayrollLockJob } from '@/lib/PayrollLockJobContext';
 import { usePayrollCloseJob } from '@/lib/PayrollCloseJobContext';
 import { useLongPress } from '@/hooks/useLongPress';
 import { lockJobPercent } from '@/lib/payroll/lockJob';
-import { applySlipRefresh, diffSlipRefresh, refreshFieldKey, type SlipRefreshPreview } from '@/lib/payroll/slipRefresh';
+import { applySlipRefresh, diffSlipRefresh, refreshFieldKey, type SlipRefreshDiff, type SlipRefreshPreview } from '@/lib/payroll/slipRefresh';
 import { Employee, SalaryMatrix, BlueCollarEmployee, UraianGajiDocument, UraianEntry } from '@/types';
 import PaySlipDialog, { SlipState, buildInitialEarnings, buildInitialDeductions } from '@/components/PaySlipDialog';
 import { eligibleFamilyMetrics, familyAllowancePeriodDate, synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
@@ -103,6 +103,7 @@ import {
   createFinancialRequestId,
 } from '@/lib/payroll/client';
 import { fetchPayslipBpjs } from '@/lib/payroll/bpjsContributionClient';
+import { splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
 import { BPJS_CONTRIBUTION_START_PERIOD } from '@/lib/payroll/bpjsContributionDetails';
 import type { LoyalisPresenceDocument } from '@/lib/payroll/loyalisPresencePay';
 import {
@@ -186,12 +187,7 @@ interface BulkChange {
   employeeId: string;
   employeeName: string;
   isLocked: boolean;
-  diffs: {
-    type: 'earnings' | 'deductions';
-    label: string;
-    oldValue: number | null;
-    newValue: number | null;
-  }[];
+  diffs: SlipRefreshDiff[];
   currentEarnings: PaySlipField[];
   currentDeductions: PaySlipField[];
   freshEarnings: PaySlipField[];
@@ -4546,6 +4542,7 @@ export default function PayrollValidationDashboard() {
                       collar: payrollCollar === 'loyalis' ? 'loyalis' : 'pekarya',
                     });
                     slipData.bpjsContributions = details ? { ...details, period } : undefined;
+                    slipData.earnings = splitSocialAllowanceEarnings(slipData.earnings, details);
                   }
                   generatePaySlipPdf(slipData, true);
                   setCetakKirimOpen(false);

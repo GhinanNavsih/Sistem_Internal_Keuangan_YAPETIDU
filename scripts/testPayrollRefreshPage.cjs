@@ -211,7 +211,7 @@ function change(employeeId) {
     freshEarnings: fields(2000000), freshDeductions: [],
     diffs: [{ type: 'earnings', label: 'Gaji Pokok', oldValue: 1000000, newValue: 2000000 }] };
 }
-test('Draft and locked slips show individual social contributions without another verification step', async () => {
+test('Draft and locked slips put social contributions in the earning fields', async () => {
   reset();
   const earnings = [{ label: 'T. BPJS TK', amount: 207216 }];
   const load = [];
@@ -219,8 +219,16 @@ test('Draft and locked slips show individual social contributions without anothe
     employment: { jkk: 7970, jkm: 9962, jht: 189283.9, jp: 99623.1, total: 306839 },
     healthShares: null, healthTotal: 166039, jkp: 'unknown' };
   const captured = { ...source, period: '2026-12', healthTotal: null };
+  const split = [
+    { label: 'Jaminan Kecelakaan Kerja', amount: 7970 },
+    { label: 'Jaminan Kematian', amount: 9962 },
+    { label: 'Jaminan Hari Tua', amount: 189284 },
+    { label: 'Jaminan Pensiun', amount: 0 },
+  ];
+  const amounts = () => [...document.querySelectorAll('input[placeholder="0"]')].map((field) =>
+    [field.getAttribute('aria-label') ?? field.parentElement.parentElement.querySelector('input[placeholder="Nama"]').value, field.value]);
   const input = props({
-    period: 'Desember 2026', periodToken: '2026-12', periodClosed: true,
+    period: 'Desember 2026', periodToken: '2026-12',
     slipState: { status: 'draft', earnings, deductions: [], revision: 1 },
     loadBpjsContributions: async (request) => {
       load.push(request);
@@ -229,27 +237,28 @@ test('Draft and locked slips show individual social contributions without anothe
   });
   try {
     await mount(PaySlipDialog, input);
-    const section = document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]');
-    const earningsColumn = section.parentElement;
-    assert.match(earningsColumn.querySelector('h3').textContent, /Uraian \(Pendapatan\)/);
-    assert.match(section.nextElementSibling.textContent, /Total Uraian.*207\.216/);
-    assert.match(section.textContent, /Jaminan Hari Tua.*189\.283,9/);
-    assert.match(section.textContent, /Jaminan Pensiun.*99\.623,1/);
-    assert.ok([...document.querySelectorAll('input')].some(i => i.value === '207.216'));
+    assert.deepEqual(amounts(), [
+      ['Jaminan Kecelakaan Kerja', '7.970'],
+      ['Jaminan Kematian', '9.962'],
+      ['Jaminan Hari Tua', '189.284'],
+      ['Jaminan Pensiun', ''],
+    ]);
+    assert.match(document.body.textContent, /Total Uraian.*207\.216/);
+    assert.equal(document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]'), null);
     assert.deepEqual(load, [{ employeeId: 'a', period: '2026-12', collar: 'loyalis' }]);
-    assert.doesNotMatch(section.textContent, /BPJS|JHT|JKM|Verifikasi/);
-    assert.equal(section.querySelector('input'), null);
+    await click('Simpan Perubahan');
+    assert.deepEqual(T.writes, [{ employeeId: 'a', earnings: split, deductions: [] }]);
     await act(async () => app.render(React.createElement(PaySlipDialog, {
-      ...input, slipState: { ...input.slipState, status: 'locked', revision: 2, bpjsContributions: captured },
+      ...input, slipState: { ...input.slipState, earnings: split, status: 'locked', revision: 2, bpjsContributions: captured },
     })));
-    assert.match(document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]').textContent, /189\.283,9/);
-    assert.doesNotMatch(document.body.textContent, /Simpan verifikasi iuran|166\.039/);
+    assert.equal(document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]'), null);
+    assert.ok(document.querySelector('input[aria-label="Jaminan Pensiun"]').disabled);
     await act(async () => app.render(React.createElement(PaySlipDialog, {
       ...input, slipState: { ...input.slipState, status: 'locked', revision: 1 },
     })));
     assert.equal(document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]'), null, 'legacy lock does not fall back to live data');
+    assert.deepEqual(amounts(), [['T. BPJS TK', '207.216']]);
     assert.equal(load.length, 1);
-    assert.deepEqual(T.writes, []);
   } finally { await unmount(); }
 });
 test('An employee contribution edit saves zero separately from a missing share', async () => {

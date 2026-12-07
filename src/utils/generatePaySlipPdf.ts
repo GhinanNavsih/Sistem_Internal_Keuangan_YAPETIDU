@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { MoneyField } from '@/lib/payroll/domain';
+import { isSocialComponentEarning, socialEarningGroup } from '@/lib/payroll/bpjsEarnings';
 import { bpjsContributionRows, SOCIAL_CONTRIBUTION_TITLE, SOCIAL_EARNINGS_NOTE, socialPayrollLabel, type BpjsContributionSnapshot } from '@/lib/payroll/bpjsContributionDetails';
 import { LOGO_YAPETIDU_BASE64, LOGO_UNIPDU_BASE64 } from './logoConstants';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
@@ -101,8 +102,10 @@ function terbilang(n: number): string {
 export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
-  const displayLabel = (label: string) => socialPayrollLabel(label, Boolean(data.bpjsContributions));
-  const contributions = data.bpjsContributions ? bpjsContributionRows(data.bpjsContributions) : [];
+  const splitSocialEarnings = data.earnings.some((field) => isSocialComponentEarning(field.label));
+  const displayLabel = (label: string) => socialPayrollLabel(label, splitSocialEarnings || Boolean(data.bpjsContributions));
+  const contributions = data.bpjsContributions && !splitSocialEarnings ? bpjsContributionRows(data.bpjsContributions) : [];
+  const paginateSocialEarnings = splitSocialEarnings || contributions.length > 0;
   const nextSlipPage = () => {
     doc.addPage();
     doc.setFont('helvetica', 'bold');
@@ -318,13 +321,13 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
       amount: htAmt
     });
 
-    // T. BPJS TK
-    const bpjsTkItem = data.earnings.find(e => e.label.toUpperCase() === 'T. BPJS TK');
-    leftRows.push({ type: 'item', label: displayLabel('T. BPJS TK'), amount: bpjsTkItem ? bpjsTkItem.amount : 0 });
-
-    // T. BPJS KES
-    const bpjsKesItem = data.earnings.find(e => e.label.toUpperCase() === 'T. BPJS KES');
-    leftRows.push({ type: 'item', label: displayLabel('T. BPJS KES'), amount: bpjsKesItem ? bpjsKesItem.amount : 0 });
+    for (const group of ['employment', 'health', 'combined'] as const) {
+      const items = data.earnings.filter(e => socialEarningGroup(e.label) === group);
+      for (const item of items) leftRows.push({ type: 'item', label: displayLabel(item.label), amount: item.amount });
+      if (!items.length && group !== 'combined') {
+        leftRows.push({ type: 'item', label: displayLabel(group === 'employment' ? 'T. BPJS TK' : 'T. BPJS KES'), amount: 0 });
+      }
+    }
     if (contributions.length) {
       leftRows.push({ type: 'heading', label: SOCIAL_CONTRIBUTION_TITLE });
       leftRows.push({ type: 'note', label: SOCIAL_EARNINGS_NOTE });
@@ -407,7 +410,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     ];
     const eventItems = data.earnings.filter(e => {
       const labelUpper = e.label.toUpperCase();
-      return !isOptionalLoyalisAllowanceLabel(e.label) && !specialLabels.includes(labelUpper) && !labelUpper.startsWith('STRUKTURAL:');
+      return !socialEarningGroup(e.label) && !isOptionalLoyalisAllowanceLabel(e.label) && !specialLabels.includes(labelUpper) && !labelUpper.startsWith('STRUKTURAL:');
     });
 
     if (eventItems.length > 0) {
@@ -494,7 +497,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
       const rightCount = rightLines.length;
       const maxLines = Math.max(leftCount, rightCount, 1);
       const currentRowHeight = maxLines > 1 ? (maxLines * 3.4) + 1.2 : 4.2;
-      if (contributions.length && y + currentRowHeight > pageHeight - 52) {
+      if (paginateSocialEarnings && y + currentRowHeight > pageHeight - 52) {
         drawTableBorders();
         y = nextSlipPage();
         drawTableHeader();
@@ -731,7 +734,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     const tableWidth = colWidths.no + colWidths.uraian + colWidths.jumlah + colWidths.total;
 
     const drawRow = (rowY: number, rowHeight: number, isHeader: boolean = false, isGrey: boolean = false) => {
-      if (contributions.length && rowY + rowHeight > pageHeight - 42) {
+      if (paginateSocialEarnings && rowY + rowHeight > pageHeight - 42) {
         const font = doc.getFont();
         const fontSize = doc.getFontSize();
         y = nextSlipPage();
@@ -773,12 +776,14 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     let totalEarnings = 0;
 
     earnings.forEach((item, index) => {
-      drawRow(y, rowH);
+      const label = doc.splitTextToSize(displayLabel(item.label).toUpperCase(), colWidths.uraian - 4);
+      const height = Math.max(rowH, label.length * 4 + 2);
+      drawRow(y, height);
       doc.text((index + 1).toString(), startX + colWidths.no / 2, y + 4.5, { align: 'center' as const });
-      doc.text(displayLabel(item.label).toUpperCase(), startX + colWidths.no + 2, y + 4.5);
+      doc.text(label, startX + colWidths.no + 2, y + 4.5);
       doc.text(formatIDR(item.amount), startX + colWidths.no + colWidths.uraian + colWidths.jumlah - 2, y + 4.5, { align: 'right' as const });
       totalEarnings += item.amount;
-      y += rowH;
+      y += height;
     });
 
     if (contributions.length) {
@@ -914,6 +919,10 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
 }
 
 function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
+  const earningsHaveContributions = data.earnings.some((field) => isSocialComponentEarning(field.label));
+  const contributionNote = earningsHaveContributions
+    ? 'Komponen tunjangan tercantum sebagai baris penerimaan.'
+    : 'Rincian kontribusi tersedia di bagian Rincian Iuran Jaminan Sosial.';
   const displayLabel = (label: string) => socialPayrollLabel(label, Boolean(data.bpjsContributions));
   const formatIDR = (amount: number): string => {
     return 'Rp ' + new Intl.NumberFormat('id-ID', {
@@ -957,15 +966,15 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
   const tunjFungsionalVal = earnings.find((e) => e.label.toUpperCase() === 'T. FUNGSIONAL' || e.label.toUpperCase() === 'TUNJANGAN FUNGSIONAL')?.amount || 0;
   const tunjKepangkatanVal = earnings.find((e) => e.label.toUpperCase() === 'KEPANGKATAN')?.amount || 0;
   const tunjHariTuaVal = earnings.find((e) => e.label.toUpperCase() === 'T. HARI TUA' || e.label.toUpperCase() === 'TUNJANGAN HARI TUA')?.amount || 0;
-  const bpjsTkVal = earnings.find((e) => e.label.toUpperCase() === 'T. BPJS TK' || e.label.toUpperCase() === 'BPJS TK')?.amount || 0;
-  const bpjsKesVal = earnings.find((e) => e.label.toUpperCase() === 'T. BPJS KES' || e.label.toUpperCase() === 'BPJS KES')?.amount || 0;
+  const bpjsTkVal = earnings.filter((e) => socialEarningGroup(e.label) === 'employment').reduce((sum, e) => sum + e.amount, 0);
+  const bpjsKesVal = earnings.filter((e) => socialEarningGroup(e.label) === 'health').reduce((sum, e) => sum + e.amount, 0);
   const berasVal = earnings.find((e) => e.label.toUpperCase() === 'BERAS')?.amount || 0;
   const totalStrukturalVal = earnings
     .filter((e) => e.label.toUpperCase().startsWith('STRUKTURAL:'))
     .reduce((sum, e) => sum + e.amount, 0);
 
   const totalVakasiVal = earnings
-    .filter((e) => !isOptionalLoyalisAllowanceLabel(e.label) && !['GAJI POKOK', 'T. KELUARGA', 'TUNJANGAN KELUARGA', 'T. FUNGSIONAL', 'TUNJANGAN FUNGSIONAL', 'KEPANGKATAN', 'T. HARI TUA', 'TUNJANGAN HARI TUA', 'T. BPJS TK', 'BPJS TK', 'T. BPJS KES', 'BPJS KES', 'BERAS', 'PRESENSI', 'BONUS PRESENSI', 'PIKET', 'LEMBUR'].includes(e.label.toUpperCase()) && !e.label.toUpperCase().startsWith('STRUKTURAL:'))
+    .filter((e) => !socialEarningGroup(e.label) && !isOptionalLoyalisAllowanceLabel(e.label) && !['GAJI POKOK', 'T. KELUARGA', 'TUNJANGAN KELUARGA', 'T. FUNGSIONAL', 'TUNJANGAN FUNGSIONAL', 'KEPANGKATAN', 'T. HARI TUA', 'TUNJANGAN HARI TUA', 'BERAS', 'PRESENSI', 'BONUS PRESENSI', 'PIKET', 'LEMBUR'].includes(e.label.toUpperCase()) && !e.label.toUpperCase().startsWith('STRUKTURAL:'))
     .reduce((sum, e) => sum + e.amount, 0);
 
   // Reads both slip shapes: legacy (full earning + Potongan rows) and net.
@@ -985,6 +994,7 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
       'TUNJANGAN JABATAN', 'PIKET', 'LEMBUR'
     ];
     const extracted = earnings.filter(e =>
+      !socialEarningGroup(e.label) &&
       !isOptionalLoyalisAllowanceLabel(e.label) &&
       !standardLabels.includes(e.label.toUpperCase()) &&
       !e.label.toUpperCase().startsWith('STRUKTURAL:') &&
@@ -1269,7 +1279,7 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
         title: data.bpjsContributions ? '8. Tunjangan Jaminan Sosial dan Beras' : '8. Tunjangan BPJS & Beras',
         bullets: data.bpjsContributions ? [
           'Tunjangan jaminan sosial dan kesehatan tercatat pada sisi Penerimaan.',
-          'Rincian kontribusi tercantum di bagian Rincian Iuran Jaminan Sosial.',
+          contributionNote,
           'Tunjangan Beras adalah tunjangan pangan tetap.',
         ] : [
           'T. BPJS (TK & KES): Subsidi iuran 100% yang ditanggung oleh lembaga.',
@@ -1350,7 +1360,8 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
       ? 0
       : getEarningAmount(['BONUS PRESENSI', 'BONUS PRESENSI BULANAN', 'BONUS PRESENSI TRIWULANAN', 'BONUS MUTLAK']);
     const spjVal = getEarningAmount(['SPJ']);
-    const bpjsPekaryaVal = getEarningAmount(['BPJS (TUNJANGAN)', 'BPJS', 'T. BPJS (SUBSIDI)']);
+    const bpjsPekaryaVal = earnings.filter((e) => socialEarningGroup(e.label)).reduce((sum, e) => sum + e.amount, 0)
+      || getEarningAmount(['BPJS', 'T. BPJS (SUBSIDI)']);
     const berasVal = getEarningAmount(['BERAS']);
     const pinjamanKopVal = getDeductionAmount(['PINJAMAN KOP']);
 
@@ -1419,7 +1430,7 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
         title: data.bpjsContributions ? '5. Tunjangan Jaminan Sosial dan Beras' : '5. BPJS (Tunjangan) & Tunjangan Beras',
         bullets: data.bpjsContributions ? [
           'Tunjangan jaminan sosial tercatat pada sisi Penerimaan.',
-          'Rincian kontribusi tercantum di bagian Rincian Iuran Jaminan Sosial.',
+          contributionNote,
           'Tunjangan Beras adalah tunjangan pangan.',
         ] : [
           'BPJS (Tunjangan): Subsidi iuran dari lembaga (Lembaga menanggung 100% iuran BPJS).',

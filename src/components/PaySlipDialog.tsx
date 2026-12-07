@@ -52,7 +52,7 @@ import { canOperatePayments, canVerifyPayroll, type UserRole } from '@/lib/payro
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
-import { applySlipRefresh, diffSlipRefresh, type SlipRefreshPreview } from '@/lib/payroll/slipRefresh';
+import { applySlipRefresh, diffSlipRefresh, type SlipRefreshDiff, type SlipRefreshPreview } from '@/lib/payroll/slipRefresh';
 import {
   BPJS_CONTRIBUTION_START_PERIOD,
   socialPayrollLabel,
@@ -60,7 +60,8 @@ import {
   type BpjsContributionRequest,
   type BpjsContributionSnapshot,
 } from '@/lib/payroll/bpjsContributionDetails';
-import PaySlipBpjsDetails, { BpjsDetailsSection } from '@/components/PaySlipBpjsDetails';
+import { BpjsDetailsSection } from '@/components/PaySlipBpjsDetails';
+import { isSocialComponentEarning, splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
 
 // ─── Types ─────────────────────────────────────────────────────
 
@@ -169,13 +170,6 @@ const parseDotsToNumber = (val: string): number => {
   return Number(clean) || 0;
 };
 
-interface DiffItem {
-  type: 'earnings' | 'deductions';
-  label: string;
-  oldValue: number | null;
-  newValue: number | null;
-}
-
 /**
  * The builders live in @/lib/payroll/slipBuilders so the propagation API route
  * can derive the exact same numbers this dialog shows. Re-exported here so the
@@ -265,7 +259,7 @@ export default function PaySlipDialog({
 
   // Refresh & diff comparison states
   const [compareOpen, setCompareOpen] = useState(false);
-  const [refreshDiff, setRefreshDiff] = useState<DiffItem[] | null>(null);
+  const [refreshDiff, setRefreshDiff] = useState<SlipRefreshDiff[] | null>(null);
   const [freshRecalculated, setFreshRecalculated] = useState<SlipRefreshPreview | null>(null);
   const [refreshLoading, setRefreshLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -276,8 +270,29 @@ export default function PaySlipDialog({
   const initializedSession = useRef<string | null>(null);
   const reviewedRevision = useRef<number | null>(null);
   const sessionKey = open && employee ? `${periodToken}:${employee.employeeId || employee.id}` : null;
+  const employeeId = employee?.employeeId || employee?.id;
+  const shouldLoadContributions = Boolean(sessionKey) && !isImmutablePayrollStatus(slipState?.status) &&
+    periodToken >= BPJS_CONTRIBUTION_START_PERIOD && canVerifyPayroll(actorRole);
+  const [socialSource, setSocialSource] = useState<{ session: string; details: BpjsContributionDetails | null } | null>(null);
+  const socialDetails = shouldLoadContributions && socialSource?.session === sessionKey ? socialSource?.details ?? null : null;
   const activeSession = useRef(sessionKey);
   useLayoutEffect(() => { activeSession.current = sessionKey; }, [sessionKey]);
+
+  useEffect(() => {
+    if (!sessionKey || !employeeId || !shouldLoadContributions) return;
+    const controller = new AbortController();
+    void loadBpjsContributions({ employeeId, period: periodToken, collar: isPekaryaTab ? 'pekarya' : 'loyalis' }, controller.signal)
+      .then((details) => {
+        if (!controller.signal.aborted) setSocialSource({ session: sessionKey, details });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) console.error('Rincian iuran gagal dimuat.', error);
+      });
+    return () => {
+      controller.abort();
+      setSocialSource(null);
+    };
+  }, [sessionKey, employeeId, shouldLoadContributions, periodToken, isPekaryaTab, loadBpjsContributions]);
 
   // Initialize fields and snapshots when dialog opens
   useEffect(() => {
@@ -356,6 +371,7 @@ export default function PaySlipDialog({
 
     const initTaxApplied = resolveTaxSelection(slipState);
 
+    initEarnings = splitSocialAllowanceEarnings(initEarnings, socialDetails);
     setEarnings(initEarnings);
     setDeductions(initDeductions);
     setTaxApplied(initTaxApplied);
@@ -398,7 +414,14 @@ export default function PaySlipDialog({
     snapshotEarnings,
     deductions,
     snapshotDeductions,
+    socialDetails,
   ]);
+
+  useEffect(() => {
+    if (!socialDetails) return;
+    setEarnings((current) => splitSocialAllowanceEarnings(current, socialDetails));
+    setSnapshotEarnings((current) => splitSocialAllowanceEarnings(current, socialDetails));
+  }, [socialDetails]);
 
   // ─── Field Mutators ───────────────────────────────────────────
 
@@ -488,9 +511,20 @@ export default function PaySlipDialog({
     setSaveError('');
     setSaveMessage('');
     try {
-      const fresh = await onRefresh(employee.employeeId || employee.id);
+      const [fresh, contributions] = await Promise.all([
+        onRefresh(employee.employeeId || employee.id),
+        shouldLoadContributions
+          ? loadBpjsContributions({
+              employeeId: employee.employeeId || employee.id,
+              period: periodToken,
+              collar: isPekaryaTab ? 'pekarya' : 'loyalis',
+            }, new AbortController().signal)
+          : null,
+      ]);
       if (activeSession.current !== session) return;
-      const diffs = diffSlipRefresh({ earnings, deductions }, fresh);
+      const diffs = diffSlipRefresh({ earnings, deductions }, {
+        ...fresh, earnings: splitSocialAllowanceEarnings(fresh.earnings, contributions),
+      });
       if (diffs.length === 0) {
         alert("Data slip gaji saat ini sudah sesuai dengan data terbaru di database.");
       } else {
@@ -719,55 +753,58 @@ export default function PaySlipDialog({
                 </div>
 
                 <div className="space-y-2">
-                  {earnings.map((item, idx) => (
-                    <div key={idx} className="flex items-center gap-2 group">
-                      <Input
-                        value={socialPayrollLabel(item.label, expandSocialNames)}
-                        onChange={(e) => updateField('earnings', idx, 'label', (e.target as HTMLInputElement).value)}
-                        placeholder="Nama"
-                        disabled={localIsLocked || saving || refreshLoading}
-                        className="flex-1 text-sm h-8 rounded-lg bg-slate-50 border-slate-200 focus-visible:border-emerald-400 focus-visible:ring-emerald-200 disabled:opacity-80"
-                      />
-                      <div className="flex items-center w-32 h-8 rounded-lg bg-slate-50 border border-slate-200 px-2 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all shrink-0">
-                        <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
-                        <input
-                          type="text"
-                          value={item.amount ? formatNumberWithDots(item.amount) : ''}
-                          disabled={localIsLocked || saving || refreshLoading}
-                          onChange={(e) => updateField('earnings', idx, 'amount', String(parseDotsToNumber(e.target.value)))}
-                          placeholder="0"
-                          className="w-full bg-transparent border-none p-0 h-full text-right text-sm outline-none focus:outline-none focus:ring-0 focus:border-none tabular-nums disabled:cursor-not-allowed"
-                        />
+                  {earnings.map((item, idx) => {
+                    const label = socialPayrollLabel(item.label, expandSocialNames);
+                    const isContribution = isSocialComponentEarning(item.label);
+                    return (
+                      <div key={idx} className="flex items-center gap-2 group">
+                        {isContribution ? (
+                          <span className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm leading-snug" title={label}>
+                            {label}
+                          </span>
+                        ) : (
+                          <Input
+                            value={label}
+                            title={label}
+                            onChange={(e) => updateField('earnings', idx, 'label', (e.target as HTMLInputElement).value)}
+                            placeholder="Nama"
+                            disabled={localIsLocked || saving || refreshLoading}
+                            className="flex-1 text-sm h-8 rounded-lg bg-slate-50 border-slate-200 focus-visible:border-emerald-400 focus-visible:ring-emerald-200 disabled:opacity-80"
+                          />
+                        )}
+                        <div className="flex items-center w-32 h-8 rounded-lg bg-slate-50 border border-slate-200 px-2 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all shrink-0">
+                          <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
+                          <input
+                            type="text"
+                            aria-label={isContribution ? label : undefined}
+                            value={item.amount ? formatNumberWithDots(item.amount) : ''}
+                            disabled={localIsLocked || saving || refreshLoading}
+                            onChange={(e) => updateField('earnings', idx, 'amount', String(parseDotsToNumber(e.target.value)))}
+                            placeholder="0"
+                            className="w-full bg-transparent border-none p-0 h-full text-right text-sm outline-none focus:outline-none focus:ring-0 focus:border-none tabular-nums disabled:cursor-not-allowed"
+                          />
+                        </div>
+                        {!localIsLocked && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => removeRow('earnings', idx)}
+                            disabled={saving || refreshLoading}
+                            className="h-7 w-7 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        )}
                       </div>
-                      {!localIsLocked && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => removeRow('earnings', idx)}
-                          disabled={saving || refreshLoading}
-                          className="h-7 w-7 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
-                {isImmutablePayrollStatus(slipState?.status) && slipState?.bpjsContributions && (
+                {isImmutablePayrollStatus(slipState?.status) && slipState?.bpjsContributions &&
+                  !earnings.some((field) => isSocialComponentEarning(field.label)) && (
                   <BpjsDetailsSection details={slipState.bpjsContributions} />
                 )}
-                {open && sessionKey && localStatus === 'draft' && !isImmutablePayrollStatus(slipState?.status) &&
-                  periodToken >= BPJS_CONTRIBUTION_START_PERIOD && canVerifyPayroll(actorRole) && (
-                    <PaySlipBpjsDetails
-                      key={sessionKey + ':' + activeTab}
-                      employeeId={employee.employeeId || employee.id}
-                      period={periodToken}
-                      collar={isPekaryaTab ? 'pekarya' : 'loyalis'}
-                      loadDetails={loadBpjsContributions}
-                    />
-                  )}
 
                 {/* Earnings subtotal */}
                 <div className="mt-3 pt-3 border-t border-emerald-100 flex justify-between items-center">

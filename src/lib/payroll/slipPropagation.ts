@@ -5,6 +5,7 @@ import {
   type MoneyField,
 } from './domain';
 import { isDeveloperAllowanceLabel } from './developerAllowance';
+import { isSocialComponentEarning } from './bpjsEarnings';
 
 /**
  * Rules for pushing an employee-profile edit onto an already-saved payslip.
@@ -66,6 +67,7 @@ export function isProfileOwnedLabel(kind: SlipFieldKind, label: string): boolean
   if (kind === 'deductions') return PROFILE_OWNED_DEDUCTIONS.has(normalized);
   return (
     PROFILE_OWNED_EARNINGS.has(normalized) ||
+    isSocialComponentEarning(label) ||
     isDeveloperAllowanceLabel(label) ||
     normalized.startsWith(STRUCTURAL_LABEL_PREFIX)
   );

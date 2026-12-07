@@ -11,7 +11,8 @@ import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowanc
 import { createFamilyAllowanceSnapshot } from '@/lib/payroll/familyAllowanceSnapshot';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import { BPJS_CONTRIBUTION_START_PERIOD, emptyBpjsContributions } from '@/lib/payroll/bpjsContributionDetails';
-import { bpjsContributionQuery, readBpjsContributionSource } from '@/lib/server/bpjsContributions';
+import { splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
+import { loadPeriodBpjsContributions } from '@/lib/server/bpjsContributions';
 import { AuthenticatedProfile, HttpError } from '@/lib/server/auth';
 import {
   applyKoperasiInstallmentPlan,
@@ -381,17 +382,15 @@ export async function verifyAndLockWithKoperasi(command: PayrollCommandLike, act
     assertReferralEarning(earnings, referralEarning);
     // Use the PTKP saved on the reviewed draft. Older drafts without TER
     // metadata use the employee profile when they are finalized.
-    const amounts = recalculateSlipAmounts(before, earnings, deductions,
+    const bpjsPeriod = command.period.replace('_', '-');
+    const employeeRef = (blueSnapshot.exists ? blueSnapshot : loyalisSnapshot).ref;
+    const bpjsSource = await loadPeriodBpjsContributions(employeeRef, bpjsPeriod, transaction);
+    const amounts = recalculateSlipAmounts(before, splitSocialAllowanceEarnings(earnings, bpjsSource), deductions,
       !blueSnapshot.exists && loyalisSnapshot.exists
         ? { employee: loyalisSnapshot.data(), period: command.period, ptkpStatus: savedTerPtkpStatus(before) }
         : undefined);
-    const bpjsPeriod = command.period.replace('_', '-');
-    const employeeRef = (blueSnapshot.exists ? blueSnapshot : loyalisSnapshot).ref;
-    const bpjsSource = bpjsPeriod >= BPJS_CONTRIBUTION_START_PERIOD
-      ? await transaction.get(bpjsContributionQuery(employeeRef, bpjsPeriod))
-      : null;
-    const bpjsContributions = bpjsSource ? {
-      ...(readBpjsContributionSource(bpjsSource.docs[0], employeeRef) ?? emptyBpjsContributions(bpjsPeriod)),
+    const bpjsContributions = bpjsPeriod >= BPJS_CONTRIBUTION_START_PERIOD ? {
+      ...(bpjsSource ?? emptyBpjsContributions(bpjsPeriod)),
       period: bpjsPeriod,
     } : null;
     const now = admin.firestore.FieldValue.serverTimestamp();

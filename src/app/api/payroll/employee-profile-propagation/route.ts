@@ -1,4 +1,6 @@
 import { NextRequest } from 'next/server';
+import { splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
+import { loadPeriodBpjsContributions } from '@/lib/server/bpjsContributions';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import {
   previousPayrollPeriodToken,
@@ -242,10 +244,11 @@ export async function POST(request: NextRequest) {
         );
         const kepangkatanAllowance =
           kepangkatanMatrix[Number(raw.kepangkatan?.cummulativeCredit) || 0] || 0;
-        const freshEarnings = buildInitialEarnings(
+        const contribution = await loadPeriodBpjsContributions(currentEmployee.ref, periodToken, transaction);
+        const freshEarnings = splitSocialAllowanceEarnings(buildInitialEarnings(
           raw, gapok, collar, undefined, 0, [], functionalAllowance,
           kepangkatanAllowance, [], 0, 0, periodToken,
-        );
+        ), contribution);
         const freshDeductions = buildInitialDeductions(raw, collar, 0, 0, 0, 0);
 
         const storedEarnings = validateMoneyFields(before?.earnings ?? [], 'earnings');

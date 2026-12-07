@@ -1,5 +1,7 @@
 import { referralRecoveriesForSlip, assertReferralDeductions, referralEarningForSlip, assertReferralEarning } from '@/lib/server/loyalisReferralPayroll';
 import { createHash } from 'node:crypto';
+import { splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
+import { loadPeriodBpjsContributions } from '@/lib/server/bpjsContributions';
 import { NextRequest } from 'next/server';
 import { ensurePekaryaAutoLeave } from '@/lib/server/pekaryaAutoLeave';
 import { assertAutoLeaveReady, autoLeaveStateRef } from '@/lib/server/automaticLeavePosting';
@@ -746,6 +748,9 @@ export async function POST(request: NextRequest) {
               command.period,
             );
           }
+          const employeeRef = (blueEmployeeSnapshot.exists ? blueEmployeeSnapshot : loyalisEmployeeSnapshot).ref;
+          const contribution = await loadPeriodBpjsContributions(employeeRef, command.period.replace('_', '-'), transaction);
+          earnings = splitSocialAllowanceEarnings(earnings, contribution);
           const plannedLoanIds = new Set(
             koperasiInstallmentPlan?.loans.map((loan) => loan.loanId) || [],
           );

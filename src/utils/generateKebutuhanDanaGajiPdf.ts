@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { collapseSocialEarnings } from '@/lib/payroll/bpjsEarnings';
 import { LOGO_YAPETIDU_BASE64, LOGO_UNIPDU_BASE64 } from './logoConstants';
 
 export interface KebutuhanEmployee {
@@ -79,7 +80,7 @@ export function generateKebutuhanDanaGajiPdf(data: KebutuhanReportData): void {
   // Collect other earnings dynamic labels
   const otherEarningLabels = new Set<string>();
   data.employees.forEach(emp => {
-    emp.earnings.forEach(earn => {
+    collapseSocialEarnings(emp.earnings).forEach(earn => {
       const isGajiUtama = GAJI_UTAMA_ROWS.some(r => r.match(earn.label));
       const isTunjanganJabatan = TUNJANGAN_JABATAN_ROW.match(earn.label);
       if (!isGajiUtama && !isTunjanganJabatan && earn.amount > 0) {
@@ -113,7 +114,7 @@ export function generateKebutuhanDanaGajiPdf(data: KebutuhanReportData): void {
     const sIdx = getSatkerIndex(emp.departmentUnit);
 
     // Earnings
-    emp.earnings.forEach(earn => {
+    collapseSocialEarnings(emp.earnings).forEach(earn => {
       let matched = false;
       for (let i = 0; i < GAJI_UTAMA_ROWS.length; i++) {
         if (GAJI_UTAMA_ROWS[i].match(earn.label)) {

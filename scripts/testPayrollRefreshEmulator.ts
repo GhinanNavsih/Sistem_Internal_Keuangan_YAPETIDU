@@ -138,6 +138,21 @@ async function main() {
       personal_info: { name: 'TER test', status: 'AKTIF' },
       ptkp_status: 'K/2',
     });
+    const source = adminDb.doc('Employees_Loyalis/' + terEmployee + '/BpjsContributions/2026-12');
+    const contribution = {
+      schemaVersion: 1, employeeId: terEmployee, employeeCollection: 'Employees_Loyalis',
+      effectiveFromPeriod: '2026-12',
+      employmentContributions: { jkk: 7970, jkm: 9962, jht: { total: 189283.90 }, jp: { total: 99623.10 }, sourceTotal: 306839 },
+      healthContributions: { sourceTotal: 166039 },
+    };
+    const laborRows = [
+      { label: 'Jaminan Kecelakaan Kerja', amount: 7970 },
+      { label: 'Jaminan Kematian', amount: 9962 },
+      { label: 'Jaminan Hari Tua', amount: 189284 },
+      { label: 'Jaminan Pensiun', amount: 0 },
+    ];
+    const bundledEarnings = [{ label: 'Tunjangan', amount: 8_392_784 }, { label: 'T. BPJS TK', amount: 207216 }];
+    await source.set(contribution);
     const draft = (amount: number, expectedRevision: number | null) => ({
       ...terTarget, earnings: [{ label: 'Tunjangan', amount }], expectedRevision,
     });
@@ -155,12 +170,14 @@ async function main() {
     assert.equal(below.data.taxMethod, 'ter', 'zero withholding retains the method');
     const adjusted = await call('ter-bulk-refresh-0003', {
       ...draft(8_600_000, 2), taxApplied: false, taxMethod: 'legacy_5pct', ptkpStatus: 'TK/0',
+      earnings: bundledEarnings,
       deductions: [{ label: 'Koperasi Rochmad', amount: 100_000 }],
     });
     assert.equal(adjusted.status, 201);
     assert.equal(adjusted.data.totalTax, 86_000, 'the server uses the employee tax profile');
     assert.equal(adjusted.data.ptkpStatus, 'K/2');
     assert.equal(adjusted.data.netSalary, 8_414_000, 'a Koperasi deduction lowers net, while TER still uses gross');
+    assert.deepEqual(adjusted.data.earnings.slice(1), laborRows);
 
     const profileEmployee = 'Loyalis_Profile_Ter';
     const profilePeriod = new Date();
@@ -203,14 +220,6 @@ async function main() {
       payrollRosterSeal: { schemaVersion: 1, employeeIds: [terEmployee, 'BC_Bpjs'] },
     });
     const { GET: getBpjs, POST: editBpjs } = await import('../src/app/api/payroll/bpjs-contributions/route');
-    const source = adminDb.doc('Employees_Loyalis/' + terEmployee + '/BpjsContributions/2026-12');
-    const contribution = {
-      schemaVersion: 1, employeeId: terEmployee, employeeCollection: 'Employees_Loyalis',
-      effectiveFromPeriod: '2026-12',
-      employmentContributions: { jkk: 7970, jkm: 9962, jht: { total: 189283.90 }, jp: { total: 99623.10 }, sourceTotal: 306839 },
-      healthContributions: { sourceTotal: 166039 },
-    };
-    await source.set(contribution);
     const bpjsRequest = (employeeId: string, collar: string, body?: object, profile = false, period = '2026-12') => new NextRequest(
       'http://localhost/api/payroll/bpjs-contributions?' + new URLSearchParams({
         ...(profile ? { view: 'employee-profile' } : { period }), employeeId, collar,
@@ -224,6 +233,7 @@ async function main() {
     const capturedBpjs = { ...currentBpjs.details, period: '2026-12' };
     assert.equal(capturedBpjs.healthShares, null);
     assert.deepEqual((await terRef.get()).data()?.earnings, beforeLock.earnings);
+    await terRef.update({ earnings: bundledEarnings });
     const lock = { ...terTarget, action: 'verify_and_lock', reason: 'Verifikasi payroll TER' };
     const locked = await call('ter-lock-0004', lock);
     assert.equal(locked.status, 201, JSON.stringify(locked.data));
@@ -232,6 +242,7 @@ async function main() {
     assert.equal(finalized.lockedSnapshot.totalTax, 86_000);
     assert.equal(finalized.lockedSnapshot.netSalary, 8_414_000);
     assert.deepEqual(finalized.lockedSnapshot.bpjsContributions, capturedBpjs);
+    assert.deepEqual(finalized.lockedSnapshot.earnings.slice(1), laborRows);
     assert.deepEqual(locked.data.slip.bpjsContributions, capturedBpjs);
     assert.equal(finalized.ptkpStatus, 'K/2');
     assert.deepEqual(locked.data.slip.taxes, finalized.lockedSnapshot.taxes, 'dashboard gets the sealed tax rows');
@@ -300,7 +311,7 @@ async function main() {
     const blueSlip = adminDb.doc('PayrollSlipStates/' + terPeriod + '_' + pekaryaId);
     await blueSlip.set({
       employeeId: pekaryaId, period: terPeriod, status: 'draft', revision: 1,
-      earnings: [{ label: 'BPJS (Tunjangan)', amount: 207216 }], deductions: [], koperasiInstallmentPlan: bluePlan,
+      earnings: [{ label: 'BPJS (Tunjangan)', amount: 373255 }], deductions: [], koperasiInstallmentPlan: bluePlan,
     });
     const blueReview = await (await getBpjs(bpjsRequest(pekaryaId, 'pekarya'))).json();
     assert.equal(blueReview.details.employment.jp, 0);
@@ -314,7 +325,13 @@ async function main() {
     const blueLock = await call('bpjs-blue-lock-0001', { ...lock, employeeId: pekaryaId });
     assert.equal(blueLock.status, 201, JSON.stringify(blueLock.data));
     const blueFinal = (await blueSlip.get()).data()!;
-    assert.equal(blueFinal.lockedSnapshot.netSalary, 207216);
+    assert.equal(blueFinal.lockedSnapshot.netSalary, 373255);
+    assert.deepEqual(blueFinal.lockedSnapshot.earnings, [
+      ...laborRows,
+      { label: 'Jaminan Kesehatan — Porsi Pemberi Kerja', amount: 132831 },
+      { label: 'Jaminan Kesehatan — Porsi Pekerja', amount: 33208 },
+      { label: 'Jaminan Kesehatan — Porsi Keluarga Tambahan', amount: 0 },
+    ]);
     assert.equal(blueFinal.lockedSnapshot.bpjsContributions.jkp, 'unknown');
     const { generatePaySlipPdf } = await import('../src/utils/generatePaySlipPdf');
     for (const [isLoyalis, saved] of [[true, finalized], [false, blueFinal]] as const) {
@@ -323,11 +340,11 @@ async function main() {
         earnings: saved.lockedSnapshot.earnings, deductions: saved.lockedSnapshot.deductions,
         bpjsContributions: saved.lockedSnapshot.bpjsContributions, isLoyalis,
       }, false).output();
-      assert.match(pdf, /Rincian Iuran Jaminan Sosial/);
-      assert.ok(pdf.includes('Jaminan Hari Tua') && pdf.includes('Jaminan Pensiun'));
-      assert.ok(pdf.indexOf('Jaminan Kecelakaan Kerja') < pdf.indexOf('JUMLAH PENERIMAAN'));
-      assert.equal(pdf.split('Rincian Iuran Jaminan Sosial) Tj').length, 2, 'individual rows belong to the pay table, with no second breakdown');
-      assert.ok(pdf.includes('Porsi Pemberi Kerja'));
+      assert.doesNotMatch(pdf, /Rincian Iuran Jaminan Sosial/);
+      assert.match(pdf, /Jaminan Hari Tua/i);
+      assert.match(pdf, /Jaminan Pensiun/i);
+      assert.ok(pdf.toUpperCase().indexOf('JAMINAN KECELAKAAN KERJA') < pdf.indexOf('JUMLAH PENERIMAAN'));
+      if (!isLoyalis) assert.ok(/Jaminan Kesehatan/i.test(pdf) && /Pemberi Kerja/i.test(pdf), 'the health allowance label can wrap across lines');
       assert.doesNotMatch(pdf, /menanggung 100% iuran BPJS|Subsidi iuran 100%|\(JHT\)|\(JKM\)/);
     }
     console.log('PASS contribution details: imported drafts, profile edits, authorization, partial amounts, retry, historic lock snapshots and both PDFs');

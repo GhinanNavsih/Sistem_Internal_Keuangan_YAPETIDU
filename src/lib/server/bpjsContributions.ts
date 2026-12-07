@@ -18,6 +18,17 @@ export function bpjsContributionQuery(employee: FirebaseFirestore.DocumentRefere
     .limit(1);
 }
 
+export async function loadPeriodBpjsContributions(
+  employee: FirebaseFirestore.DocumentReference,
+  period: string,
+  transaction?: FirebaseFirestore.Transaction,
+) {
+  if (period < BPJS_CONTRIBUTION_START_PERIOD) return null;
+  const query = bpjsContributionQuery(employee, period);
+  const result = await (transaction ? transaction.get(query) : query.get());
+  return readBpjsContributionSource(result.docs[0], employee);
+}
+
 function amount(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }

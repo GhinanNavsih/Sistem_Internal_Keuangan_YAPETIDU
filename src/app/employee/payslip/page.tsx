@@ -48,9 +48,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { generatePaySlipPdf, PaySlipField, PaySlipData } from '@/utils/generatePaySlipPdf';
-import PaySlipBpjsDetails, { BpjsDetailsSection } from '@/components/PaySlipBpjsDetails';
+import { BpjsDetailsSection } from '@/components/PaySlipBpjsDetails';
 import { fetchPayslipBpjs } from '@/lib/payroll/bpjsContributionClient';
 import { BPJS_CONTRIBUTION_START_PERIOD, socialPayrollLabel } from '@/lib/payroll/bpjsContributionDetails';
+import { isSocialComponentEarning, socialEarningGroup, splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
 import {
   PAYROLL_TAX_THRESHOLD,
   normalizeTaxFields,
@@ -914,6 +915,7 @@ export default function EmployeePayslipPage() {
     if (!isDefaultPeriodSet) return;
 
     let cancelled = false;
+    const controller = new AbortController();
     const fetchPayslipData = async (attempt = 1) => {
       try {
         if (cancelled) return;
@@ -1364,16 +1366,20 @@ export default function EmployeePayslipPage() {
           periodToken >= '2026-08' &&
           jobCategoryForPayrollPeriod(employee, periodToken).toUpperCase() !== 'SATPAM' &&
           hasCurrentPekaryaAttendance;
-        setCalculatedEarnings(
-          savedSlip
+        const draftEarnings = savedSlip
             ? shouldOverlayCurrentAttendance
               ? overlayPekaryaAttendanceEarnings(
                   savedEarnings,
                   fallbackEarnings,
                 )
               : savedEarnings
-            : fallbackEarnings,
-        );
+            : fallbackEarnings;
+        const contributions = !isLoyalis && periodToken >= BPJS_CONTRIBUTION_START_PERIOD
+          ? await fetchPayslipBpjs({ employeeId: empId, period: periodToken, collar: 'pekarya' }, controller.signal)
+            .catch(() => null)
+          : null;
+        if (cancelled) return;
+        setCalculatedEarnings(splitSocialAllowanceEarnings(draftEarnings, contributions));
         setCalculatedDeductions(
           savedSlip
             ? normalizeSlipFields(savedSlip.deductions)
@@ -1422,6 +1428,7 @@ export default function EmployeePayslipPage() {
     fetchPayslipData();
     return () => {
       cancelled = true;
+      controller.abort();
       unsubscribeActivity?.();
     };
   }, [
@@ -1642,8 +1649,8 @@ export default function EmployeePayslipPage() {
     const tunjFungsionalVal = earnings.find((e: PaySlipField) => e.label.toUpperCase() === 'T. FUNGSIONAL' || e.label.toUpperCase() === 'TUNJANGAN FUNGSIONAL')?.amount || 0;
     const tunjKepangkatanVal = earnings.find((e: PaySlipField) => e.label.toUpperCase() === 'KEPANGKATAN')?.amount || 0;
     const tunjHariTuaVal = earnings.find((e: PaySlipField) => e.label.toUpperCase() === 'T. HARI TUA' || e.label.toUpperCase() === 'TUNJANGAN HARI TUA')?.amount || 0;
-    const bpjsTkVal = earnings.find((e: PaySlipField) => e.label.toUpperCase() === 'T. BPJS TK' || e.label.toUpperCase() === 'BPJS TK')?.amount || 0;
-    const bpjsKesVal = earnings.find((e: PaySlipField) => e.label.toUpperCase() === 'T. BPJS KES' || e.label.toUpperCase() === 'BPJS KES')?.amount || 0;
+    const bpjsTkVal = earnings.filter((e) => socialEarningGroup(e.label) === 'employment').reduce((sum, e) => sum + e.amount, 0);
+    const bpjsKesVal = earnings.filter((e) => socialEarningGroup(e.label) === 'health').reduce((sum, e) => sum + e.amount, 0);
     const berasVal = earnings.find((e: PaySlipField) => e.label.toUpperCase() === 'BERAS')?.amount || 0;
     const totalStrukturalVal = earnings
       .filter((e: PaySlipField) => e.label.toUpperCase().startsWith('STRUKTURAL:'))
@@ -1781,7 +1788,8 @@ export default function EmployeePayslipPage() {
   }
 
   const showLoyalisLayout = profile.role === 'loyalis' && !pekaryaHistoryMonth;
-  const expandSocialNames = Boolean(confirmedSlip?.bpjsContributions) ||
+  const earningsHaveContributions = earnings.some((e) => isSocialComponentEarning(e.label));
+  const expandSocialNames = earningsHaveContributions || Boolean(confirmedSlip?.bpjsContributions) ||
     (!isConfirmed && periodToken >= BPJS_CONTRIBUTION_START_PERIOD);
 
   const employeeHomeHref = profile.role === 'loyalis'
@@ -2013,13 +2021,8 @@ export default function EmployeePayslipPage() {
                         </div>
                       ))}
                   </div>
-                  {isConfirmed && confirmedSlip?.bpjsContributions && (
+                  {isConfirmed && confirmedSlip?.bpjsContributions && !earningsHaveContributions && (
                     <BpjsDetailsSection details={confirmedSlip.bpjsContributions} />
-                  )}
-                  {!isConfirmed && periodToken >= BPJS_CONTRIBUTION_START_PERIOD &&
-                    (profile.role === 'honorer' || profile.role === 'ketua_shift_satpam') && profile.linkedEmployeeId && (
-                    <PaySlipBpjsDetails key={periodToken + ':' + profile.linkedEmployeeId}
-                      employeeId={profile.linkedEmployeeId} period={periodToken} collar="pekarya" loadDetails={fetchPayslipBpjs} />
                   )}
 
                 </div>
@@ -2170,7 +2173,7 @@ export default function EmployeePayslipPage() {
                               <ul className="space-y-1 ml-4 pl-0">
                                 {(expandSocialNames && ['bpjs_beras', 'bpjs_beras_pekarya'].includes(item.id)
                                   ? ['Nominal tunjangan jaminan sosial tercatat pada sisi Penerimaan.',
-                                    'Rincian kontribusi tercantum di bagian Rincian Iuran Jaminan Sosial.',
+                                    ...(earningsHaveContributions ? ['Komponen tunjangan tercantum sebagai baris penerimaan.'] : []),
                                     'Tunjangan Beras adalah tunjangan pangan.']
                                   : item.bullets).map((bullet: string, bIdx: number) => (
                                   <li key={bIdx} className="flex items-start gap-2 text-xs sm:text-sm text-black leading-relaxed">
@@ -2320,7 +2323,7 @@ export default function EmployeePayslipPage() {
                                     ) : (
                                       <div className="col-span-3 text-xs text-black italic mb-1">Tidak ada kegiatan resmi terdaftar pada periode ini</div>
                                     )}
-                                    <DocRow label="Total Vakasi Tambahan" value={formatIDR(earnings.filter((e: PaySlipField) => !isOptionalLoyalisAllowanceLabel(e.label) && !['GAJI POKOK', 'T. KELUARGA', 'TUNJANGAN KELUARGA', 'T. FUNGSIONAL', 'TUNJANGAN FUNGSIONAL', 'KEPANGKATAN', 'T. HARI TUA', 'TUNJANGAN HARI TUA', 'T. BPJS TK', 'BPJS TK', 'T. BPJS KES', 'BPJS KES', 'BERAS', 'PRESENSI', 'BONUS PRESENSI', 'PIKET', 'LEMBUR'].includes(e.label.toUpperCase()) && !e.label.toUpperCase().startsWith('STRUKTURAL:')).reduce((sum: number, e: PaySlipField) => sum + e.amount, 0))} highlight />
+                                    <DocRow label="Total Vakasi Tambahan" value={formatIDR(earnings.filter((e: PaySlipField) => !socialEarningGroup(e.label) && !isOptionalLoyalisAllowanceLabel(e.label) && !['GAJI POKOK', 'T. KELUARGA', 'TUNJANGAN KELUARGA', 'T. FUNGSIONAL', 'TUNJANGAN FUNGSIONAL', 'KEPANGKATAN', 'T. HARI TUA', 'TUNJANGAN HARI TUA', 'BERAS', 'PRESENSI', 'BONUS PRESENSI', 'PIKET', 'LEMBUR'].includes(e.label.toUpperCase()) && !e.label.toUpperCase().startsWith('STRUKTURAL:')).reduce((sum: number, e: PaySlipField) => sum + e.amount, 0))} highlight />
                                   </div>
                                 )}
                               </div>
@@ -2379,7 +2382,8 @@ export default function EmployeePayslipPage() {
                                     return (<div className="grid grid-cols-[auto_24px_1fr] gap-y-1.5 items-baseline"><DocRow label="Total SPJ Disetujui" value={formatIDR(spjVal)} highlight /></div>);
                                   }
                                   if (item.id === 'bpjs_beras_pekarya') {
-                                    const bpjsVal = getEarningAmount(['BPJS (TUNJANGAN)', 'BPJS']);
+                                    const bpjsVal = earnings.filter((e) => socialEarningGroup(e.label)).reduce((sum, e) => sum + e.amount, 0)
+                                      || getEarningAmount(['BPJS']);
                                     const berasVal = getEarningAmount(['TUNJANGAN BERAS', 'BERAS']);
                                     const tunjKhususVal = getEarningAmount(['TUNJANGAN KHUSUS']);
                                     const tunjJabatanVal = getEarningAmount(['TUNJANGAN JABATAN']);
