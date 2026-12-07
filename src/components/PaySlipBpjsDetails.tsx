@@ -5,15 +5,17 @@ import { Button } from '@/components/ui/button';
 import {
   bpjsContributionRows,
   SOCIAL_CONTRIBUTION_TITLE,
+  SOCIAL_EARNINGS_NOTE,
   type BpjsContributionDetails,
   type BpjsContributionRequest,
 } from '@/lib/payroll/bpjsContributionDetails';
 
 export function BpjsDetailsSection({ details }: { details: BpjsContributionDetails }) {
   return (
-    <section aria-label={SOCIAL_CONTRIBUTION_TITLE} className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+    <section aria-label={SOCIAL_CONTRIBUTION_TITLE} className="mt-3 border-t border-slate-200 pt-2 text-xs">
       <h4 className="font-semibold text-slate-800">{SOCIAL_CONTRIBUTION_TITLE}</h4>
-      <dl className="mt-2 divide-y divide-slate-200">
+      <p className="mt-1 text-slate-600">{SOCIAL_EARNINGS_NOTE}</p>
+      <dl className="mt-1 divide-y divide-slate-100">
         {bpjsContributionRows(details).map(({ label, value }) => (
           <div key={label} className="flex items-baseline justify-between gap-3 py-1.5">
             <dt className="text-slate-600">{label}</dt>
@@ -45,7 +47,7 @@ export default function PaySlipBpjsDetails({ employeeId, period, collar, loadDet
   if (details === null) return null;
   if (details) return <BpjsDetailsSection details={details} />;
   return (
-    <section aria-label={SOCIAL_CONTRIBUTION_TITLE} className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+    <section aria-label={SOCIAL_CONTRIBUTION_TITLE} className="mt-3 border-t border-slate-200 pt-2 text-xs">
       <h4 className="font-semibold text-slate-800">{SOCIAL_CONTRIBUTION_TITLE}</h4>
       <p className="mt-1 text-slate-600" role="status">
         {failed ? 'Rincian iuran gagal dimuat.' : 'Memuat rincian iuran…'}

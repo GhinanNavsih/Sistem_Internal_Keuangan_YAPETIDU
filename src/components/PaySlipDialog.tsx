@@ -755,11 +755,6 @@ export default function PaySlipDialog({
                   ))}
                 </div>
 
-                {/* Earnings subtotal */}
-                <div className="mt-3 pt-3 border-t border-emerald-100 flex justify-between items-center">
-                  <span className="text-xs font-semibold text-emerald-600 uppercase">Total Uraian</span>
-                  <span className="text-sm font-bold text-emerald-700 tabular-nums">{formatIDR(totalEarnings)}</span>
-                </div>
                 {isImmutablePayrollStatus(slipState?.status) && slipState?.bpjsContributions && (
                   <BpjsDetailsSection details={slipState.bpjsContributions} />
                 )}
@@ -773,6 +768,12 @@ export default function PaySlipDialog({
                       loadDetails={loadBpjsContributions}
                     />
                   )}
+
+                {/* Earnings subtotal */}
+                <div className="mt-3 pt-3 border-t border-emerald-100 flex justify-between items-center">
+                  <span className="text-xs font-semibold text-emerald-600 uppercase">Total Uraian</span>
+                  <span className="text-sm font-bold text-emerald-700 tabular-nums">{formatIDR(totalEarnings)}</span>
+                </div>
               </div>
 
               {/* ─── Deductions (Potongan) ──────────────────────────── */}

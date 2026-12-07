@@ -230,6 +230,9 @@ test('Draft and locked slips show individual social contributions without anothe
   try {
     await mount(PaySlipDialog, input);
     const section = document.querySelector('[aria-label="Rincian Iuran Jaminan Sosial"]');
+    const earningsColumn = section.parentElement;
+    assert.match(earningsColumn.querySelector('h3').textContent, /Uraian \(Pendapatan\)/);
+    assert.match(section.nextElementSibling.textContent, /Total Uraian.*207\.216/);
     assert.match(section.textContent, /Jaminan Hari Tua.*189\.283,9/);
     assert.match(section.textContent, /Jaminan Pensiun.*99\.623,1/);
     assert.ok([...document.querySelectorAll('input')].some(i => i.value === '207.216'));

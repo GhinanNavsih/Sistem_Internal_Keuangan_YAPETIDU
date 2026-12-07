@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { MoneyField } from '@/lib/payroll/domain';
-import { bpjsContributionRows, SOCIAL_CONTRIBUTION_TITLE, socialPayrollLabel, type BpjsContributionSnapshot } from '@/lib/payroll/bpjsContributionDetails';
+import { bpjsContributionRows, SOCIAL_CONTRIBUTION_TITLE, SOCIAL_EARNINGS_NOTE, socialPayrollLabel, type BpjsContributionSnapshot } from '@/lib/payroll/bpjsContributionDetails';
 import { LOGO_YAPETIDU_BASE64, LOGO_UNIPDU_BASE64 } from './logoConstants';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
 import { explainFamilyAllowance } from '@/lib/payroll/familyAllowanceSnapshot';
@@ -100,7 +100,19 @@ function terbilang(n: number): string {
 
 export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
   const displayLabel = (label: string) => socialPayrollLabel(label, Boolean(data.bpjsContributions));
+  const contributions = data.bpjsContributions ? bpjsContributionRows(data.bpjsContributions) : [];
+  const nextSlipPage = () => {
+    doc.addPage();
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('SLIP GAJI LANJUTAN', 15, 15);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.text(data.employeeName + ' / ' + data.period, 15, 21);
+    return 25;
+  };
   const formatIDR = (amount: number): string => {
     if (amount === 0) return '-';
     return new Intl.NumberFormat('id-ID', {
@@ -170,26 +182,28 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     y += 7;
 
     // Table Headers
-    const tableStartY = y;
-    doc.setFillColor(235, 235, 235);
-    doc.rect(15, y, 90, 6, 'F');
-    doc.rect(105, y, 90, 6, 'F');
-    
-    doc.rect(15, y, 90, 6);
-    doc.rect(105, y, 90, 6);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.text('PENERIMAAN', 60, y + 4.2, { align: 'center' });
-    doc.text('POTONGAN', 150, y + 4.2, { align: 'center' });
-
-    y += 6;
+    let tableStartY = y;
+    const drawTableHeader = () => {
+      tableStartY = y;
+      doc.setFillColor(235, 235, 235);
+      doc.rect(15, y, 90, 6, 'F');
+      doc.rect(105, y, 90, 6, 'F');
+      doc.rect(15, y, 90, 6);
+      doc.rect(105, y, 90, 6);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text('PENERIMAAN', 60, y + 4.2, { align: 'center' });
+      doc.text('POTONGAN', 150, y + 4.2, { align: 'center' });
+      y += 6;
+    };
+    drawTableHeader();
 
     // Parse items to classify them into standard slots
     interface CustomSlipRow {
-      type: 'heading' | 'item' | 'family-sub' | 'hari-tua' | 'presensi';
+      type: 'heading' | 'item' | 'family-sub' | 'hari-tua' | 'presensi' | 'contribution' | 'note';
       label: string;
       amount?: number;
+      contributionValue?: string;
       countText?: string;
       pctText?: string;
       baseText?: string;
@@ -311,6 +325,13 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     // T. BPJS KES
     const bpjsKesItem = data.earnings.find(e => e.label.toUpperCase() === 'T. BPJS KES');
     leftRows.push({ type: 'item', label: displayLabel('T. BPJS KES'), amount: bpjsKesItem ? bpjsKesItem.amount : 0 });
+    if (contributions.length) {
+      leftRows.push({ type: 'heading', label: SOCIAL_CONTRIBUTION_TITLE });
+      leftRows.push({ type: 'note', label: SOCIAL_EARNINGS_NOTE });
+      for (const { label, value } of contributions) {
+        leftRows.push({ type: 'contribution', label, contributionValue: value });
+      }
+    }
 
     // Beras
     const berasItem = data.earnings.find(e => e.label.toUpperCase() === 'BERAS' || e.label.toUpperCase() === 'TUNJANGAN BERAS');
@@ -430,16 +451,25 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     // ─── Drawing Rows ──────────────────────────────────────────────
     const numRows = Math.max(leftRows.length, rightRows.length);
     const dividerX = 105;
+    const drawTableBorders = () => {
+      doc.setDrawColor(0);
+      doc.setLineWidth(0.3);
+      doc.rect(15, tableStartY, 180, y - tableStartY);
+      doc.line(dividerX, tableStartY, dividerX, y);
+    };
 
     for (let i = 0; i < numRows; i++) {
-      const rowY = y;
-
       // 1. Calculate split lines & determine dynamic row height for this step
       let leftLines: string[] = [];
       let leftStartX = 17;
       if (i < leftRows.length) {
         const row = leftRows[i];
         if (row.type === 'heading') {
+          leftLines = doc.splitTextToSize(row.label, 85);
+        } else if (row.type === 'contribution') {
+          leftStartX = 20;
+          leftLines = doc.splitTextToSize(row.label, 55);
+        } else if (row.type === 'note') {
           leftLines = doc.splitTextToSize(row.label, 85);
         } else if (row.type === 'item') {
           const isIndented = row.label.startsWith('      ') || row.label.startsWith('    ');
@@ -464,6 +494,12 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
       const rightCount = rightLines.length;
       const maxLines = Math.max(leftCount, rightCount, 1);
       const currentRowHeight = maxLines > 1 ? (maxLines * 3.4) + 1.2 : 4.2;
+      if (contributions.length && y + currentRowHeight > pageHeight - 52) {
+        drawTableBorders();
+        y = nextSlipPage();
+        drawTableHeader();
+      }
+      const rowY = y;
 
       // Draw light horizontal divider at the bottom of the row
       doc.setDrawColor(210, 210, 210);
@@ -478,6 +514,12 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
         if (row.type === 'heading') {
           doc.setFont('helvetica', 'bold');
           doc.text(leftLines, 17, rowY + 3.1);
+        } else if (row.type === 'contribution' || row.type === 'note') {
+          doc.setFont('helvetica', row.type === 'note' ? 'italic' : 'normal');
+          doc.text(leftLines, leftStartX, rowY + 3.1);
+          if (row.contributionValue) {
+            doc.text(row.contributionValue, 102, rowY + 3.1, { align: 'right' });
+          }
         } else if (row.type === 'family-sub') {
           doc.setFont('helvetica', 'normal');
           doc.text(row.label, 21, rowY + 3.1);
@@ -545,10 +587,7 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     }
 
     // Outer borders and solid middle divider
-    doc.setDrawColor(0);
-    doc.setLineWidth(0.3);
-    doc.rect(15, tableStartY, 180, y - tableStartY);
-    doc.line(dividerX, tableStartY, dividerX, y);
+    drawTableBorders();
 
     // ─── Table Footer ───
     const totalEarnings = data.earnings.reduce((sum, e) => sum + e.amount, 0);
@@ -692,6 +731,14 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
     const tableWidth = colWidths.no + colWidths.uraian + colWidths.jumlah + colWidths.total;
 
     const drawRow = (rowY: number, rowHeight: number, isHeader: boolean = false, isGrey: boolean = false) => {
+      if (contributions.length && rowY + rowHeight > pageHeight - 42) {
+        const font = doc.getFont();
+        const fontSize = doc.getFontSize();
+        y = nextSlipPage();
+        rowY = y;
+        doc.setFont(font.fontName, font.fontStyle);
+        doc.setFontSize(fontSize);
+      }
       if (isGrey) {
         doc.setFillColor(235, 235, 235);
         doc.rect(startX, rowY, tableWidth, rowHeight, 'F');
@@ -733,6 +780,28 @@ export function drawPaySlip(doc: jsPDF, data: PaySlipData): void {
       totalEarnings += item.amount;
       y += rowH;
     });
+
+    if (contributions.length) {
+      drawRow(y, rowH, false, true);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text(SOCIAL_CONTRIBUTION_TITLE, startX + 5, y + 4.5);
+      y += rowH;
+      drawRow(y, rowH);
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8);
+      doc.text(SOCIAL_EARNINGS_NOTE, startX + 5, y + 4.5);
+      y += rowH;
+      for (const { label, value } of contributions) {
+        drawRow(y, rowH);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.text(label, startX + colWidths.no + 3, y + 4.5);
+        doc.text(value, startX + colWidths.no + colWidths.uraian + colWidths.jumlah - 2, y + 4.5, { align: 'right' });
+        y += rowH;
+      }
+      doc.setFontSize(10);
+    }
 
     // Earnings Total row
     doc.setFont('helvetica', 'bold');
@@ -881,23 +950,6 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
   }
 
   drawPageHeader();
-
-  if (data.bpjsContributions) {
-    const details = data.bpjsContributions;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
-    doc.setTextColor(40);
-    doc.text(SOCIAL_CONTRIBUTION_TITLE.toUpperCase(), startX, y);
-    y += 5;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    for (const { label, value } of bpjsContributionRows(details)) {
-      doc.text(label, startX + 2, y);
-      doc.text(value, startX + tableWidth - 2, y, { align: 'right' });
-      y += 4.5;
-    }
-    y += 5;
-  }
 
   // Extract all amounts from data.earnings / data.deductions for calculations
   const gapokVal = earnings.find((e) => e.label.toUpperCase() === 'GAJI POKOK')?.amount || 0;

@@ -323,8 +323,10 @@ async function main() {
         earnings: saved.lockedSnapshot.earnings, deductions: saved.lockedSnapshot.deductions,
         bpjsContributions: saved.lockedSnapshot.bpjsContributions, isLoyalis,
       }, false).output();
-      assert.match(pdf, /RINCIAN IURAN JAMINAN SOSIAL/);
+      assert.match(pdf, /Rincian Iuran Jaminan Sosial/);
       assert.ok(pdf.includes('Jaminan Hari Tua') && pdf.includes('Jaminan Pensiun'));
+      assert.ok(pdf.indexOf('Jaminan Kecelakaan Kerja') < pdf.indexOf('JUMLAH PENERIMAAN'));
+      assert.equal(pdf.split('Rincian Iuran Jaminan Sosial) Tj').length, 2, 'individual rows belong to the pay table, with no second breakdown');
       assert.ok(pdf.includes('Porsi Pemberi Kerja'));
       assert.doesNotMatch(pdf, /menanggung 100% iuran BPJS|Subsidi iuran 100%|\(JHT\)|\(JKM\)/);
     }

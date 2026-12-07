@@ -1,6 +1,7 @@
 export const BPJS_CONTRIBUTION_START_PERIOD = '2026-12';
 export const BPJS_PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const SOCIAL_CONTRIBUTION_TITLE = 'Rincian Iuran Jaminan Sosial';
+export const SOCIAL_EARNINGS_NOTE = 'Jumlah pendapatan memakai nominal tunjangan.';
 
 export type JkpEnrollment = 'active' | 'inactive' | 'unknown';
 

@@ -2013,6 +2013,15 @@ export default function EmployeePayslipPage() {
                         </div>
                       ))}
                   </div>
+                  {isConfirmed && confirmedSlip?.bpjsContributions && (
+                    <BpjsDetailsSection details={confirmedSlip.bpjsContributions} />
+                  )}
+                  {!isConfirmed && periodToken >= BPJS_CONTRIBUTION_START_PERIOD &&
+                    (profile.role === 'honorer' || profile.role === 'ketua_shift_satpam') && profile.linkedEmployeeId && (
+                    <PaySlipBpjsDetails key={periodToken + ':' + profile.linkedEmployeeId}
+                      employeeId={profile.linkedEmployeeId} period={periodToken} collar="pekarya" loadDetails={fetchPayslipBpjs} />
+                  )}
+
                 </div>
 
                 {/* Deductions List */}
@@ -2089,15 +2098,6 @@ export default function EmployeePayslipPage() {
                   </div>
                 )}
               </div>
-
-              {isConfirmed && confirmedSlip?.bpjsContributions && (
-                <BpjsDetailsSection details={confirmedSlip.bpjsContributions} />
-              )}
-              {!isConfirmed && periodToken >= BPJS_CONTRIBUTION_START_PERIOD &&
-                (profile.role === 'honorer' || profile.role === 'ketua_shift_satpam') && profile.linkedEmployeeId && (
-                <PaySlipBpjsDetails key={periodToken + ':' + profile.linkedEmployeeId}
-                  employeeId={profile.linkedEmployeeId} period={periodToken} collar="pekarya" loadDetails={fetchPayslipBpjs} />
-              )}
 
               {/* NET SALARY CARD BOX */}
               <div className="py-6 px-4 sm:px-6 bg-gradient-to-r from-indigo-50/40 via-indigo-50/70 to-purple-50/40 border border-indigo-100/80 rounded-md flex flex-col md:flex-row items-center justify-between gap-4 my-6">
