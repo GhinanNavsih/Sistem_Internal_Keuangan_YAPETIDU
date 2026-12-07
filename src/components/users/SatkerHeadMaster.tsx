@@ -35,6 +35,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { FloatingSnackbar } from '@/components/ui/floating-snackbar';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { OptionSelect } from '@/components/ui/option-select';
 import {
   Dialog,
   DialogContent,
@@ -99,7 +100,6 @@ type Tab = 'loyalis' | 'pekarya' | 'satpam';
 const SECTION_CARD = 'p-4 rounded-md bg-slate-50 border border-slate-100 space-y-4 shadow-xs';
 const SECTION_LABEL = 'text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-1.5';
 const FIELD_LABEL = 'text-xs font-semibold text-slate-600 block mb-1.5';
-const NATIVE_SELECT = 'w-full text-sm font-bold text-slate-700 bg-white rounded-sm border border-slate-200 px-4 py-3 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20';
 const OUTLINE_BUTTON = 'rounded-sm border-slate-200 bg-white text-slate-600 font-bold hover:bg-slate-50 shadow-sm';
 const PRIMARY_BUTTON = 'rounded-sm bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-6 shadow-sm shadow-indigo-200 flex items-center gap-2';
 const DIALOG_CONTENT = 'rounded-md border-none shadow-2xl bg-white p-5 sm:p-7';
@@ -421,19 +421,15 @@ function SatkerDialogBody({
                         </div>
                       </div>
                       {otherSatkers.length > 0 && (
-                        <select
+                        <OptionSelect
                           value=""
                           aria-label={`Pindahkan ${headName(head)} ke SatKer lain`}
-                          onChange={(event) => {
-                            if (event.target.value) setMove({ head, toSatkerId: event.target.value, adding: false });
-                          }}
-                          className={`${NATIVE_SELECT} sm:w-60 py-2 text-xs`}
-                        >
-                          <option value="">Pindahkan ke SatKer lain…</option>
-                          {otherSatkers.map((item) => (
-                            <option key={item.id} value={item.id}>{item.name}</option>
-                          ))}
-                        </select>
+                          placeholder="Pindahkan ke SatKer lain…"
+                          options={otherSatkers.map((item) => ({ value: item.id, label: item.name }))}
+                          onValueChange={(toSatkerId) => setMove({ head, toSatkerId, adding: false })}
+                          size="sm"
+                          className="sm:w-60 text-xs font-bold"
+                        />
                       )}
                     </div>
                     <PageChecklist
@@ -451,22 +447,20 @@ function SatkerDialogBody({
                       <UserPlus className="w-3.5 h-3.5 text-indigo-500" />
                       Tambah Akun
                     </Label>
-                    <select
+                    <OptionSelect
                       id="satker-add-account"
                       value=""
-                      onChange={(event) => {
-                        const head = headsByUid.get(event.target.value);
+                      placeholder="Pilih akun Kepala SatKer Loyalis…"
+                      options={addable.map((head) => ({
+                        value: head.uid,
+                        label: `${headName(head)} — ${head.satkerId ? satkerNameById.get(head.satkerId) ?? head.satkerId : 'belum terdaftar'}`,
+                      }))}
+                      onValueChange={(uid) => {
+                        const head = headsByUid.get(uid);
                         if (head && satker) setMove({ head, toSatkerId: satker.id, adding: true });
                       }}
-                      className={NATIVE_SELECT}
-                    >
-                      <option value="">Pilih akun Kepala SatKer Loyalis…</option>
-                      {addable.map((head) => (
-                        <option key={head.uid} value={head.uid}>
-                          {headName(head)} — {head.satkerId ? satkerNameById.get(head.satkerId) ?? head.satkerId : 'belum terdaftar'}
-                        </option>
-                      ))}
-                    </select>
+                      className="text-sm font-semibold"
+                    />
                     <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
                       Akun dari SatKer lain atau yang belum terdaftar.
                     </p>

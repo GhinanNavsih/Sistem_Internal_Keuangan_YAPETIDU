@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { authenticatedJson, createFinancialRequestId } from '@/lib/payroll/client';
+import { OptionSelect } from '@/components/ui/option-select';
 
 type DutyPlanDay = {
   dutyDate: string;
@@ -288,68 +289,46 @@ export function SatpamDutyPlanAdminPanel({
               </div>
               <div className="space-y-2">
                 <Label>Shift yang dilaporkan</Label>
-                <select
-                  className="min-h-12 w-full rounded-sm border border-slate-300 bg-white px-3"
+                <OptionSelect
+                  aria-label="Shift yang dilaporkan"
                   value={correction.day.shiftName}
-                  onChange={(event) =>
-                    setCorrection({
-                      ...correction,
-                      day: { ...correction.day, shiftName: event.target.value },
-                    })
+                  options={['Pagi', 'Sore', 'Malam'].map((name) => ({ value: name, label: name }))}
+                  onValueChange={(shiftName) =>
+                    setCorrection({ ...correction, day: { ...correction.day, shiftName } })
                   }
-                >
-                  <option value="Pagi">Pagi</option>
-                  <option value="Sore">Sore</option>
-                  <option value="Malam">Malam</option>
-                </select>
+                />
               </div>
               {correction.day.assignments.map((assignment, index) => (
                 <div key={assignment.postId} className="space-y-2">
                   <Label>{assignment.postId}</Label>
-                  <select
-                    className="min-h-12 w-full rounded-sm border border-slate-300 bg-white px-3"
+                  <OptionSelect
+                    aria-label={assignment.postId}
                     value={assignment.employeeId}
-                    onChange={(event) =>
+                    options={(correction.plan.rosterSnapshot || []).map((employee) => ({ value: employee.employeeId, label: employee.name }))}
+                    onValueChange={(employeeId) =>
                       setCorrection({
                         ...correction,
                         day: {
                           ...correction.day,
-                          assignments: correction.day.assignments.map(
-                            (candidate, candidateIndex) =>
-                              candidateIndex === index
-                                ? { ...candidate, employeeId: event.target.value }
-                                : candidate,
+                          assignments: correction.day.assignments.map((candidate, candidateIndex) =>
+                            candidateIndex === index ? { ...candidate, employeeId } : candidate,
                           ),
                         },
                       })
                     }
-                  >
-                    {(correction.plan.rosterSnapshot || []).map((employee) => (
-                      <option key={employee.employeeId} value={employee.employeeId}>
-                        {employee.name}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
               ))}
               <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
                 <Label>Off-duty</Label>
-                <select
-                  className="min-h-12 w-full rounded-sm border border-slate-300 bg-white px-3"
+                <OptionSelect
+                  aria-label="Off-duty"
                   value={correction.day.offDutyEmployeeId}
-                  onChange={(event) =>
-                    setCorrection({
-                      ...correction,
-                      day: { ...correction.day, offDutyEmployeeId: event.target.value },
-                    })
+                  options={(correction.plan.rosterSnapshot || []).map((employee) => ({ value: employee.employeeId, label: employee.name }))}
+                  onValueChange={(offDutyEmployeeId) =>
+                    setCorrection({ ...correction, day: { ...correction.day, offDutyEmployeeId } })
                   }
-                >
-                  {(correction.plan.rosterSnapshot || []).map((employee) => (
-                    <option key={employee.employeeId} value={employee.employeeId}>
-                      {employee.name}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="plan-correction-reason">Alasan wajib</Label>

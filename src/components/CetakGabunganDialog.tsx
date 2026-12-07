@@ -16,6 +16,7 @@ import { sumSlipFields, type DashboardSlipData } from '@/lib/payroll/dashboardSl
 import { isImmutablePayrollStatus } from '@/lib/payroll/domain';
 import { isDeveloperAllowanceLabel } from '@/lib/payroll/developerAllowance';
 import { normalizeLabel } from '@/lib/payroll/slipPropagation';
+import { OptionSelect } from '@/components/ui/option-select';
 
 interface EmployeeRow {
   id: string;
@@ -144,16 +145,17 @@ export default function CetakGabunganDialog({
               <label className="block text-sm font-medium text-slate-700 mb-1">
                 Unit Departemen
               </label>
-              <select
+              <OptionSelect
+                aria-label="Unit"
                 value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
-                className="w-full bg-white border border-slate-200 text-slate-600 text-sm font-semibold rounded-xl px-3 py-2.5 outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all cursor-pointer shadow-sm"
-              >
-                <option value="Semua">Semua (Semua Unit)</option>
-                {categories.map(cat => (
-                  <option key={cat} value={cat}>{cat}</option>
-                ))}
-              </select>
+                onValueChange={setSelectedCategory}
+                options={[
+                  { value: 'Semua', label: 'Semua (Semua Unit)' },
+                  ...categories.map((item) => ({ value: item, label: item })),
+                ]}
+                size="md"
+                className="text-sm font-semibold"
+              />
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">
               Ringkasan pendapatan, potongan, pajak, dan gaji bersih Loyalis di unit terpilih.

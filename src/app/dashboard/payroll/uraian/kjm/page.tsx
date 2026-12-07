@@ -10,6 +10,8 @@ import { emptyKjmEdits, filterKjmCourses, groupKjmCourses, reviewKjm, type KjmCo
 import { exportKjmDraftXlsx } from '@/lib/payroll/kjmExport';
 import { Button } from '@/components/ui/button';
 import { ChevronDown, FileSpreadsheet, Upload, X } from 'lucide-react';
+import { OptionSelect } from '@/components/ui/option-select';
+import { SearchSelect } from '@/components/ui/search-select';
 
 interface ImportSummary { id: string; fileName: string; semester: string; status: string; total: number; revision: number }
 interface Draft extends ImportSummary { period: string; revision: number; courses: KjmCourse[]; edits: KjmEdits; review: KjmReview; reviewHash: string; rateVersion: string }
@@ -791,12 +793,24 @@ function KjmContent() {
             return <details key={lecturer} id={`lecturer-${encodeURIComponent(lecturer)}`} className="rounded-md border p-3">
               <summary className="cursor-pointer font-medium text-sm">{lecturer} <span className="font-normal text-slate-500">· {rows.length} MK · {ignored ? `Diabaikan: ${ignored.split(': ').slice(1).join(': ')}` : employee?.name || 'Perlu pemetaan'}</span></summary>
               <div className="grid md:grid-cols-3 gap-3 py-4">
-                <label className="text-xs">Pegawai aktif (pencocokan NIPY; nama tidak otomatis)<select aria-label={`Pegawai ${lecturer}`} className={inputClass} value={assignment.employeeId || employeeId} disabled={!editable || !!inactive} onChange={e => setAssignment(lecturer, { employeeId: e.target.value })}>
-                  <option value="">Pilih pegawai…</option>{master.employees.filter(e => e.active).sort((a,b) => a.name.localeCompare(b.name)).map(e => <option key={e.id} value={e.id}>{e.nipy} — {e.name}</option>)}
-                </select></label>
-                <label className="text-xs">Rate reguler — otomatis dari pendidikan<select aria-label={`Rate ${lecturer}`} className={inputClass} value={assignment.rateKey || ''} disabled={!editable || !!inactive} onChange={e => setAssignment(lecturer, { rateKey: e.target.value })}>
-                  <option value="">Otomatis: {employee?.education || 'belum dipetakan'}</option>{master.rates.map(r => <option key={`${r.degree}-${r.group}`} value={`${r.degree}-${r.group}`}>{r.degree}-{r.group} · {rupiah(r.amount)}</option>)}
-                </select></label>
+                <label className="text-xs">Pegawai aktif (pencocokan NIPY; nama tidak otomatis)<SearchSelect
+                  aria-label={`Pegawai ${lecturer}`}
+                  placeholder="Pilih pegawai…"
+                  value={assignment.employeeId || employeeId || ''}
+                  disabled={!editable || !!inactive}
+                  options={master.employees.filter(e => e.active).sort((a,b) => a.name.localeCompare(b.name)).map(e => ({ value: e.id, label: `${e.nipy} — ${e.name}` }))}
+                  onValueChange={value => setAssignment(lecturer, { employeeId: value })}
+                /></label>
+                <label className="text-xs">Rate reguler — otomatis dari pendidikan<OptionSelect
+                  aria-label={`Rate ${lecturer}`}
+                  value={assignment.rateKey || ''}
+                  disabled={!editable || !!inactive}
+                  options={[
+                    { value: '', label: `Otomatis: ${employee?.education || 'belum dipetakan'}` },
+                    ...master.rates.map(r => ({ value: `${r.degree}-${r.group}`, label: `${r.degree}-${r.group} · ${rupiah(r.amount)}` })),
+                  ]}
+                  onValueChange={value => setAssignment(lecturer, { rateKey: value })}
+                /></label>
                 <label className="text-xs">Alasan pemetaan/rate/pengecualian<input aria-label={`Alasan ${lecturer}`} className={inputClass} maxLength={500} value={assignment.reason || ''} disabled={!editable || !!inactive} onChange={e => setAssignment(lecturer, { reason: e.target.value })} /></label>
                 <label className="text-sm flex items-center gap-2"><input type="checkbox" checked={!!assignment.exclude} disabled={!editable || !!inactive} onChange={e => setAssignment(lecturer, { exclude: e.target.checked })} /> Kecualikan identitas sumber ini</label>
                 <p className="text-xs text-slate-500 md:col-span-2">{employee && `${employee.type} · isDosen: ${String(employee.isDosen)} · ${employee.education} · Jabatan: ${employee.role || 'kosong'}`}</p>

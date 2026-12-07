@@ -20,6 +20,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { OptionSelect } from '@/components/ui/option-select';
 import {
   Dialog,
   DialogContent,
@@ -119,19 +120,15 @@ function MoveSelect({
   onPick: (value: string) => void;
 }) {
   return (
-    <select
+    <OptionSelect
       value=""
       aria-label={label}
-      onChange={(event) => {
-        if (event.target.value) onPick(event.target.value);
-      }}
-      className="shrink-0 w-28 text-[11px] font-bold text-slate-600 bg-white rounded-sm border border-slate-200 px-2 py-1.5 cursor-pointer focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-    >
-      <option value="">{placeholder}</option>
-      {options.map((option) => (
-        <option key={option.value} value={option.value}>{option.label}</option>
-      ))}
-    </select>
+      placeholder={placeholder}
+      options={options}
+      onValueChange={onPick}
+      size="sm"
+      className="shrink-0 w-32 text-[11px] font-bold"
+    />
   );
 }
 

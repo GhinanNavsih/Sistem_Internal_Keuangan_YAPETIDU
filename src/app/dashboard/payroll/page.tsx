@@ -130,6 +130,7 @@ import {
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
 import { itemizePekaryaVakasiForExport, type PayrollVakasiSpjEvent } from '@/lib/payroll/payrollExcel';
 
+import { OptionSelect } from '@/components/ui/option-select';
 
 function SortIcon({ active, direction }: { active: boolean; direction: 'asc' | 'desc' | null }) {
   if (!active || !direction) return <ChevronsUpDown className="w-3 h-3 text-slate-300" />;
@@ -3543,16 +3544,17 @@ export default function PayrollValidationDashboard() {
                   </div>
 
 
-                  <select
+                  <OptionSelect
+                    aria-label="Kategori"
                     value={categoryFilter}
-                    onChange={(e) => setCategoryFilter(e.target.value)}
-                    className="bg-white border border-slate-200 text-slate-600 text-xs font-semibold rounded-sm px-3 py-2.5 outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all cursor-pointer shadow-sm"
-                  >
-                    <option value="all">Semua Kategori</option>
-                    {categories.map(cat => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
-                  </select>
+                    onValueChange={setCategoryFilter}
+                    options={[
+                      { value: 'all', label: 'Semua Kategori' },
+                      ...categories.map((item) => ({ value: item, label: item })),
+                    ]}
+                    size="sm"
+                    className="w-60 text-xs font-semibold"
+                  />
 
                   {/* Search Bar Input */}
                   <div className="relative flex-1">

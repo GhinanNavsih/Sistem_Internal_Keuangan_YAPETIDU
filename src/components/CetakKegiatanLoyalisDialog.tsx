@@ -12,6 +12,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { FileText, Printer } from 'lucide-react';
 import { generateKegiatanLoyalisPdf, KegiatanLoyalisGroup, KegiatanLoyalisWorker } from '@/utils/generateKegiatanLoyalisPdf';
+import { OptionSelect } from '@/components/ui/option-select';
 
 interface VakasiEmployee {
   id: string;
@@ -144,16 +145,17 @@ export default function CetakKegiatanLoyalisDialog({
               <label className="block text-sm font-medium text-slate-700 mb-1">
                 Unit Departemen
               </label>
-              <select
+              <OptionSelect
+                aria-label="Departemen"
                 value={selectedDept}
-                onChange={(e) => setSelectedDept(e.target.value)}
-                className="w-full bg-white border border-slate-200 text-slate-600 text-sm font-semibold rounded-sm px-3 py-2.5 outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all cursor-pointer shadow-sm"
-              >
-                <option value="Semua Departemen">Semua Departemen</option>
-                {activeDepartments.map(dept => (
-                  <option key={dept} value={dept}>{dept}</option>
-                ))}
-              </select>
+                onValueChange={setSelectedDept}
+                options={[
+                  { value: 'Semua Departemen', label: 'Semua Departemen' },
+                  ...activeDepartments.map((item) => ({ value: item, label: item })),
+                ]}
+                size="md"
+                className="text-sm font-semibold"
+              />
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">
               Laporan ini merinci seluruh kegiatan/acara yang telah disetujui, termasuk penerima Loyalis dan Pekarya beserta subtotalnya.

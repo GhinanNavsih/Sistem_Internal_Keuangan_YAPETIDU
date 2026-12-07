@@ -36,6 +36,7 @@ import {
   button, cashFlowItems, cell, dangerGhostButton, field, fmt, leftCell, lightButton, money, monthNames, Section, selectContent, selectItem, selectTrigger,
 } from '@/components/satker-finance/ui';
 import { Download, FilePlus2, Loader2, Paperclip, Pencil, RefreshCw, Save, Trash2, X } from 'lucide-react';
+import { OptionSelect } from '@/components/ui/option-select';
 
 type Statements = ReturnType<typeof buildFinancialStatements>;
 // `revision` counts the edits of a journal (absent on one never edited); the server refuses a change made on an older one.
@@ -703,10 +704,14 @@ export default function SatkerFinancePage() {
               <p className="text-xs text-slate-500">Berkas: {bookFile.fileName}</p>
               <div className="grid gap-3 md:grid-cols-2">
                 {(['akun', 'jurnal'] as const).map((part) => <label key={part} className="text-xs font-medium text-slate-500">{part === 'akun' ? 'Sheet akun' : 'Sheet jurnal'}
-                  <select className={`${field} mt-1`} value={bookFile[part]} onChange={(event) => { setBookFile({ ...bookFile, [part]: event.target.value }); setBookCheck(null); }}>
-                    <option value="">Pilih sheet</option>
-                    {bookFile.workbook.SheetNames.map((name) => <option key={name} value={name}>{name}</option>)}
-                  </select></label>)}
+                  <OptionSelect
+                    aria-label={part === 'akun' ? 'Sheet akun' : 'Sheet jurnal'}
+                    placeholder="Pilih sheet"
+                    value={bookFile[part]}
+                    options={bookFile.workbook.SheetNames.map((name) => ({ value: name, label: name }))}
+                    onValueChange={(value) => { setBookFile({ ...bookFile, [part]: value }); setBookCheck(null); }}
+                    className="mt-1"
+                  /></label>)}
               </div>
               <button type="button" className={lightButton} disabled={!bookFile.akun || !bookFile.jurnal || busy} onClick={() => void checkBookFile()}>Periksa berkas</button>
             </div>}

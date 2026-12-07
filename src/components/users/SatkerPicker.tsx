@@ -3,6 +3,7 @@
 import React from 'react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { OptionSelect } from '@/components/ui/option-select';
 import SatkerInitialsField from '@/components/SatkerInitialsField';
 
 export interface SatkerOption {
@@ -67,26 +68,25 @@ export default function SatkerPicker({
     <div className="space-y-3">
       <div>
         <Label htmlFor={id} className="text-xs font-semibold text-slate-600 block mb-1.5">SatKer</Label>
-        <select
+        <OptionSelect
           id={id}
           value={selected}
-          onChange={(event) => {
-            const next = event.target.value;
+          placeholder="Pilih SatKer…"
+          options={[
+            ...(keepLabel ? [{ value: KEEP_VALUE, label: keepLabel }] : []),
+            ...satkers.map((satker) => ({
+              value: satker.id,
+              label: satker.initials ? `${satker.name} (${satker.initials})` : satker.name,
+            })),
+            { value: NEW_VALUE, label: '+ SatKer baru…' },
+          ]}
+          onValueChange={(next) => {
             if (next === KEEP_VALUE) onChange({ mode: 'keep' });
             else if (next === NEW_VALUE) onChange({ mode: 'new', name: '', initials: '' });
             else onChange({ mode: 'existing', satkerId: next });
           }}
-          className="w-full text-sm font-bold text-slate-700 bg-white rounded-sm border border-slate-200 px-4 py-3 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-        >
-          {!keepLabel && <option value="" disabled>Pilih SatKer…</option>}
-          {keepLabel && <option value={KEEP_VALUE}>{keepLabel}</option>}
-          {satkers.map((satker) => (
-            <option key={satker.id} value={satker.id}>
-              {satker.initials ? `${satker.name} (${satker.initials})` : satker.name}
-            </option>
-          ))}
-          <option value={NEW_VALUE}>+ SatKer baru…</option>
-        </select>
+          className="text-sm font-bold"
+        />
         <p className="mt-1 text-[11px] text-slate-500 leading-relaxed">
           Akun dalam satu SatKer berbagi data SatKer itu. Halaman tiap akun diatur di Master Kepala SatKer.
         </p>

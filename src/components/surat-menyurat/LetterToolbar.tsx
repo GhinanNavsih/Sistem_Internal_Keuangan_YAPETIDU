@@ -30,6 +30,7 @@ import {
 import { extraSelections } from './letterDocExtensions';
 import { LETTER_BASE_PT, LETTER_FONT_FAMILIES, LETTER_FONT_SIZES, LETTER_MAX_IMAGES_CHARS } from '@/lib/surat-menyurat/letterDoc';
 import { imageToDataUrl, LETTER_IMAGE_ACCEPT } from '@/lib/surat-menyurat/imageData';
+import { OptionSelect } from '@/components/ui/option-select';
 
 const DEFAULT_FONT = 'Times New Roman';
 type Chain = ReturnType<Editor['chain']>;
@@ -226,7 +227,7 @@ export default function LetterToolbar({ editor, onError }: { editor: Editor | nu
     }
   };
 
-  const selectClass = 'h-8 shrink-0 rounded-sm border border-slate-200 bg-white px-1.5 text-xs text-slate-700 outline-none hover:border-indigo-300 focus-visible:border-indigo-400 disabled:opacity-40';
+  const selectClass = 'data-[size=default]:min-h-8 py-0 shrink-0 rounded-sm border border-slate-200 bg-white px-1.5 text-xs text-slate-700 outline-none hover:border-indigo-300 focus-visible:border-indigo-400 disabled:opacity-40';
 
   return (
     <div role="toolbar" aria-label="Format surat" className="max-w-full rounded-md border border-slate-200 bg-white px-1.5 py-1 shadow-sm">
@@ -234,21 +235,25 @@ export default function LetterToolbar({ editor, onError }: { editor: Editor | nu
         <ToolButton label="Urungkan (Ctrl+Z)" icon={Undo2} disabled={disabled || !state.canUndo} onClick={run((c) => c.undo())} />
         <ToolButton label="Ulangi (Ctrl+Y)" icon={Redo2} disabled={disabled || !state.canRedo} onClick={run((c) => c.redo())} />
         <Divider />
-        <select aria-label="Jenis huruf" disabled={disabled} value={state.fontFamily ?? DEFAULT_FONT} onChange={(event) => setStyle({ fontFamily: event.target.value })} className={`${selectClass} w-36`}>
-          {LETTER_FONT_FAMILIES.map((family) => (
-            <option key={family} value={family} style={{ fontFamily: family }}>
-              {family}
-            </option>
-          ))}
-        </select>
+        <OptionSelect
+          aria-label="Jenis huruf"
+          disabled={disabled}
+          value={state.fontFamily ?? DEFAULT_FONT}
+          options={LETTER_FONT_FAMILIES.map((family) => ({ value: family, label: family, style: { fontFamily: family } }))}
+          onValueChange={(fontFamily) => setStyle({ fontFamily })}
+          size="sm"
+          className={`${selectClass} w-36`}
+        />
         <ToolButton label="Perkecil huruf" icon={Minus} disabled={disabled} onClick={() => stepSize(-1)} />
-        <select aria-label="Ukuran huruf" disabled={disabled} value={state.fontSize ?? LETTER_BASE_PT} onChange={(event) => setStyle({ fontSize: Number(event.target.value) })} className={`${selectClass} w-14 text-center`}>
-          {sizes.map((size) => (
-            <option key={size} value={size}>
-              {size}
-            </option>
-          ))}
-        </select>
+        <OptionSelect
+          aria-label="Ukuran huruf"
+          disabled={disabled}
+          value={String(state.fontSize ?? LETTER_BASE_PT)}
+          options={sizes.map((size) => ({ value: String(size), label: String(size) }))}
+          onValueChange={(size) => setStyle({ fontSize: Number(size) })}
+          size="sm"
+          className={`${selectClass} w-16`}
+        />
         <ToolButton label="Perbesar huruf" icon={Plus} disabled={disabled} onClick={() => stepSize(1)} />
         <Divider />
         <ToolButton label="Tebal (Ctrl+B)" icon={Bold} active={state.bold} disabled={disabled} onClick={toggleAll('bold')} />

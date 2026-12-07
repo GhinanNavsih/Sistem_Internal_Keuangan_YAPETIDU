@@ -26,6 +26,7 @@ import { resolveGapokFromSlip } from '@/lib/payroll/slipBuilders';
 import { recalculateSlipTaxes } from '@/lib/payroll/payrollTax';
 import { eligibleFamilyMetrics, familyAllowancePercentage, familyAllowancePeriodDate } from '@/lib/payroll/familyAllowance';
 import { loyalisNetPresenceApplies } from '@/lib/payroll/loyalisPresencePay';
+import { OptionSelect } from '@/components/ui/option-select';
 
 interface EmployeeRow {
   id: string;
@@ -350,15 +351,15 @@ export default function LegalitasPimpinanDialog({
               <label className="block text-sm font-medium text-slate-700 mb-1">
                 Kategori Jabatan
               </label>
-              <select
+              <OptionSelect
+                aria-label="Kategori Jabatan"
                 value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
-                className="w-full bg-white border border-slate-200 text-slate-600 text-sm font-semibold rounded-xl px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all cursor-pointer"
-              >
-                {categories.map(cat => (
-                  <option key={cat} value={cat}>{cat}</option>
-                ))}
-              </select>
+                onValueChange={setSelectedCategory}
+                options={[ ...categories.map((item) => ({ value: item, label: item })),
+                ]}
+                size="md"
+                className="text-sm font-semibold"
+              />
             </div>
             <p className="text-xs text-slate-500">
               Dokumen yang dicetak akan merangkum semua komponen gaji karyawan pada kategori yang dipilih.

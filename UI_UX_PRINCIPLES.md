@@ -97,6 +97,7 @@ The core idea: **every element on screen has to earn its place.** The people usi
 
 - **Search first, then a few filters**, in one row above the list. Search placeholder says what's searchable ("Search name, email or ID number").
 - **Main states as tabs** (with counts); **secondary dimensions as dropdowns** (building, role, category). If there are more than ~5 values, it's a dropdown, not tabs or a row of pill buttons.
+- **Never use the browser's native dropdown** (`<select>`). Use `OptionSelect` (`src/components/ui/option-select.tsx`), or `SearchSelect` for long lists.
 - **Consistent widths:** search ~256px, dropdowns sized to their content (~160–220px); full width on phones, two dropdowns side by side.
 - **Period navigation** (for calendars): "‹ Today ›" with the current period label, grouped on the right.
 - Filters persist while navigating the same page and reset to sensible defaults on load.

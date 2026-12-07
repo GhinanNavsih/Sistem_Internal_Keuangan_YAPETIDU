@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { authenticatedJson } from '@/lib/payroll/client';
 import { employeeLinkedToMember, koperasiEmployeeActive, koperasiMemberApproved, sakuBankDetails, type KoperasiEmployee, type KoperasiMember } from '@/lib/koperasiMembers';
 import { useKoperasiMutation } from './useKoperasiMutation';
+import { OptionSelect } from '@/components/ui/option-select';
 
 interface Preview {
   firstPayrollPeriod: string;
@@ -79,7 +80,7 @@ export default function KoperasiEnrollmentDialog({ employees, members, onClose, 
           {preview?.matches.map(member => <label key={member.id} className="flex gap-3 rounded-md border bg-slate-50 p-3 text-sm"><input type="radio" name="existingMember" checked={existingMemberId === member.id} disabled={saving} onChange={() => { setExistingMemberId(member.id); if (member.email && member.email !== email) setEmail(member.email); }} /><span>Gunakan akun <strong className="font-medium">{member.nama}</strong><span className="block text-slate-500">{member.email} · {member.membershipStatus || 'Belum terdaftar'}</span></span></label>)}
           {preview && !checking && needsPassword && <div className="space-y-2"><Label htmlFor="enrollment-password">Password Awal</Label><Input id="enrollment-password" type="password" autoComplete="new-password" minLength={6} maxLength={128} required value={password} disabled={saving} onChange={event => setPassword(event.target.value)} /><p className="text-xs text-slate-500">Minimal 6 karakter. Sampaikan password kepada pegawai.</p></div>}
           {preview?.authExists && <p className="text-sm text-slate-500">Akun login sudah ada; password tetap berlaku.</p>}
-          <div className="space-y-2"><Label htmlFor="enrollment-payment">Status Pembayaran</Label><select id="enrollment-payment" className="h-10 w-full rounded-md border bg-white px-3 text-sm" value={paymentStatus} disabled={saving} onChange={event => setPaymentStatus(event.target.value)}><option value="Payroll Deduction">Potong Gaji</option><option value="Yayasan Subsidy">Subsidi Yayasan</option></select></div>
+          <div className="space-y-2"><Label htmlFor="enrollment-payment">Status Pembayaran</Label><OptionSelect id="enrollment-payment" value={paymentStatus} disabled={saving} onValueChange={setPaymentStatus} options={[{ value: 'Payroll Deduction', label: 'Potong Gaji' }, { value: 'Yayasan Subsidy', label: 'Subsidi Yayasan' }]} /></div>
           {preview && <div className="rounded-md border bg-slate-50 p-3 text-sm"><p className="font-medium">Payroll Pertama: {preview.firstPayrollPeriod}</p>{paymentStatus === 'Payroll Deduction' ? <><p className="mt-1">Iuran pokok {rupiah(initial)} + iuran wajib {rupiah(monthly)} = {rupiah(initial + monthly)}.</p><p className="mt-1 text-slate-600">Bulan berikutnya {rupiah(monthly)}. Tabungan bertambah saat Verifikasi &amp; Kunci.</p></> : <p className="mt-1">Tanpa potongan gaji dan penambahan tabungan otomatis.</p>}</div>}
         </>}
         {(loadError || error) && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{loadError || error}</p>}
