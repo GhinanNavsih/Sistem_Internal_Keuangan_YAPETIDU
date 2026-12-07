@@ -784,6 +784,13 @@ export default function EmployeeSimpanPinjamPage() {
                     Terima revisi untuk melanjutkan ke persetujuan Wakil Rektor 2, atau tolak untuk
                     menghentikan pengajuan.
                   </p>
+                  {loan.restructuredFromLoanId && (
+                    <p className="text-[11px] text-amber-700">
+                      Jika ada cicilan pinjaman lama yang terbayar sebelum pinjaman baru diaktifkan,
+                      total pinjaman otomatis mengikuti sisa hutang terbaru. Jumlah pinjaman tambahan
+                      yang Anda terima tidak berubah.
+                    </p>
+                  )}
                 </div>
               )}
 

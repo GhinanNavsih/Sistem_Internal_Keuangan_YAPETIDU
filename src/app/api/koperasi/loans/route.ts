@@ -15,9 +15,8 @@ import {
   canRespondToKoperasiRevision,
   isKoperasiBank,
   koperasiAdminFee,
-  koperasiOutstandingBalance,
-  koperasiRemainingTenor,
   quoteKoperasiRestructuring,
+  reconcileKoperasiRevisionAcceptance,
   validateKoperasiLoanApplication,
   KOPERASI_MAX_NOTE_LENGTH,
 } from '@/lib/payroll/koperasiLoanApplication';
@@ -492,38 +491,17 @@ export async function POST(request: NextRequest) {
         const notes = ['Anggota menerima revisi dari BAK'];
 
         // Payroll may have posted installments on the parent loan while BAK was
-        // revising this restructuring. Re-derive the carried balance and tenor
-        // from the parent as it stands now, or the new loan would capitalise a
-        // debt the member has already partly repaid.
+        // revising this restructuring. The approved additional stays as it is;
+        // only the total follows the parent as it stands now.
         if (parentRef && parentSnapshot?.exists) {
-          const parent = parentSnapshot.data() || {};
-          const latestBalance = koperasiOutstandingBalance(parent);
-          const previousBalance = Math.round(Number(current.sisaPinjamanSebelumnya) || 0);
-
-          if (latestBalance !== previousBalance) {
-            const topUp = Math.max(0, acceptedAmount - latestBalance);
-            update.sisaPinjamanSebelumnya = latestBalance;
-            update.pinjamanBaru = topUp;
-            update.biayaAdmin = koperasiAdminFee(acceptedAmount);
-            update.sisaHutang = acceptedAmount;
-            update.catatanTambahan = [
-              `Restrukturisasi dari pinjaman #${parentId.substring(0, 8)}. ` +
-                `Sisa hutang saat pengajuan: Rp ${latestBalance.toLocaleString('id-ID')}, ` +
-                `Pinjaman tambahan: Rp ${topUp.toLocaleString('id-ID')}`,
-            ];
-
-            const parentRemainingTenor = koperasiRemainingTenor(parent);
-            const additionalTenor = Math.max(0, Math.floor(Number(current.additionalTenor) || 0));
-            const previousRemainingTenor =
-              Math.max(0, Math.floor(Number(current.tenor) || 0)) - additionalTenor;
-            if (parentRemainingTenor !== previousRemainingTenor) {
-              update.tenor = parentRemainingTenor + additionalTenor;
-            }
-
-            notes.push(
-              `Sisa hutang lama diperbarui dari Rp ${previousBalance.toLocaleString('id-ID')} ` +
-                `menjadi Rp ${latestBalance.toLocaleString('id-ID')} (ada cicilan terbayar selama proses revisi)`,
-            );
+          const reconciliation = reconcileKoperasiRevisionAcceptance(
+            current,
+            parentSnapshot.data() || {},
+            acceptedAmount,
+          );
+          if (reconciliation) {
+            Object.assign(update, reconciliation.update);
+            notes.push(...reconciliation.notes);
           }
         }
 

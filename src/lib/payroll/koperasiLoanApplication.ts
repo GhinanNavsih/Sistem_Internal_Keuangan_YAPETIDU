@@ -268,6 +268,84 @@ export function quoteKoperasiRestructuring(
   };
 }
 
+/** A restructured loan, with what its request recorded about the loan it replaces. */
+export type KoperasiRestructuredLoanLike = KoperasiLoanLike & {
+  sisaPinjamanSebelumnya?: number;
+  pinjamanBaru?: number;
+  additionalTenor?: number;
+};
+
+export interface KoperasiRevisionAcceptance {
+  /** Fields to write on the restructured loan, overriding the accepted total. */
+  update: {
+    jumlahPinjaman: number;
+    sisaHutang: number;
+    sisaPinjamanSebelumnya: number;
+    pinjamanBaru: number;
+    biayaAdmin: number;
+    catatanTambahan: string[];
+    tenor?: number;
+  };
+  /** Sentences for the history entry. */
+  notes: string[];
+}
+
+/**
+ * Re-price a revised restructuring as the member accepts it, because payroll may
+ * have posted installments on the old loan in the meantime. The additional amount
+ * BAK approved stays fixed and the total follows the old loan's live balance, so
+ * a repaid installment never turns into extra cash.
+ *
+ * Returns `null` when the old loan's balance has not moved.
+ */
+export function reconcileKoperasiRevisionAcceptance(
+  current: KoperasiRestructuredLoanLike,
+  parent: KoperasiLoanLike,
+  acceptedAmount: number,
+): KoperasiRevisionAcceptance | null {
+  const previousBalance = Math.round(Number(current.sisaPinjamanSebelumnya) || 0);
+  const latestBalance = koperasiOutstandingBalance(parent);
+  if (latestBalance === previousBalance) return null;
+
+  // Legacy documents without `pinjamanBaru` only recorded the total.
+  const additionalAmount =
+    current.pinjamanBaru != null
+      ? Math.max(0, Math.round(Number(current.pinjamanBaru) || 0))
+      : Math.max(0, acceptedAmount - previousBalance);
+  const newTotal = latestBalance + additionalAmount;
+
+  const update: KoperasiRevisionAcceptance['update'] = {
+    jumlahPinjaman: newTotal,
+    sisaHutang: newTotal,
+    sisaPinjamanSebelumnya: latestBalance,
+    pinjamanBaru: additionalAmount,
+    biayaAdmin: koperasiAdminFee(newTotal),
+    catatanTambahan: [
+      `Restrukturisasi dari pinjaman #${String(current.restructuredFromLoanId || '').substring(0, 8)}. ` +
+        `Sisa hutang saat pengajuan: Rp ${latestBalance.toLocaleString('id-ID')}, ` +
+        `Pinjaman tambahan: Rp ${additionalAmount.toLocaleString('id-ID')}`,
+    ],
+  };
+
+  // The tenor moves only when the old loan's remaining installments did.
+  const carriedTenor = koperasiRemainingTenor(parent);
+  const additionalTenor = Math.max(0, Math.floor(Number(current.additionalTenor) || 0));
+  const previousCarriedTenor = Math.max(0, Math.floor(Number(current.tenor) || 0)) - additionalTenor;
+  if (carriedTenor !== previousCarriedTenor) {
+    update.tenor = carriedTenor + additionalTenor;
+  }
+
+  return {
+    update,
+    notes: [
+      `Sisa hutang lama diperbarui dari Rp ${previousBalance.toLocaleString('id-ID')} ` +
+        `menjadi Rp ${latestBalance.toLocaleString('id-ID')} (ada cicilan terbayar selama proses revisi)`,
+      `Jumlah pinjaman tambahan tetap Rp ${additionalAmount.toLocaleString('id-ID')}, ` +
+        `total pinjaman menjadi Rp ${newTotal.toLocaleString('id-ID')}`,
+    ],
+  };
+}
+
 export type KoperasiStatusTone = 'success' | 'pending' | 'warning' | 'danger' | 'neutral' | 'restructure';
 
 export function koperasiLoanStatusTone(status: string): KoperasiStatusTone {

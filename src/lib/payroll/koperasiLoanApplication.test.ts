@@ -12,6 +12,7 @@ import {
   koperasiOutstandingBalance,
   koperasiRemainingTenor,
   quoteKoperasiRestructuring,
+  reconcileKoperasiRevisionAcceptance,
   validateKoperasiDeclineReason,
   validateKoperasiLoanApplication,
   KOPERASI_ADMIN_DECLINE_STATUS,
@@ -27,12 +28,16 @@ const validApplication = {
 
 test('admin fee brackets follow the cooperative schedule', () => {
   assert.equal(koperasiAdminFee(900_000), 0);
+  assert.equal(koperasiAdminFee(999_999), 0);
   assert.equal(koperasiAdminFee(1_000_000), 100_000);
   assert.equal(koperasiAdminFee(2_000_000), 100_000);
   assert.equal(koperasiAdminFee(2_000_001), 200_000);
   assert.equal(koperasiAdminFee(4_000_000), 200_000);
+  assert.equal(koperasiAdminFee(4_000_001), 300_000);
   assert.equal(koperasiAdminFee(6_000_000), 300_000);
+  assert.equal(koperasiAdminFee(6_000_001), 400_000);
   assert.equal(koperasiAdminFee(8_000_000), 400_000);
+  assert.equal(koperasiAdminFee(8_000_001), 500_000);
   assert.equal(koperasiAdminFee(10_000_000), 500_000);
 });
 
@@ -230,6 +235,129 @@ test('restructuring refuses zero top-up, bad tenor, and inactive loans', () => {
     quoteKoperasiRestructuring({ ...loan, status: 'Lunas' }, 1_000_000, 6).error || '',
     /berstatus aktif/,
   );
+});
+
+test('accepting a revision keeps the approved additional when the old loan was paid off', () => {
+  const result = reconcileKoperasiRevisionAcceptance(
+    {
+      restructuredFromLoanId: 'old-loan-id',
+      sisaPinjamanSebelumnya: 888_888,
+      pinjamanBaru: 8_000_000,
+      tenor: 10,
+      additionalTenor: 9,
+    },
+    { jumlahPinjaman: 8_000_000, tenor: 9, jumlahMenyicil: 9, sisaHutang: 0 },
+    8_888_888,
+  );
+
+  assert.deepEqual(result, {
+    update: {
+      jumlahPinjaman: 8_000_000,
+      sisaHutang: 8_000_000,
+      sisaPinjamanSebelumnya: 0,
+      pinjamanBaru: 8_000_000,
+      biayaAdmin: 400_000,
+      tenor: 9,
+      catatanTambahan: [
+        'Restrukturisasi dari pinjaman #old-loan. Sisa hutang saat pengajuan: Rp 0, Pinjaman tambahan: Rp 8.000.000',
+      ],
+    },
+    notes: [
+      'Sisa hutang lama diperbarui dari Rp 888.888 menjadi Rp 0 (ada cicilan terbayar selama proses revisi)',
+      'Jumlah pinjaman tambahan tetap Rp 8.000.000, total pinjaman menjadi Rp 8.000.000',
+    ],
+  });
+});
+
+test('an installment paid during revision lowers the total, not the additional', () => {
+  const result = reconcileKoperasiRevisionAcceptance(
+    { sisaPinjamanSebelumnya: 400_000, pinjamanBaru: 3_600_000, tenor: 8, additionalTenor: 6 },
+    { jumlahPinjaman: 2_000_000, tenor: 10, jumlahMenyicil: 9, sisaHutang: 200_000 },
+    4_000_000,
+  );
+
+  assert.equal(result?.update.jumlahPinjaman, 3_800_000);
+  assert.equal(result?.update.sisaHutang, 3_800_000);
+  assert.equal(result?.update.sisaPinjamanSebelumnya, 200_000);
+  assert.equal(result?.update.pinjamanBaru, 3_600_000);
+  assert.equal(result?.update.tenor, 7);
+  assert.equal(result?.update.biayaAdmin, 200_000);
+});
+
+test('the old balance is derived from the schedule when it is not stored', () => {
+  const result = reconcileKoperasiRevisionAcceptance(
+    { sisaPinjamanSebelumnya: 1_000_000, pinjamanBaru: 7_000_000, tenor: 10, additionalTenor: 5 },
+    // 2.400.000 - 8 x 200.000 = 800.000, with 4 installments left.
+    { jumlahPinjaman: 2_400_000, tenor: 12, jumlahMenyicil: 8 },
+    8_000_000,
+  );
+
+  assert.equal(result?.update.jumlahPinjaman, 7_800_000);
+  assert.equal(result?.update.sisaPinjamanSebelumnya, 800_000);
+  assert.equal(result?.update.pinjamanBaru, 7_000_000);
+  assert.equal(result?.update.tenor, 9);
+  assert.equal(result?.update.biayaAdmin, 400_000);
+});
+
+test('paying off the old loan during revision does not hand the member its last installment', () => {
+  const result = reconcileKoperasiRevisionAcceptance(
+    { sisaPinjamanSebelumnya: 200_000, pinjamanBaru: 3_800_000, tenor: 7, additionalTenor: 6 },
+    { jumlahPinjaman: 2_000_000, tenor: 10, jumlahMenyicil: 10, sisaHutang: 0 },
+    4_000_000,
+  );
+
+  assert.equal(result?.update.pinjamanBaru, 3_800_000);
+  assert.equal(result?.update.jumlahPinjaman, 3_800_000);
+  assert.equal(result?.update.tenor, 6);
+  assert.equal(result?.update.biayaAdmin, 200_000);
+});
+
+test('accepting a revision changes nothing extra when the old balance has not moved', () => {
+  const result = reconcileKoperasiRevisionAcceptance(
+    { sisaPinjamanSebelumnya: 200_000, pinjamanBaru: 3_800_000, tenor: 7, additionalTenor: 6 },
+    { jumlahPinjaman: 2_000_000, tenor: 10, jumlahMenyicil: 9, sisaHutang: 200_000 },
+    4_000_000,
+  );
+
+  assert.equal(result, null);
+});
+
+test('a legacy restructuring without pinjamanBaru takes it from the accepted total', () => {
+  const result = reconcileKoperasiRevisionAcceptance(
+    // 5.000.000 accepted on a 500.000 snapshot: the additional was 4.500.000.
+    { sisaPinjamanSebelumnya: 500_000, tenor: 8, additionalTenor: 6 },
+    { jumlahPinjaman: 1_500_000, tenor: 6, jumlahMenyicil: 5, sisaHutang: 250_000 },
+    5_000_000,
+  );
+
+  assert.equal(result?.update.pinjamanBaru, 4_500_000);
+  assert.equal(result?.update.jumlahPinjaman, 4_750_000);
+  assert.equal(result?.update.tenor, 7);
+  assert.equal(result?.update.biayaAdmin, 300_000);
+});
+
+test('the admin fee follows the new total across a bracket', () => {
+  // The accepted 4.100.000 sat in the 300.000 bracket.
+  const result = reconcileKoperasiRevisionAcceptance(
+    { sisaPinjamanSebelumnya: 600_000, pinjamanBaru: 3_500_000, tenor: 9, additionalTenor: 6 },
+    { jumlahPinjaman: 2_000_000, tenor: 10, jumlahMenyicil: 8, sisaHutang: 400_000 },
+    4_100_000,
+  );
+
+  assert.equal(result?.update.jumlahPinjaman, 3_900_000);
+  assert.equal(result?.update.biayaAdmin, 200_000);
+});
+
+test('the tenor is left alone when the old loan has as many installments left', () => {
+  const result = reconcileKoperasiRevisionAcceptance(
+    { sisaPinjamanSebelumnya: 400_000, pinjamanBaru: 3_600_000, tenor: 8, additionalTenor: 6 },
+    { jumlahPinjaman: 2_000_000, tenor: 10, jumlahMenyicil: 8, sisaHutang: 300_000 },
+    4_000_000,
+  );
+
+  assert.ok(result);
+  assert.equal(result.update.jumlahPinjaman, 3_900_000);
+  assert.equal('tenor' in result.update, false);
 });
 
 test('status tones separate settled, rejected, and restructuring states', () => {
