@@ -42,6 +42,7 @@ import { authenticatedJson } from '@/lib/payroll/client';
 import {
   composeKoperasiLoanHistoryTrail,
   isKoperasiPayrollPayableStatus,
+  KOPERASI_PAYMENT_HISTORY_STATUS,
   koperasiMonthlyInstallment,
   resolveKoperasiLoanStatus,
   type KoperasiLoanLike,
@@ -50,6 +51,7 @@ import {
   canCancelKoperasiLoan,
   canRespondToKoperasiRevision,
   canRestructureKoperasiLoan,
+  describeKoperasiRolloverUpdate,
   isKoperasiActiveStatus,
   koperasiAdminFee,
   koperasiApprovalStepIndex,
@@ -57,6 +59,7 @@ import {
   koperasiOutstandingBalance,
   koperasiRemainingTenor,
   quoteKoperasiRestructuring,
+  withLiveRestructureFigures,
   KOPERASI_ADMIN_FEE_TIERS,
   KOPERASI_APPROVAL_STEPS,
   KOPERASI_BANKS,
@@ -66,6 +69,7 @@ import {
   KOPERASI_MAX_TENOR,
   KOPERASI_MIN_LOAN,
   KOPERASI_MIN_TENOR,
+  type KoperasiRolloverUpdate,
   type KoperasiStatusTone,
 } from '@/lib/payroll/koperasiLoanApplication';
 
@@ -80,6 +84,8 @@ interface LoanRow extends KoperasiLoanLike {
   pinjamanBaru?: number;
   additionalTenor?: number;
   bankDetails?: { bank?: string; nomorRekening?: string };
+  /** Set here when a waiting restructuring no longer matches what it has saved. */
+  rolloverUpdate?: KoperasiRolloverUpdate;
 }
 
 interface Membership {
@@ -194,6 +200,14 @@ function ApprovalTracker({ status }: { status: string }) {
   );
 }
 
+function RolloverNote({ update }: { update: KoperasiRolloverUpdate }) {
+  return (
+    <p className="text-[11px] leading-relaxed text-amber-800 bg-amber-50 border border-amber-200 rounded-sm px-2.5 py-2">
+      {describeKoperasiRolloverUpdate(update)}
+    </p>
+  );
+}
+
 function DetailRow({
   label,
   value,
@@ -298,7 +312,8 @@ export default function EmployeeSimpanPinjamPage() {
   const loadLoans = useCallback(async () => {
     try {
       const data = await authenticatedJson<LoansResponse>('/api/koperasi/loans');
-      setLoans(data.loans || []);
+      // Requests still waiting are shown against their old loan as it is now.
+      setLoans(withLiveRestructureFigures(data.loans || []));
       setMembership(data.membership);
       setCanApply(Boolean(data.canApply));
       setLoadError(null);
@@ -851,6 +866,7 @@ export default function EmployeeSimpanPinjamPage() {
                     value={`${loan.bankDetails.bank} · ${loan.bankDetails.nomorRekening || '—'}`}
                   />
                 )}
+                {loan.rolloverUpdate && <RolloverNote update={loan.rolloverUpdate} />}
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -1344,6 +1360,7 @@ export default function EmployeeSimpanPinjamPage() {
                     value={`${detailLoan.bankDetails.bank} · ${detailLoan.bankDetails.nomorRekening || '—'}`}
                   />
                 )}
+                {detailLoan.rolloverUpdate && <RolloverNote update={detailLoan.rolloverUpdate} />}
               </div>
 
               {Array.isArray(detailLoan.catatanTambahan) && detailLoan.catatanTambahan.length > 0 && (
@@ -1429,6 +1446,18 @@ export default function EmployeeSimpanPinjamPage() {
                                       {entry.notes}
                                     </p>
                                   )}
+                                  {entry.status === KOPERASI_PAYMENT_HISTORY_STATUS &&
+                                    typeof entry.paidAmount === 'number' &&
+                                    typeof entry.remainingBalanceAfter === 'number' && (
+                                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                        <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-sm bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                                          Dibayar: {rupiah(entry.paidAmount)}
+                                        </span>
+                                        <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-sm bg-amber-50 text-amber-700 border border-amber-200/70">
+                                          Sisa: {rupiah(entry.remainingBalanceAfter)}
+                                        </span>
+                                      </div>
+                                    )}
                                 </div>
                               </div>
                             ))}

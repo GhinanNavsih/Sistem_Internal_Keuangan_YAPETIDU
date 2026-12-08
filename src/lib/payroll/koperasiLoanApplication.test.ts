@@ -6,6 +6,7 @@ import {
   canCancelKoperasiLoan,
   canRespondToKoperasiRevision,
   canRestructureKoperasiLoan,
+  describeKoperasiRolloverUpdate,
   koperasiAdminFee,
   koperasiApprovalStepIndex,
   koperasiLoanStatusTone,
@@ -15,8 +16,11 @@ import {
   reconcileKoperasiRevisionAcceptance,
   validateKoperasiDeclineReason,
   validateKoperasiLoanApplication,
+  withLiveRestructureFigures,
   KOPERASI_ADMIN_DECLINE_STATUS,
+  type KoperasiRestructuredLoanLike,
 } from './koperasiLoanApplication';
+import { koperasiMonthlyInstallment } from './koperasiLoan';
 
 const validApplication = {
   amount: 3_000_000,
@@ -134,6 +138,20 @@ test('member actions are gated on the resolved status', () => {
 
   assert.equal(canRespondToKoperasiRevision({ status: 'Direvisi BAK' }), true);
   assert.equal(canRespondToKoperasiRevision({ status: 'Menunggu Persetujuan BAK' }), false);
+});
+
+test('a revision made in the Koperasi app can be answered and still blocks a new application', () => {
+  const revised = {
+    status: 'Direvisi BAK',
+    history: [
+      { status: 'Menunggu Persetujuan BAK', timestamp: { seconds: 100 } },
+      { status: 'Direvisi', timestamp: { seconds: 200 } },
+    ],
+  };
+  assert.equal(canRespondToKoperasiRevision(revised), true);
+  assert.equal(canApplyForKoperasiLoan([revised]), false);
+  assert.equal(canCancelKoperasiLoan(revised), false);
+  assert.equal(canAdminDeclineKoperasiLoan(revised), false);
 });
 
 test('Super Admin can decline only before any money has moved', () => {
@@ -358,6 +376,113 @@ test('the tenor is left alone when the old loan has as many installments left', 
   assert.ok(result);
   assert.equal(result.update.jumlahPinjaman, 3_900_000);
   assert.equal('tenor' in result.update, false);
+});
+
+// The reported case: requested at 2 of 10 installments, then payroll took the third.
+const oldLoanAfterPayroll: KoperasiRestructuredLoanLike = {
+  id: 'old',
+  status: 'Menunggu Persetujuan Restrukturisasi',
+  jumlahPinjaman: 4_000_000,
+  tenor: 10,
+  jumlahMenyicil: 3,
+  sisaHutang: 2_800_000,
+};
+const waitingRequest: KoperasiRestructuredLoanLike = {
+  id: 'new',
+  status: 'Menunggu Transfer BAK',
+  restructuredFromLoanId: 'old',
+  jumlahPinjaman: 10_000_000,
+  sisaHutang: 10_000_000,
+  tenor: 10,
+  additionalTenor: 2,
+  jumlahMenyicil: 0,
+  sisaPinjamanSebelumnya: 3_200_000,
+  pinjamanBaru: 6_800_000,
+  biayaAdmin: 500_000,
+};
+
+test('a waiting restructuring is shown against the old balance payroll left behind', () => {
+  const [oldLoan, request] = withLiveRestructureFigures([oldLoanAfterPayroll, waitingRequest]);
+
+  assert.equal(oldLoan, oldLoanAfterPayroll);
+  assert.equal(request.sisaPinjamanSebelumnya, 2_800_000);
+  assert.equal(request.pinjamanBaru, 6_800_000);
+  assert.equal(request.jumlahPinjaman, 9_600_000);
+  assert.equal(request.sisaHutang, 9_600_000);
+  assert.equal(request.tenor, 9);
+  assert.equal(koperasiMonthlyInstallment(request), 1_066_667);
+  assert.equal(request.biayaAdmin, 500_000);
+  assert.deepEqual(request.rolloverUpdate, {
+    savedBalance: 3_200_000,
+    savedTotal: 10_000_000,
+    savedTenor: 10,
+  });
+  assert.match(
+    describeKoperasiRolloverUpdate(request.rolloverUpdate!),
+    /sisa hutang lama Rp 3\.200\.000, total Rp 10\.000\.000, 10 bulan/,
+  );
+});
+
+test('every stage before activation follows the old loan, including a paid-off one', () => {
+  const paidOff = { ...oldLoanAfterPayroll, status: 'Lunas', jumlahMenyicil: 10, sisaHutang: 0 };
+  for (const status of [
+    'Menunggu Persetujuan BAK',
+    'Direvisi BAK',
+    'Menunggu Persetujuan Wakil Rektor 2',
+    'Menunggu Transfer BAK',
+  ]) {
+    const [, request] = withLiveRestructureFigures([
+      paidOff,
+      // The history entry of a revision is named `Direvisi`, not the status.
+      { ...waitingRequest, status, history: [{ status: 'Direvisi' }] },
+    ]);
+    assert.equal(request.sisaPinjamanSebelumnya, 0, status);
+    assert.equal(request.jumlahPinjaman, 6_800_000, status);
+    assert.equal(request.tenor, 2, status);
+    assert.equal(request.biayaAdmin, 400_000, status);
+  }
+});
+
+test('nothing is flagged while the old loan has not moved', () => {
+  const [, request] = withLiveRestructureFigures([
+    { ...oldLoanAfterPayroll, jumlahMenyicil: 2, sisaHutang: 3_200_000 },
+    waitingRequest,
+  ]);
+
+  assert.equal(request.jumlahPinjaman, 10_000_000);
+  assert.equal(request.tenor, 10);
+  assert.equal(request.rolloverUpdate, undefined);
+});
+
+test('active and finished restructurings keep their saved figures', () => {
+  for (const status of [
+    'Disetujui dan Aktif',
+    'Menunggu Persetujuan Restrukturisasi',
+    'Lunas',
+    'Direstrukturisasi',
+    'Ditolak BAK',
+    'Dibatalkan',
+    'Revisi Ditolak Anggota',
+  ]) {
+    const saved = { ...waitingRequest, status };
+    const [, shown] = withLiveRestructureFigures([oldLoanAfterPayroll, saved]);
+    assert.equal(shown, saved, status);
+  }
+});
+
+test('a request whose old loan was not loaded keeps its saved figures', () => {
+  const [request] = withLiveRestructureFigures([waitingRequest]);
+  assert.equal(request, waitingRequest);
+});
+
+test('a legacy request without a stored additional derives it from the saved total', () => {
+  const [, request] = withLiveRestructureFigures([
+    oldLoanAfterPayroll,
+    { ...waitingRequest, pinjamanBaru: undefined },
+  ]);
+
+  assert.equal(request.pinjamanBaru, 6_800_000);
+  assert.equal(request.jumlahPinjaman, 9_600_000);
 });
 
 test('status tones separate settled, rejected, and restructuring states', () => {

@@ -5,8 +5,10 @@ import GlobalHeader from '@/components/GlobalHeader';
 import { normalizeName, MANUAL_OVERRIDES } from '@/lib/payroll/employeeNames';
 import {
   composeKoperasiLoanHistoryTrail,
+  KOPERASI_PAYMENT_HISTORY_STATUS,
   koperasiMonthlyInstallment,
   resolveKoperasiLoanStatus,
+  type KoperasiLoanHistorySegment,
 } from '@/lib/payroll/koperasiLoan';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -15,8 +17,11 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   canAdminDeclineKoperasiLoan,
+  describeKoperasiRolloverUpdate,
+  withLiveRestructureFigures,
   KOPERASI_ACTIVE_STATUSES,
   KOPERASI_PAST_STATUSES,
+  type KoperasiRolloverUpdate,
 } from '@/lib/payroll/koperasiLoanApplication';
 import { FloatingSnackbar, type SnackbarMessage } from '@/components/ui/floating-snackbar';
 import KoperasiLoanDeclineDialog from './KoperasiLoanDeclineDialog';
@@ -123,6 +128,8 @@ interface ProcessedLoan extends SimpanPinjamDoc {
   matchType: 'direct' | 'fallback_name' | 'none';
   warnings: string[];
   monthlyInstallment: number;
+  /** Set when a waiting restructuring no longer matches what it has saved. */
+  rolloverUpdate?: KoperasiRolloverUpdate;
 }
 
 export default function SimpanPinjamAuditView({ loans, kopUsers, employees, navigation, reload, disabled }: {
@@ -135,7 +142,7 @@ export default function SimpanPinjamAuditView({ loans, kopUsers, employees, navi
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   // 'all' | 'active' | 'warnings' | `status:<exact loan status>`
-  const [statusFilter, setStatusFilter] = useState('active');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [selectedLoan, setSelectedLoan] = useState<ProcessedLoan | null>(null);
   const [showDetailedMatch, setShowDetailedMatch] = useState(false);
   const [decliningLoan, setDecliningLoan] = useState<ProcessedLoan | null>(null);
@@ -150,7 +157,7 @@ export default function SimpanPinjamAuditView({ loans, kopUsers, employees, navi
 
   // 2. Perform Linkage Match
   const processedLoans = useMemo<ProcessedLoan[]>(() => {
-    return loans.map(loan => {
+    return withLiveRestructureFigures(loans).map(loan => {
       // Find Koperasi User profile
       const kopUser = kopUsers.find(
         u => u.uid === loan.userId || u.id === loan.userId
@@ -309,8 +316,8 @@ export default function SimpanPinjamAuditView({ loans, kopUsers, employees, navi
   }, [processedLoans, statusFilter, searchQuery]);
 
   // Format date helper
-  const formatDate = (ts?: { seconds: number }) => {
-    if (!ts) return '-';
+  const formatDate = (ts?: { seconds?: number }) => {
+    if (typeof ts?.seconds !== 'number') return '-';
     return new Date(ts.seconds * 1000).toLocaleDateString('id-ID', {
       day: 'numeric',
       month: 'long',
@@ -330,12 +337,8 @@ export default function SimpanPinjamAuditView({ loans, kopUsers, employees, navi
   };
 
   // Compose full ancestry history trail by walking the restructuredFromLoanId chain
-  const getComposedHistoryTrail = (loan: ProcessedLoan): { loanId: string; loanLabel: string; entries: LoanHistory[] }[] => {
-    return composeKoperasiLoanHistoryTrail(loan, processedLoans) as {
-      loanId: string;
-      loanLabel: string;
-      entries: LoanHistory[];
-    }[];
+  const getComposedHistoryTrail = (loan: ProcessedLoan): KoperasiLoanHistorySegment[] => {
+    return composeKoperasiLoanHistoryTrail(loan, processedLoans);
   };
 
   return (
@@ -796,6 +799,11 @@ export default function SimpanPinjamAuditView({ loans, kopUsers, employees, navi
                           <span className="font-semibold text-slate-800">{selectedLoan.bankDetails.bank} - {selectedLoan.bankDetails.nomorRekening}</span>
                         </div>
                       )}
+                      {selectedLoan.rolloverUpdate && (
+                        <p className="text-[11px] leading-relaxed text-amber-800 bg-amber-50 border border-amber-200 rounded-sm px-2.5 py-2">
+                          {describeKoperasiRolloverUpdate(selectedLoan.rolloverUpdate)}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     /* Regular / Non-Restructured Loan Display */
@@ -934,6 +942,18 @@ export default function SimpanPinjamAuditView({ loans, kopUsers, employees, navi
                                       <span className="text-[9px] text-slate-400">{formatDate(h.timestamp)}</span>
                                     </div>
                                     {h.notes && <p className="text-[11px] text-slate-500">{h.notes}</p>}
+                                    {h.status === KOPERASI_PAYMENT_HISTORY_STATUS &&
+                                      typeof h.paidAmount === 'number' &&
+                                      typeof h.remainingBalanceAfter === 'number' && (
+                                        <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                          <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-sm bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                                            Dibayar: Rp {h.paidAmount.toLocaleString('id-ID')}
+                                          </span>
+                                          <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-sm bg-amber-50 text-amber-700 border border-amber-200/70">
+                                            Sisa: Rp {h.remainingBalanceAfter.toLocaleString('id-ID')}
+                                          </span>
+                                        </div>
+                                      )}
                                   </div>
                                 </div>
                               ))}

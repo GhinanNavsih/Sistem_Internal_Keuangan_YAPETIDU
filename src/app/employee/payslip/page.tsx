@@ -72,6 +72,7 @@ import { isOptionalLoyalisAllowanceLabel, loyalisFixedAllowanceGuidance } from '
 import { getEmployeeActivitiesPath } from '@/lib/employeeActivities';
 import {
   composeKoperasiLoanHistoryTrail,
+  KOPERASI_PAYMENT_HISTORY_STATUS,
   koperasiProjectedPaidInstallments,
   koperasiProjectedRemainingBalance,
   isKoperasiPayrollPayableStatus,
@@ -2685,6 +2686,18 @@ export default function EmployeePayslipPage() {
                                                               <span className="text-[9px] text-black">{formatLoanDate(h.timestamp || h.createdAt || h.date || loan.tanggalDisetujui)}</span>
                                                             </div>
                                                             {h.notes && <p className="text-[11px] text-black">{h.notes}</p>}
+                                                            {h.status === KOPERASI_PAYMENT_HISTORY_STATUS &&
+                                                              typeof h.paidAmount === 'number' &&
+                                                              typeof h.remainingBalanceAfter === 'number' && (
+                                                                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                                                  <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-sm bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                                                                    Dibayar: {formatIDR(h.paidAmount)}
+                                                                  </span>
+                                                                  <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-sm bg-amber-50 text-amber-700 border border-amber-200/70">
+                                                                    Sisa: {formatIDR(h.remainingBalanceAfter)}
+                                                                  </span>
+                                                                </div>
+                                                              )}
                                                           </div>
                                                         </div>
                                                       ))

@@ -33,16 +33,26 @@ export interface KoperasiLoanLike {
   restructuredToLoanId?: string;
 }
 
+export interface KoperasiLoanHistoryTrailEntry extends KoperasiLoanHistoryLike {
+  installmentNumber?: number;
+  paidAmount?: number;
+  remainingBalanceAfter?: number;
+}
+
 export interface KoperasiLoanHistorySegment {
   loanId: string;
   loanLabel: string;
-  entries: KoperasiLoanHistoryLike[];
+  entries: KoperasiLoanHistoryTrailEntry[];
 }
 
 export const KOPERASI_ACTIVE_LOAN_STATUS = 'Disetujui dan Aktif';
 export const KOPERASI_PAYMENT_HISTORY_STATUS = 'Pembayaran Cicilan';
 export const KOPERASI_PAID_LOAN_STATUS = 'Lunas';
 export const KOPERASI_PENDING_RESTRUCTURING_STATUS = 'Menunggu Persetujuan Restrukturisasi';
+
+/** A BAK revision in the Koperasi app: the loan says `Direvisi BAK`, its history entry `Direvisi`. */
+const KOPERASI_REVISED_LOAN_STATUS = 'Direvisi BAK';
+const KOPERASI_REVISION_HISTORY_STATUS = 'Direvisi';
 
 function timestampMillis(value: unknown): number {
   if (!value) return 0;
@@ -144,6 +154,10 @@ export function resolveKoperasiLoanStatusAtPeriod(
     }
 
     return KOPERASI_ACTIVE_LOAN_STATUS;
+  }
+
+  if (latestStatus === KOPERASI_REVISION_HISTORY_STATUS) {
+    return KOPERASI_REVISED_LOAN_STATUS;
   }
 
   return latestStatus || loan.status || '';
@@ -293,6 +307,72 @@ export function selectKoperasiActiveLoans<T extends KoperasiLoanLike>(
   );
 }
 
+function parseInstallmentNumberFromNotes(notes: unknown): number | null {
+  if (typeof notes !== 'string') return null;
+  const match = notes.match(/^\s*(\d+)\s*\/\s*(\d+)/);
+  if (!match) return null;
+  const index = Number(match[1]);
+  const total = Number(match[2]);
+  if (!Number.isFinite(index) || !Number.isFinite(total) || index < 1 || total < 1) {
+    return null;
+  }
+  return index;
+}
+
+/**
+ * Annotate Pembayaran Cicilan entries in one loan segment with the amount paid
+ * and remaining balance after that installment.
+ */
+function annotateHistorySegmentEntries(
+  loan: KoperasiLoanLike,
+  entries: readonly KoperasiLoanHistoryLike[],
+  asOf?: Date,
+): KoperasiLoanHistoryTrailEntry[] {
+  const principal = Math.max(0, Math.round(Number(loan.jumlahPinjaman) || 0));
+  const tenor = Math.max(0, Math.floor(Number(loan.tenor) || 0));
+  const installment = koperasiMonthlyInstallment(loan);
+
+  if (principal <= 0 || tenor <= 0 || installment <= 0) {
+    return entries.map(entry => ({ ...entry }));
+  }
+
+  const paymentEntriesCount = entries.filter(
+    entry => entry.status === KOPERASI_PAYMENT_HISTORY_STATUS,
+  ).length;
+  const recordedPaid = koperasiPaidInstallmentsAtPeriod(loan, asOf);
+  let nextFallbackIndex = Math.max(0, recordedPaid - paymentEntriesCount) + 1;
+
+  return entries.map(entry => {
+    if (entry.status !== KOPERASI_PAYMENT_HISTORY_STATUS) {
+      return { ...entry };
+    }
+
+    const parsedIndex = parseInstallmentNumberFromNotes(entry.notes);
+    const installmentNumber =
+      parsedIndex !== null && parsedIndex <= tenor
+        ? parsedIndex
+        : nextFallbackIndex;
+    nextFallbackIndex = installmentNumber + 1;
+
+    const remainingBefore = Math.max(
+      0,
+      principal - (installmentNumber - 1) * installment,
+    );
+    const paidAmount =
+      installmentNumber >= tenor
+        ? remainingBefore
+        : Math.min(installment, remainingBefore);
+    const remainingBalanceAfter = Math.max(0, remainingBefore - paidAmount);
+
+    return {
+      ...entry,
+      installmentNumber,
+      paidAmount,
+      remainingBalanceAfter,
+    };
+  });
+}
+
 /**
  * Walk the restructuredFromLoanId chain exactly as the audit modal does.  The
  * visited set makes malformed/cyclic references safe to render.
@@ -313,7 +393,11 @@ export function composeKoperasiLoanHistoryTrail(
     segments.unshift({
       loanId: ancestor.id || currentId,
       loanLabel: `#${(ancestor.id || currentId).substring(0, 8)}`,
-      entries: historyEntriesAt(ancestor, asOf),
+      entries: annotateHistorySegmentEntries(
+        ancestor,
+        historyEntriesAt(ancestor, asOf),
+        asOf,
+      ),
     });
     currentId = ancestor.restructuredFromLoanId;
   }
@@ -322,7 +406,11 @@ export function composeKoperasiLoanHistoryTrail(
   segments.push({
     loanId: currentLoanId,
     loanLabel: `#${currentLoanId.substring(0, 8)}${asOf ? ' (Periode Terpilih)' : ' (Saat Ini)'}`,
-    entries: historyEntriesAt(loan, asOf),
+    entries: annotateHistorySegmentEntries(
+      loan,
+      historyEntriesAt(loan, asOf),
+      asOf,
+    ),
   });
 
   return segments;

@@ -8,6 +8,7 @@ import {
   koperasiProjectedRemainingBalance,
   projectKoperasiLoanForPeriod,
   resolveKoperasiLoanStatus,
+  resolveKoperasiLoanStatusAtPeriod,
   selectKoperasiActiveLoans,
   selectKoperasiLineageHeads,
 } from './koperasiLoan';
@@ -112,6 +113,32 @@ test('future restructuring does not hide the historical loan head', () => {
   assert.deepEqual(selectKoperasiLineageHeads([oldLoan, futureLoan]), [futureLoan]);
 });
 
+test('a revision made in the Koperasi app resolves to Direvisi BAK until it is answered', () => {
+  // The app sets the loan to `Direvisi BAK` but logs the event as `Direvisi`.
+  const revised = {
+    status: 'Direvisi BAK',
+    history: [
+      { status: 'Menunggu Persetujuan BAK', timestamp: timestamp(100) },
+      { status: 'Direvisi', timestamp: timestamp(200) },
+    ],
+  };
+  assert.equal(resolveKoperasiLoanStatus(revised), 'Direvisi BAK');
+  assert.equal(
+    resolveKoperasiLoanStatusAtPeriod(revised, new Date(150 * 1000)),
+    'Menunggu Persetujuan BAK',
+  );
+  assert.equal(resolveKoperasiLoanStatusAtPeriod(revised, new Date(250 * 1000)), 'Direvisi BAK');
+
+  const answered = {
+    status: 'Menunggu Persetujuan Wakil Rektor 2',
+    history: [
+      ...revised.history,
+      { status: 'Menunggu Persetujuan Wakil Rektor 2', timestamp: timestamp(300) },
+    ],
+  };
+  assert.equal(resolveKoperasiLoanStatus(answered), 'Menunggu Persetujuan Wakil Rektor 2');
+});
+
 test('employee loan cards exclude rejected restructuring applications', () => {
   const rejectedProposal = {
     id: 'rejected-proposal',
@@ -143,4 +170,47 @@ test('selected-period installment projection advances June from 10/12 to 11/12',
   assert.equal(koperasiProjectedPaidInstallments(juneProjection), 11);
   assert.equal(koperasiProjectedRemainingBalance(juneProjection), 325_000);
   assert.equal(Math.round((koperasiProjectedPaidInstallments(juneProjection) / juneProjection.tenor) * 100), 92);
+});
+
+test('history trail annotates each Pembayaran Cicilan with paid amount and remaining balance', () => {
+  const oldLoan = {
+    id: 'old-loan',
+    status: 'Direstrukturisasi',
+    jumlahPinjaman: 4_000_000,
+    tenor: 10,
+    sisaHutang: 0,
+    jumlahMenyicil: 2,
+    history: [
+      { status: 'Disetujui dan Aktif', timestamp: timestamp(100) },
+      { status: 'Pembayaran Cicilan', notes: '1/10 melalui payroll 2026-09', timestamp: timestamp(200) },
+      { status: 'Pembayaran Cicilan', notes: '2/10 melalui payroll 2026-10', timestamp: timestamp(300) },
+    ],
+  };
+  const newLoan = {
+    id: 'new-loan',
+    restructuredFromLoanId: 'old-loan',
+    jumlahPinjaman: 1_000_000,
+    tenor: 3,
+    sisaHutang: 0,
+    jumlahMenyicil: 3,
+    history: [
+      { status: 'Pembayaran Cicilan', timestamp: timestamp(400) },
+      { status: 'Pembayaran Cicilan', timestamp: timestamp(500) },
+      { status: 'Pembayaran Cicilan', timestamp: timestamp(600) },
+    ],
+  };
+
+  const trail = composeKoperasiLoanHistoryTrail(newLoan, [oldLoan, newLoan]);
+  assert.equal(trail[0].entries[0].paidAmount, undefined);
+  assert.equal(trail[0].entries[1].paidAmount, 400_000);
+  assert.equal(trail[0].entries[1].remainingBalanceAfter, 3_600_000);
+  assert.equal(trail[0].entries[2].paidAmount, 400_000);
+  assert.equal(trail[0].entries[2].remainingBalanceAfter, 3_200_000);
+
+  assert.equal(trail[1].entries[0].paidAmount, 333_333);
+  assert.equal(trail[1].entries[0].remainingBalanceAfter, 666_667);
+  assert.equal(trail[1].entries[1].paidAmount, 333_333);
+  assert.equal(trail[1].entries[1].remainingBalanceAfter, 333_334);
+  assert.equal(trail[1].entries[2].paidAmount, 333_334);
+  assert.equal(trail[1].entries[2].remainingBalanceAfter, 0);
 });

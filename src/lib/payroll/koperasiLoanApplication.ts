@@ -273,6 +273,7 @@ export type KoperasiRestructuredLoanLike = KoperasiLoanLike & {
   sisaPinjamanSebelumnya?: number;
   pinjamanBaru?: number;
   additionalTenor?: number;
+  biayaAdmin?: number;
 };
 
 export interface KoperasiRevisionAcceptance {
@@ -344,6 +345,83 @@ export function reconcileKoperasiRevisionAcceptance(
         `total pinjaman menjadi Rp ${newTotal.toLocaleString('id-ID')}`,
     ],
   };
+}
+
+/** A restructuring in one of these statuses has not replaced the old loan yet. */
+const KOPERASI_NOT_YET_ACTIVE_STATUSES: readonly string[] = [
+  'Menunggu Persetujuan BAK',
+  'Direvisi BAK',
+  'Menunggu Persetujuan Wakil Rektor 2',
+  'Menunggu Transfer BAK',
+];
+
+/** What a request still has saved, when its old loan has moved on since. */
+export interface KoperasiRolloverUpdate {
+  savedBalance: number;
+  savedTotal: number;
+  savedTenor: number;
+}
+
+/**
+ * Price restructurings that are not active yet against their old loan as it
+ * stands now. `sisaPinjamanSebelumnya` on a request is only a copy from its last
+ * step: payroll keeps posting installments on the old loan and never rewrites
+ * it. These are the figures activation will record (Koperasi app,
+ * `src/utils/loanRestructure.js`): the approved additional stays, while the
+ * total, tenor and fee follow the old loan.
+ *
+ * For display only. Active and finished loans come back untouched, because their
+ * saved figures record what happened.
+ *
+ * Apply once, to loans as read: the result no longer holds the saved copy.
+ */
+export function withLiveRestructureFigures<T extends KoperasiRestructuredLoanLike>(
+  loans: readonly T[],
+): (T & { rolloverUpdate?: KoperasiRolloverUpdate })[] {
+  const byId = new Map(loans.map((loan) => [loan.id, loan]));
+
+  return loans.map((loan) => {
+    const oldLoan = loan.restructuredFromLoanId ? byId.get(loan.restructuredFromLoanId) : undefined;
+    if (!oldLoan || !KOPERASI_NOT_YET_ACTIVE_STATUSES.includes(loan.status || '')) return loan;
+
+    const savedBalance = Math.round(Number(loan.sisaPinjamanSebelumnya) || 0);
+    const savedTotal = Math.round(Number(loan.jumlahPinjaman) || 0);
+    const savedTenor = Math.floor(Number(loan.tenor) || 0);
+
+    const balance = koperasiOutstandingBalance(oldLoan);
+    // Legacy documents without `pinjamanBaru` only recorded the total.
+    const additionalAmount =
+      loan.pinjamanBaru != null
+        ? Math.max(0, Math.round(Number(loan.pinjamanBaru) || 0))
+        : Math.max(0, savedTotal - savedBalance);
+    const total = balance + additionalAmount;
+    const tenor =
+      koperasiRemainingTenor(oldLoan) +
+      Math.max(0, Math.floor(Number(loan.additionalTenor) || 0));
+
+    return {
+      ...loan,
+      sisaPinjamanSebelumnya: balance,
+      pinjamanBaru: additionalAmount,
+      jumlahPinjaman: total,
+      sisaHutang: total,
+      tenor,
+      biayaAdmin: koperasiAdminFee(total),
+      ...(balance !== savedBalance || tenor !== savedTenor
+        ? { rolloverUpdate: { savedBalance, savedTotal, savedTenor } }
+        : {}),
+    };
+  });
+}
+
+/** The line shown under figures that differ from what the request has saved. */
+export function describeKoperasiRolloverUpdate(update: KoperasiRolloverUpdate): string {
+  const rupiah = (value: number) => `Rp ${value.toLocaleString('id-ID')}`;
+  return (
+    `Pinjaman lama sudah berubah sejak pengajuan ini disimpan (semula: sisa hutang lama ` +
+    `${rupiah(update.savedBalance)}, total ${rupiah(update.savedTotal)}, ${update.savedTenor} bulan). ` +
+    `Angka di atas mengikuti pinjaman lama saat ini; pinjaman tambahan tetap.`
+  );
 }
 
 export type KoperasiStatusTone = 'success' | 'pending' | 'warning' | 'danger' | 'neutral' | 'restructure';
