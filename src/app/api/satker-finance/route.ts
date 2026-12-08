@@ -14,7 +14,7 @@ import {
 } from '@/lib/satker-finance/core';
 import { entryChangeBlocker } from '@/lib/satker-finance/entryEditing';
 import { accountDeletionBlocker, journalsUsingAccount, openingHasValue, openingWithout } from '@/lib/satker-finance/accountDeletion';
-import { canDeleteSatkerAccount } from '@/lib/payroll/roles';
+import { canDeleteSatkerAccount, hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import { cashFlowSignaturesFrom, defaultCashFlowSignatures, validateCashFlowSignatures } from '@/lib/satker-finance/signatures';
 import { importUnitBook } from '@/lib/server/satkerBookImport';
 import {
@@ -127,7 +127,7 @@ export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'keuangan_satker');
-    if (!canReadAll(actor) && actor.role !== 'satker_head_loyalis' && actor.role !== 'satker_finance_admin') {
+    if (!canReadAll(actor) && !hasSatkerHeadLoyalisAccess(actor) && actor.role !== 'satker_finance_admin') {
       throw new HttpError(403, 'Akses pelaporan SatKer tidak tersedia.');
     }
     let units = await listUnits(actor);
@@ -156,7 +156,10 @@ export async function GET(request: NextRequest) {
     const base: Record<string, unknown> = { units: listedUnits, accounts, academicYear, monthIndex };
     if (actor.role === 'super_admin') {
       const users = await adminDb.collection('users').get();
-      base.editorUsers = users.docs.filter((doc) => doc.data().disabled !== true && ['satker_head_loyalis', 'satker_finance_admin'].includes(doc.data().role))
+      base.editorUsers = users.docs.filter((doc) => {
+        const d = doc.data();
+        return d.disabled !== true && (d.role === 'satker_finance_admin' || hasSatkerHeadLoyalisAccess({ role: d.role, satkerId: d.satkerId }));
+      })
         .map((doc) => ({ uid: doc.id, displayName: doc.data().displayName || doc.data().email || doc.id, role: doc.data().role }));
       base.globalAccounts = globalAccounts;
     }
@@ -231,7 +234,10 @@ export async function POST(request: NextRequest) {
       const editorUids = [...new Set(raw.editorUids as string[])];
       if (editorUids.length > 20) throw new HttpError(400, 'Maksimal 20 pengelola per SatKer.');
       const editors = await Promise.all(editorUids.map((uid) => adminDb.collection('users').doc(uid).get()));
-      if (editors.some((doc) => !doc.exists || doc.data()?.disabled === true || !['satker_head_loyalis', 'satker_finance_admin'].includes(String(doc.data()?.role)))) {
+      if (editors.some((doc) => {
+        const d = doc.data();
+        return !doc.exists || d?.disabled === true || !(d?.role === 'satker_finance_admin' || hasSatkerHeadLoyalisAccess({ role: d?.role, satkerId: d?.satkerId }));
+      })) {
         throw new HttpError(400, 'Pengelola harus akun aktif Kepala SatKer Loyalis atau sekretariat keuangan.');
       }
       const ref = adminDb.collection(UNIT_COLLECTION).doc(id);

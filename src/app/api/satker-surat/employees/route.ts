@@ -9,7 +9,7 @@ export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'surat_menyurat');
-    if (!canManageSuratMenyurat(actor.role)) throw new HttpError(403, 'Anda tidak memiliki akses surat-menyurat.');
+    if (!canManageSuratMenyurat(actor)) throw new HttpError(403, 'Anda tidak memiliki akses surat-menyurat.');
     const [loyalis, pekarya] = await Promise.all([
       adminDb.collection('Employees_Loyalis').select('nipy', 'personal_info.name', 'personal_info.employee_id_niy', 'personal_info.status', 'employment_profile.job_role', 'employment_profile.department_unit').get(),
       adminDb.collection('Employees_BlueCollar').select('name', 'nipy', 'employment.status', 'employment.jobCategory', 'flags.isActive').get(),

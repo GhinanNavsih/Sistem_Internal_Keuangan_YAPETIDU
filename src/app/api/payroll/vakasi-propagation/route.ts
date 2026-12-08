@@ -3,7 +3,7 @@ import { URAIAN_EDITOR_ROLES } from '@/lib/payroll/roles';
 import {
   errorResponse,
   requireAuthenticatedProfile,
-  requireRole,
+  requireSatkerHeadLoyalisOrRoles,
 } from '@/lib/server/auth';
 import {
   parseVakasiPropagationCommand,
@@ -15,7 +15,7 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, URAIAN_EDITOR_ROLES);
+    requireSatkerHeadLoyalisOrRoles(actor, URAIAN_EDITOR_ROLES);
     const command = parseVakasiPropagationCommand(await request.json());
     const result = await propagateVakasiEmployees(actor, command);
     return Response.json(result, {

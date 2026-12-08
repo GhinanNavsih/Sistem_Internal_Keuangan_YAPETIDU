@@ -117,7 +117,7 @@ type ImportDialog = {
 export default function SocialInteractionsPage() {
   const { profile: rawProfile, activeProfile } = useAuth();
   const profile = activeProfile || rawProfile;
-  const allowed = canManageSocialInteractions(profile?.role);
+  const allowed = canManageSocialInteractions(profile);
   const today = todayInJakarta();
 
   const [period, setPeriod] = useState(today.slice(0, 7));

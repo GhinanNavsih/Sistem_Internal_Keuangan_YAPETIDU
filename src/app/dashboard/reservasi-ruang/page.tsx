@@ -307,7 +307,7 @@ function ReservationsContent() {
     }
   };
 
-  if (!canReserveVenues(profile?.role)) {
+  if (!canReserveVenues(profile)) {
     return (
       <div className="mx-auto mt-16 max-w-md rounded-md border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 shadow-sm">
         Halaman Reservasi Ruang hanya tersedia untuk Kepala SatKer Loyalis dan Super Admin.

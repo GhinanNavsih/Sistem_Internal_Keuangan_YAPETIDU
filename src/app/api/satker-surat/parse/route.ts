@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'surat_menyurat');
-    if (!canManageSuratMenyurat(actor.role)) throw new HttpError(403, 'Anda tidak memiliki akses surat-menyurat.');
+    if (!canManageSuratMenyurat(actor)) throw new HttpError(403, 'Anda tidak memiliki akses surat-menyurat.');
     const form = await request.formData();
     const file = form.get('file');
     // Incoming letters are read by default; `type=keluar` reads an outgoing letter.

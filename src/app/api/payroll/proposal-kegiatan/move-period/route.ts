@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
+import { hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import { satkerPeerUids } from '@/lib/server/satkerMaster';
 import { readLivePayrollPeriod } from '@/lib/server/payrollPeriod';
@@ -16,7 +17,7 @@ export async function POST(request: NextRequest) {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'kegiatan_satker');
     const satkerPeers = new Set(await satkerPeerUids(actor));
-    if (!['super_admin', 'finance_verifier', 'satker_head_loyalis'].includes(actor.role)) {
+    if (!['super_admin', 'finance_verifier'].includes(actor.role) && !hasSatkerHeadLoyalisAccess(actor)) {
       throw new HttpError(403, 'Akun ini tidak memiliki akses proposal kegiatan.');
     }
 

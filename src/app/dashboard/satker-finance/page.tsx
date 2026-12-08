@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import { useAuth } from '@/lib/AuthContext';
-import { canDeleteSatkerAccount, canEditAllSatkerFinance, canReadAllSatkerFinance } from '@/lib/payroll/roles';
+import { canDeleteSatkerAccount, canEditAllSatkerFinance, canReadAllSatkerFinance, hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import { useConfirmLogout } from '@/components/LogoutConfirmProvider';
 import AccountSwitcher from '@/components/AccountSwitcher';
 import {
@@ -140,8 +140,8 @@ export default function SatkerFinancePage() {
   const unitAccountEditorRef = useRef<HTMLDivElement>(null);
   const isAdmin = profile?.role === 'super_admin';
   const canReadAll = canReadAllSatkerFinance(profile?.role);
-  const canEdit = !!profile && (isAdmin || canEditAllSatkerFinance(profile.role) || (['satker_head_loyalis', 'satker_finance_admin'].includes(profile.role) && data?.unit?.editorUids?.includes(profile.uid)));
-  const canDeleteAccounts = !!profile && canDeleteSatkerAccount(profile.role, !!data?.unit?.editorUids?.includes(profile.uid));
+  const canEdit = !!profile && (isAdmin || canEditAllSatkerFinance(profile.role) || ((hasSatkerHeadLoyalisAccess(profile) || profile.role === 'satker_finance_admin') && data?.unit?.editorUids?.includes(profile.uid)));
+  const canDeleteAccounts = !!profile && canDeleteSatkerAccount(profile, !!data?.unit?.editorUids?.includes(profile.uid));
   const months = useMemo(() => fiscalMonths(academicYear), [academicYear]);
   const reversedIds = useMemo(() => reversedEntryIds(data?.entries || []), [data?.entries]);
   const cashFlowReceipts = useMemo(() => month === 'ANNUAL' ? [] : journalReceiptRefs({ entries: data?.entries || [], accounts: data?.accounts || [], academicYear, monthIndex: month }), [data?.entries, data?.accounts, academicYear, month]);

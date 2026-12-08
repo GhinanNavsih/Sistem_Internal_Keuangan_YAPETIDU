@@ -4,7 +4,7 @@ import {
   errorResponse,
   HttpError,
   requireAuthenticatedProfile,
-  requireRole,
+  requireSatkerHeadLoyalisOrRoles,
   requireSatkerHeadPage,
 } from '@/lib/server/auth';
 import { loadBookingsOnDates, loadSimpelCatalog } from '@/lib/server/venueReservations';
@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'reservasi_ruang');
-    requireRole(actor, VENUE_RESERVATION_ROLES);
+    requireSatkerHeadLoyalisOrRoles(actor, VENUE_RESERVATION_ROLES);
     if (!isSimpelAdminConfigured()) {
       throw new HttpError(
         503,

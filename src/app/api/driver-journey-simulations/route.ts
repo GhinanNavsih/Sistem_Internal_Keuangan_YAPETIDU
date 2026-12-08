@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
 import { parseSimulationInput, SimulationInputError } from '@/lib/driverJourneySimulation';
 import { DRIVER_JOURNEY_SIMULATION_ROLES } from '@/lib/payroll/roles';
-import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole, requireSatkerHeadPage } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadLoyalisOrRoles, requireSatkerHeadPage } from '@/lib/server/auth';
 import {
   createDriverJourneySimulation,
   listDriverJourneySimulations,
@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'simulasi_perjalanan');
-    requireRole(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
+    requireSatkerHeadLoyalisOrRoles(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
     return NextResponse.json({ simulations: await listDriverJourneySimulations(adminDb, actor) });
   } catch (error) {
     return errorResponse(error);
@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'simulasi_perjalanan');
-    requireRole(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
+    requireSatkerHeadLoyalisOrRoles(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
     const body = await request.json().catch(() => null);
     let input;
     try {

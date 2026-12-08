@@ -32,7 +32,7 @@ export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'surat_menyurat');
-    if (!canManageSuratMenyurat(actor.role)) {
+    if (!canManageSuratMenyurat(actor)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses surat-menyurat.');
     }
 
@@ -182,7 +182,7 @@ export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'surat_menyurat');
-    if (!canManageSuratMenyurat(actor.role)) {
+    if (!canManageSuratMenyurat(actor)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses untuk membuat surat.');
     }
 
@@ -280,7 +280,7 @@ export async function PUT(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'surat_menyurat');
-    if (!canManageSuratMenyurat(actor.role)) {
+    if (!canManageSuratMenyurat(actor)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses untuk mengubah surat.');
     }
 
@@ -360,7 +360,7 @@ export async function DELETE(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'surat_menyurat');
-    if (!canManageSuratMenyurat(actor.role)) {
+    if (!canManageSuratMenyurat(actor)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses untuk menghapus surat.');
     }
 

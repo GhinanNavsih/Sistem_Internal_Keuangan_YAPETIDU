@@ -1,6 +1,6 @@
 "use client"
 
-import { canVerifyPayroll } from '@/lib/payroll/roles';
+import { canVerifyPayroll, hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import Image from 'next/image';
 import { FloatingSnackbar } from '@/components/ui/floating-snackbar';
@@ -322,7 +322,8 @@ export default function KegiatanSatkerPage() {
   const parseQty = parseProposalQty;
 
   const isFinanceReviewer = canVerifyPayroll(profile?.role);
-  const canManageProposal = isFinanceReviewer || profile?.role === 'satker_head_loyalis';
+  const isSatkerHeadLoyalis = hasSatkerHeadLoyalisAccess(profile);
+  const canManageProposal = isFinanceReviewer || isSatkerHeadLoyalis;
 
   // Period open/closed gate. A missing or unreadable period counts as open,
   // matching the previous behaviour; the server-side rule remains authoritative
@@ -365,7 +366,7 @@ export default function KegiatanSatkerPage() {
         ...d.data()
       })) as any[];
 
-      if (profile.role === 'satker_head_loyalis') {
+      if (isSatkerHeadLoyalis) {
         // Proposals of every head of this SatKer (Master SatKer).
         list = list.filter(evt => satkerPeers.uids.has(evt.submittedBy));
       }
@@ -461,7 +462,7 @@ export default function KegiatanSatkerPage() {
   const canDeleteProposal = Boolean(
     selectedProposal && (
       isFinanceReviewer ||
-      (profile?.role === 'satker_head_loyalis' && satkerPeers.uids.has(selectedProposal.submittedBy))
+      (isSatkerHeadLoyalis && satkerPeers.uids.has(selectedProposal.submittedBy))
     ) && (!periodClosed || selectedProposal.status === 'proposal_draft'),
   );
 
@@ -2012,7 +2013,7 @@ export default function KegiatanSatkerPage() {
                   {printingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />} {printingPdf ? 'Membuat PDF...' : 'Cetak PDF'}
                 </Button>
 
-                {profile?.role === 'satker_head_loyalis' && (!currentProposalStatus || currentProposalStatus === 'proposal_draft' || currentProposalStatus === 'proposal_revision') && (
+                {isSatkerHeadLoyalis && (!currentProposalStatus || currentProposalStatus === 'proposal_draft' || currentProposalStatus === 'proposal_revision') && (
                   <Button data-proposal-mutation
                     onClick={handleSubmitProposalToQueue}
                     disabled={saving}
@@ -2796,7 +2797,7 @@ export default function KegiatanSatkerPage() {
                       {printingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />} {printingPdf ? 'Membuat PDF...' : 'Cetak PDF'}
                     </Button>
 
-                    {profile?.role === 'satker_head_loyalis' && (currentProposalStatus === 'proposal_approved' || currentProposalStatus === 'lpj_draft' || currentProposalStatus === 'lpj_revision') && (
+                    {isSatkerHeadLoyalis && (currentProposalStatus === 'proposal_approved' || currentProposalStatus === 'lpj_draft' || currentProposalStatus === 'lpj_revision') && (
                       <Button data-proposal-mutation
                         onClick={handleSubmitLpjToQueue}
                         disabled={saving || !canManageProposal}

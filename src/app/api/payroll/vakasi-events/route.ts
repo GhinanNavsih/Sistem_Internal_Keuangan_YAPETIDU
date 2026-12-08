@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import { assertRequestId } from '@/lib/payroll/domain';
-import { FINANCE_ROLES, canVerifyPayroll } from '@/lib/payroll/roles';
+import { FINANCE_ROLES, canVerifyPayroll, hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import { classifySlipForPropagation, normalizeLabel } from '@/lib/payroll/slipPropagation';
 import { BANSOS_EVENT_SOURCE_KIND, isBansosEventId } from '@/lib/payroll/santunan';
 import { BONUS_TRIWULAN_SOURCE_KIND, isBonusTriwulanEventId } from '@/lib/payroll/bonusTriwulan';
@@ -22,6 +22,7 @@ import {
   HttpError,
   requireAuthenticatedProfile,
   requireRole,
+  requireSatkerHeadLoyalisOrRoles,
   requireSatkerHeadPage,
   type AuthenticatedProfile,
 } from '@/lib/server/auth';
@@ -231,7 +232,7 @@ function assertActionAllowed(actor: AuthenticatedProfile, command: VakasiCommand
   if (command.action === 'review' || command.action === 'unapprove') {
     requireRole(actor, FINANCE_ROLES);
   } else {
-    requireRole(actor, [...FINANCE_ROLES, 'satker_head_loyalis']);
+    requireSatkerHeadLoyalisOrRoles(actor, FINANCE_ROLES);
   }
   if (
     command.action === 'save' &&
@@ -483,14 +484,14 @@ export async function POST(request: NextRequest) {
       }
       if (
         before &&
-        actor.role === 'satker_head_loyalis' &&
+        hasSatkerHeadLoyalisAccess(actor) &&
         (command.action === 'delete' || before.submittedBy) &&
         !satkerPeers.has(String(before.submittedBy))
       ) {
         throw new HttpError(403, 'Anda hanya dapat mengubah kegiatan yang dibuat SatKer Anda.');
       }
       if (
-        actor.role === 'satker_head_loyalis' &&
+        hasSatkerHeadLoyalisAccess(actor) &&
         (command.action === 'save' || command.action === 'submit') &&
         beforeStatus !== null &&
         beforeStatus !== 'draft' &&

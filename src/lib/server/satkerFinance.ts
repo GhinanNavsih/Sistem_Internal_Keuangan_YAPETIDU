@@ -1,5 +1,5 @@
 import admin, { adminDb } from '@/lib/firebase-admin';
-import { canEditAllSatkerFinance, canReadAllSatkerFinance } from '@/lib/payroll/roles';
+import { canEditAllSatkerFinance, canReadAllSatkerFinance, hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
 import { AuthenticatedProfile, HttpError } from '@/lib/server/auth';
 import { DEFAULT_ACCOUNTS, FinancialAccount, isCashAccount, OpeningBalances, withAccountPostingDefaults } from '@/lib/satker-finance/core';
@@ -38,7 +38,7 @@ export function canReadAll(actor: AuthenticatedProfile) {
 
 export function canEditUnit(actor: AuthenticatedProfile, unit: FinancialUnit) {
   return canEditAllSatkerFinance(actor.role) ||
-    ((FINANCIAL_EDITOR_ROLES as readonly string[]).includes(actor.role) && unit.editorUids.includes(actor.uid));
+    ((hasSatkerHeadLoyalisAccess(actor) || actor.role === 'satker_finance_admin') && unit.editorUids.includes(actor.uid));
 }
 
 export function assertUnitRead(actor: AuthenticatedProfile, unit: FinancialUnit) {
@@ -60,21 +60,30 @@ export async function listUnits(actor: AuthenticatedProfile): Promise<FinancialU
 /** A book as listed for choosing one: with the initials of the Kepala SatKer Loyalis who edits it, when they have set them. */
 export type FinancialUnitListItem = FinancialUnit & { initials?: string };
 
-/** The saved SatKer initials of each active Kepala SatKer Loyalis, by account uid. */
+/** The saved SatKer initials of each active Kepala SatKer Loyalis (including SatKer-attached Loyalis), by account uid. */
 export async function activeHeadInitialsByUid(): Promise<Map<string, string>> {
-  const heads = await adminDb.collection('users').where('role', '==', 'satker_head_loyalis').get();
+  const heads = await adminDb.collection('users').where('role', 'in', ['satker_head_loyalis', 'loyalis']).get();
   const initials = new Map<string, string>();
   for (const head of heads.docs) {
-    const saved = normalizeSatkerInitials(head.data().satkerInitials);
-    if (saved && head.data().disabled !== true) initials.set(head.id, saved);
+    const data = head.data();
+    if (!hasSatkerHeadLoyalisAccess({ role: data.role, satkerId: typeof data.satkerId === 'string' ? data.satkerId : undefined })) continue;
+    const saved = normalizeSatkerInitials(data.satkerInitials);
+    if (saved && data.disabled !== true) initials.set(head.id, saved);
   }
   return initials;
 }
 
 /** Kepala SatKer Loyalis accounts that are disabled. */
 export async function inactiveHeadUids(): Promise<Set<string>> {
-  const heads = await adminDb.collection('users').where('role', '==', 'satker_head_loyalis').get();
-  return new Set(heads.docs.filter((head) => head.data().disabled === true).map((head) => head.id));
+  const heads = await adminDb.collection('users').where('role', 'in', ['satker_head_loyalis', 'loyalis']).get();
+  return new Set(
+    heads.docs
+      .filter((head) => {
+        const data = head.data();
+        return data.disabled === true && hasSatkerHeadLoyalisAccess({ role: data.role, satkerId: typeof data.satkerId === 'string' ? data.satkerId : undefined });
+      })
+      .map((head) => head.id),
+  );
 }
 
 /** A book whose editors are all disabled Kepala SatKer Loyalis belongs to a non-active head. */
@@ -98,9 +107,10 @@ export function ownUnitId(uid: string) {
  * Returns true only when it created the book.
  */
 export async function ensureOwnUnit(actor: AuthenticatedProfile): Promise<boolean> {
-  if (actor.role !== 'satker_head_loyalis') return false;
+  if (!hasSatkerHeadLoyalisAccess(actor)) return false;
   // A head in Master SatKer shares its SatKer's one book.
   if (actor.satkerId) return ensureSatkerUnit(actor.satkerId, actor.uid, actor);
+  if (actor.role !== 'satker_head_loyalis') return false;
   return createOwnUnit({ uid: actor.uid, displayName: actor.displayName, satkerName: actor.satkerName }, actor);
 }
 
@@ -124,7 +134,13 @@ async function ensureSatkerUnit(satkerId: string, headUid: string, actor: Authen
     ]);
     if (unit.exists) return false;
     const editorUids = members
-      .filter((member) => member.exists && member.data()?.disabled !== true && member.data()?.role === 'satker_head_loyalis')
+      .filter((member) => {
+        const memberData = member.data();
+        return member.exists && memberData?.disabled !== true && (
+          memberData?.role === 'satker_head_loyalis' ||
+          (memberData?.role === 'loyalis' && memberData?.satkerId === satkerId)
+        );
+      })
       .map((member) => member.id)
       .slice(0, 20);
     if (!editorUids.includes(headUid)) return false;
@@ -152,8 +168,13 @@ async function ensureSatkerUnit(satkerId: string, headUid: string, actor: Authen
  */
 export async function ensureUnassignedHeadUnits(actor: AuthenticatedProfile, units: FinancialUnit[]): Promise<boolean> {
   const assigned = new Set(units.flatMap((unit) => unit.editorUids));
-  const heads = await adminDb.collection('users').where('role', '==', 'satker_head_loyalis').get();
-  const unassigned = heads.docs.filter((head) => head.data().disabled !== true && !assigned.has(head.id));
+  const heads = await adminDb.collection('users').where('role', 'in', ['satker_head_loyalis', 'loyalis']).get();
+  const unassigned = heads.docs.filter((head) => {
+    const data = head.data();
+    return data.disabled !== true &&
+      hasSatkerHeadLoyalisAccess({ role: data.role, satkerId: data.satkerId }) &&
+      !assigned.has(head.id);
+  });
   // Heads in Master SatKer get one book per SatKer (once), the others their own.
   const bySatker = new Map<string, string>();
   for (const head of unassigned) {

@@ -145,6 +145,8 @@ test('only Super Admin and Kepala SatKer Loyalis may reserve venues', () => {
   assert.deepEqual([...VENUE_RESERVATION_ROLES], ['super_admin', 'satker_head_loyalis']);
   assert.equal(canReserveVenues('super_admin'), true);
   assert.equal(canReserveVenues('satker_head_loyalis'), true);
+  assert.equal(canReserveVenues({ role: 'loyalis', satkerId: 'fst' }), true);
+  assert.equal(canReserveVenues({ role: 'loyalis', satkerId: '' }), false);
   for (const role of ['finance_verifier', 'satker_head', 'loyalis_admin', 'honorer', 'loyalis'] as const) {
     assert.equal(canReserveVenues(role), false, role);
   }

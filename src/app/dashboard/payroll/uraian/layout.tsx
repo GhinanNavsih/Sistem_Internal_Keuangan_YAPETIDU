@@ -1,6 +1,6 @@
 "use client"
 
-import { canVerifyPayroll } from '@/lib/payroll/roles';
+import { canVerifyPayroll, hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import React, { useState, useEffect, useMemo, Suspense, useCallback } from 'react';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/AuthContext';
@@ -21,7 +21,7 @@ import UraianNavToggles from '@/components/UraianNavToggles';
 import { AttendanceImportStatusBanner } from '@/components/AttendanceImportStatusBanner';
 import { defaultPayrollPeriodToken, previousPayrollPeriodToken } from '@/lib/payroll/domain';
 import { ALL_BLUE_COLLAR_CATEGORY } from '@/lib/payroll/pekaryaSpj';
-import { allowedUraianTabs, firstAllowedUraianPage, satkerHeadHomePath } from '@/lib/satkerHeadPages';
+import { allowedUraianTabs, effectiveSatkerHeadRole, firstAllowedUraianPage, satkerHeadHomePath } from '@/lib/satkerHeadPages';
 
 const YEARS = Array.from({ length: 9 }, (_, i) => new Date().getFullYear() + 3 - i);
 
@@ -238,7 +238,7 @@ function UraianLayoutContent({ children }: { children: React.ReactNode }) {
         params.delete('category');
         router.replace(`/dashboard/payroll/uraian/presensi-loyalis-raw?${params.toString()}`);
       }
-    } else if (profile.role === 'satker_head_loyalis' || profile.role === 'satker_head') {
+    } else if (effectiveSatkerHeadRole(profile) !== null) {
       // Kepala SatKer: only the uraian pages Super Admin switched on for the account.
       const allowedTabs = allowedUraianTabs(profile) || [];
       if (!allowedTabs.includes(activeTab)) {

@@ -195,7 +195,7 @@ export default function SuratMenyuratPage() {
     }
   };
 
-  if (!profile || !canManageSuratMenyurat(profile.role)) {
+  if (!profile || !canManageSuratMenyurat(profile)) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-8 flex items-center justify-center font-sans">
         <div className="bg-white rounded-md p-8 shadow-sm border border-slate-200 text-center max-w-md">

@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createHash } from 'node:crypto';
 import admin, { adminDb } from '@/lib/firebase-admin';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
+import { hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import { satkerPeerUids } from '@/lib/server/satkerMaster';
 import {
@@ -32,7 +33,7 @@ export async function POST(request: NextRequest) {
     requireSatkerHeadPage(actor, 'kegiatan_satker');
     // Heads of one SatKer share its proposals (Master SatKer).
     const satkerPeers = new Set(await satkerPeerUids(actor));
-    if (!['super_admin', 'finance_verifier', 'satker_head_loyalis'].includes(actor.role)) {
+    if (!['super_admin', 'finance_verifier'].includes(actor.role) && !hasSatkerHeadLoyalisAccess(actor)) {
       throw new HttpError(403, 'Akun ini tidak memiliki akses proposal kegiatan.');
     }
     const raw = await request.json();
@@ -126,7 +127,7 @@ export async function POST(request: NextRequest) {
       const payroll = financialAction && before && (action === 'delete' || status === 'lpj_approved')
         ? await prepareProposalPayroll(tx, { proposalId, proposal: before, approved: false, revision: revision + 1, actor, requestId, payoutPeriod: before.payoutPeriod || before.period }) : null;
       if (action === 'delete') {
-        if (!isFinance && !(actor.role === 'satker_head_loyalis' && satkerPeers.has(before?.submittedBy)))
+        if (!isFinance && !(hasSatkerHeadLoyalisAccess(actor) && satkerPeers.has(before?.submittedBy)))
           throw new HttpError(403, 'Akun ini tidak dapat menghapus proposal.');
         const deleted = { proposalId, revision: revision + 1, status: 'deleted' };
         payroll?.write();

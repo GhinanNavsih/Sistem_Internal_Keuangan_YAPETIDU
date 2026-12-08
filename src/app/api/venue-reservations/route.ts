@@ -5,7 +5,7 @@ import {
   errorResponse,
   HttpError,
   requireAuthenticatedProfile,
-  requireRole,
+  requireSatkerHeadLoyalisOrRoles,
   requireSatkerHeadPage,
   type AuthenticatedProfile,
 } from '@/lib/server/auth';
@@ -39,7 +39,7 @@ export const dynamic = 'force-dynamic';
 async function authorize(request: NextRequest): Promise<AuthenticatedProfile> {
   const actor = await requireAuthenticatedProfile(request);
   requireSatkerHeadPage(actor, 'reservasi_ruang');
-  requireRole(actor, VENUE_RESERVATION_ROLES);
+  requireSatkerHeadLoyalisOrRoles(actor, VENUE_RESERVATION_ROLES);
   if (!isSimpelAdminConfigured()) {
     throw new HttpError(
       503,

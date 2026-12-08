@@ -11,7 +11,7 @@ export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'surat_menyurat');
-    if (!canManageSuratMenyurat(actor.role)) {
+    if (!canManageSuratMenyurat(actor)) {
       throw new HttpError(403, 'Anda tidak memiliki hak akses untuk mengunggah berkas surat.');
     }
 

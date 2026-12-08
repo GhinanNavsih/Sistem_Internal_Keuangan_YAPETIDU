@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
 import { DRIVER_JOURNEY_SIMULATION_ROLES } from '@/lib/payroll/roles';
-import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole, requireSatkerHeadPage } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadLoyalisOrRoles, requireSatkerHeadPage } from '@/lib/server/auth';
 import {
   deleteDriverJourneySimulationDraft,
   getDriverJourneySimulationDraft,
@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'simulasi_perjalanan');
-    requireRole(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
+    requireSatkerHeadLoyalisOrRoles(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
     const draft = await getDriverJourneySimulationDraft(adminDb, actor);
     return NextResponse.json({ draft });
   } catch (error) {
@@ -26,7 +26,7 @@ export async function PUT(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'simulasi_perjalanan');
-    requireRole(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
+    requireSatkerHeadLoyalisOrRoles(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
     const body = await request.json().catch(() => null);
     if (!body || !body.form || typeof body.form !== 'object') {
       throw new HttpError(400, 'Data draf tidak valid.');
@@ -45,7 +45,7 @@ export async function DELETE(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'simulasi_perjalanan');
-    requireRole(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
+    requireSatkerHeadLoyalisOrRoles(actor, DRIVER_JOURNEY_SIMULATION_ROLES);
     await deleteDriverJourneySimulationDraft(adminDb, actor);
     return NextResponse.json({ success: true });
   } catch (error) {

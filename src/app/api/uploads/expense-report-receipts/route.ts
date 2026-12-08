@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { FINANCE_ROLES } from '@/lib/payroll/roles';
+import { FINANCE_ROLES, hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
 import { compressExpenseReportReceipt } from '@/lib/server/expenseReportReceipt';
 import { saveUploadedFile, sanitizePathSegment } from '@/lib/server/storageUpload';
@@ -9,7 +9,7 @@ export async function POST(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     const isFinance = FINANCE_ROLES.includes(actor.role);
-    if (!isFinance && actor.role !== 'satker_head_loyalis') {
+    if (!isFinance && !hasSatkerHeadLoyalisAccess(actor)) {
       throw new HttpError(403, 'Anda tidak memiliki kewenangan untuk mengunggah berkas ini.');
     }
     const form = await request.formData();

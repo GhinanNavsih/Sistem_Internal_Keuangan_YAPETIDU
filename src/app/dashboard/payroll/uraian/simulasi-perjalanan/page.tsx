@@ -63,7 +63,7 @@ type Editor = {
 export default function SimulasiPerjalananPage() {
   const { profile: realProfile, activeProfile } = useAuth();
   const profile = activeProfile || realProfile;
-  const allowed = canSimulateDriverJourneys(profile?.role);
+  const allowed = canSimulateDriverJourneys(profile);
 
   const [simulations, setSimulations] = useState<SimulationView[]>([]);
   const [loading, setLoading] = useState(true);

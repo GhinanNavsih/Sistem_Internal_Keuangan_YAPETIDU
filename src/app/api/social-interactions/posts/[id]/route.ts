@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
 import { SOCIAL_INTERACTION_ROLES } from '@/lib/payroll/roles';
-import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole, requireSatkerHeadPage } from '@/lib/server/auth';
+import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadLoyalisOrRoles, requireSatkerHeadPage } from '@/lib/server/auth';
 import { deleteSocialPost } from '@/lib/server/socialInteractions';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +15,7 @@ export async function DELETE(request: NextRequest, context: Context) {
   try {
     const actor = await requireAuthenticatedProfile(request);
     requireSatkerHeadPage(actor, 'interaksi_sosmed');
-    requireRole(actor, SOCIAL_INTERACTION_ROLES);
+    requireSatkerHeadLoyalisOrRoles(actor, SOCIAL_INTERACTION_ROLES);
     const { id } = await context.params;
     if (!SAFE_ID.test(id)) throw new HttpError(404, 'Postingan tidak ditemukan.');
     await deleteSocialPost(adminDb, id);

@@ -28,6 +28,7 @@ import {
   XCircle, Lock, FileSpreadsheet, Banknote, ExternalLink
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
+import { hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import { useSatkerPeerUids } from '@/lib/useSatkerPeerUids';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import {
@@ -258,7 +259,7 @@ export default function VakasiKaryawanPage() {
         }))
         .filter((event) => !isProposalLpjSandboxSource(event) && !('sourceKind' in event && event.sourceKind === 'kjm_import') && !('status' in event && event.status === 'voided')) as any[];
 
-      if (profile.role === 'satker_head_loyalis') {
+      if (hasSatkerHeadLoyalisAccess(profile)) {
         // Events of every head of this SatKer (Master SatKer).
         list = list.filter(evt => satkerPeers.uids.has(evt.submittedBy));
       }
@@ -980,7 +981,8 @@ export default function VakasiKaryawanPage() {
     }
   };
 
-  const isReadOnly = profile?.role === 'satker_head_loyalis' &&
+  const isSatkerHeadLoyalis = hasSatkerHeadLoyalisAccess(profile);
+  const isReadOnly = isSatkerHeadLoyalis &&
     (currentEventStatus === 'approved' || currentEventStatus === 'declined' || currentEventStatus === 'pending_review');
 
   const fmtRp = (n: number) =>
@@ -1462,7 +1464,7 @@ export default function VakasiKaryawanPage() {
             </div>
 
             {/* Signed report upload section for Satker Loyalis */}
-            {profile?.role === 'satker_head_loyalis' && selectedEventId && (
+            {isSatkerHeadLoyalis && selectedEventId && (
               <div className="border border-slate-100 rounded-md overflow-hidden bg-slate-50/50 p-4 space-y-3">
                 <h4 className="font-bold text-slate-700 text-xs uppercase tracking-wider">Unggah Laporan Bertandatangan</h4>
                 <p className="text-xs text-slate-500">Cetak laporan, minta tanda tangan pimpinan, lalu lampirkan hasil pindai atau berkas sebelum mengajukan review.</p>
@@ -1530,7 +1532,7 @@ export default function VakasiKaryawanPage() {
             )}
 
             {/* View Uploaded File for Admin / Reviewer */}
-            {profile?.role !== 'satker_head_loyalis' && reportFileUrl && (
+            {!isSatkerHeadLoyalis && reportFileUrl && (
               <div className="border border-slate-100 rounded-md overflow-hidden bg-slate-50/50 p-4 space-y-3">
                 <h4 className="font-bold text-slate-700 text-xs uppercase tracking-wider">Berkas Laporan Pertanggungjawaban</h4>
                 <div className="flex items-center justify-between bg-white border border-slate-150 p-2.5 rounded-md max-w-md">
@@ -1554,7 +1556,7 @@ export default function VakasiKaryawanPage() {
 
             {/* Footer Buttons */}
             <div className="flex justify-end items-center gap-3 pt-4 border-t border-slate-100">
-              {selectedEventId && (canVerifyPayroll(profile?.role) || profile?.role === 'satker_head_loyalis') && (
+              {selectedEventId && (canVerifyPayroll(profile?.role) || isSatkerHeadLoyalis) && (
                 <Button
                   onClick={() => handleDeleteEvent(selectedEventId)}
                   disabled={saving || uploadingReport}
@@ -1566,7 +1568,7 @@ export default function VakasiKaryawanPage() {
               )}
 
               {/* Submit for Review (Satker Loyalis only) */}
-              {profile?.role === 'satker_head_loyalis' && (
+              {isSatkerHeadLoyalis && (
                 <Button
                   onClick={handleSubmitForReview}
                   disabled={saving || uploadingReport || isReadOnly || !reportFileUrl}

@@ -3,7 +3,7 @@
 import { useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/lib/AuthContext';
-import { firstAllowedUraianPage, isSatkerHeadRole, satkerHeadHomePath, visibleSatkerHeadPages } from '@/lib/satkerHeadPages';
+import { effectiveSatkerHeadRole, firstAllowedUraianPage, satkerHeadHomePath, visibleSatkerHeadPages } from '@/lib/satkerHeadPages';
 import { Loader2 } from 'lucide-react';
 
 function RedirectContent() {
@@ -14,7 +14,7 @@ function RedirectContent() {
   // anywhere would only bounce it back here.
   const noPages = Boolean(
     profile &&
-    isSatkerHeadRole(profile.role) &&
+    effectiveSatkerHeadRole(profile) !== null &&
     !firstAllowedUraianPage(profile) &&
     !visibleSatkerHeadPages(profile)?.length,
   );
@@ -25,7 +25,7 @@ function RedirectContent() {
     const queryString = searchParams.toString();
     const suffix = queryString ? `?${queryString}` : '';
 
-    if (isSatkerHeadRole(profile.role)) {
+    if (effectiveSatkerHeadRole(profile) !== null) {
       // Kepala SatKer: the first uraian page switched on for the account, else its home.
       const page = firstAllowedUraianPage(profile);
       if (page) {
