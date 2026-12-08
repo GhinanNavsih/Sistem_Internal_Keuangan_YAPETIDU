@@ -1,5 +1,7 @@
-import admin, { adminDb } from '@/lib/firebase-admin';
+import admin, { adminAuth, adminDb } from '@/lib/firebase-admin';
 import type { DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
+import { normalizeEmployeeId } from '@/lib/accountGroups';
+import { hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import { type AuthenticatedProfile, HttpError } from '@/lib/server/auth';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import { ownUnitId, UNIT_COLLECTION } from '@/lib/server/satkerFinance';
@@ -15,7 +17,7 @@ import {
   type RegistrationStep,
   type SatkerMasterRecord,
 } from '@/lib/satkerMaster';
-import { isSatkerHeadRole, validateAllowedPages } from '@/lib/satkerHeadPages';
+import { effectiveSatkerHeadRole, validateAllowedPages } from '@/lib/satkerHeadPages';
 
 /**
  * Master SatKer on the server: who belongs to which SatKer, and keeping every
@@ -57,7 +59,7 @@ export async function satkerPeerUids(
   actor: Pick<AuthenticatedProfile, 'uid' | 'role' | 'satkerId'>,
   db: Firestore = adminDb,
 ): Promise<string[]> {
-  if (actor.role !== 'satker_head_loyalis' || !actor.satkerId) return [actor.uid];
+  if (!hasSatkerHeadLoyalisAccess(actor) || !actor.satkerId) return [actor.uid];
   const snapshot = await db.collection(SATKER_MASTER_COLLECTION).doc(actor.satkerId).get();
   return satkerPeerUidsOf(actor.uid, readSatker(snapshot));
 }
@@ -108,8 +110,11 @@ export async function moveHeadAccount(
     const userSnapshot = await tx.get(userRef);
     if (!userSnapshot.exists) throw new HttpError(404, 'Profil pengguna tidak ditemukan.');
     const user = userSnapshot.data() || {};
-    if (toSatkerId && user.role !== 'satker_head_loyalis') {
-      throw new HttpError(409, 'Hanya akun Kepala SatKer Loyalis yang dapat masuk SatKer.');
+    if (toSatkerId && user.role !== 'satker_head_loyalis' && user.role !== 'loyalis') {
+      throw new HttpError(409, 'Hanya akun Kepala SatKer Loyalis atau Karyawan Loyalis yang dapat masuk SatKer.');
+    }
+    if (toSatkerId && user.disabled === true) {
+      throw new HttpError(409, 'Akun yang dinonaktifkan tidak dapat ditambahkan ke SatKer.');
     }
     const fromSatkerId = typeof user.satkerId === 'string' && user.satkerId ? user.satkerId : null;
     if (fromSatkerId === toSatkerId) return;
@@ -148,7 +153,14 @@ export async function moveHeadAccount(
 
     tx.set(userRef, to
       ? { satkerId: to.id, satkerName: to.name, satkerInitials: to.initials, updatedAt: admin.firestore.FieldValue.serverTimestamp(), updatedByUid: actor.uid }
-      : { satkerId: admin.firestore.FieldValue.delete(), updatedAt: admin.firestore.FieldValue.serverTimestamp(), updatedByUid: actor.uid },
+      : {
+          satkerId: admin.firestore.FieldValue.delete(),
+          satkerName: admin.firestore.FieldValue.delete(),
+          satkerInitials: admin.firestore.FieldValue.delete(),
+          allowedPages: admin.firestore.FieldValue.delete(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedByUid: actor.uid,
+        },
     { merge: true });
     tx.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, {
       action: 'SATKER_MEMBER_MOVED',
@@ -217,7 +229,11 @@ export async function saveSatker(actor: AuthenticatedProfile, input: SaveSatkerI
       const patch: Record<string, unknown> = {};
       if (identityChanged) Object.assign(patch, { satkerName: fields.name, satkerInitials: fields.initials });
       if (snapshot.id in pages) {
-        const result = validateAllowedPages(data.role, pages[snapshot.id]);
+        const pageRole = effectiveSatkerHeadRole({
+          role: typeof data.role === 'string' ? data.role : null,
+          satkerId: typeof data.satkerId === 'string' ? data.satkerId : null,
+        });
+        const result = validateAllowedPages(pageRole, pages[snapshot.id]);
         if (!result.ok) throw new HttpError(400, `${data.displayName || data.email || snapshot.id}: ${result.error}`);
         const before = Array.isArray(data.allowedPages) ? data.allowedPages : null;
         const after = result.allowedPages ?? null;
@@ -257,15 +273,19 @@ export async function saveSatker(actor: AuthenticatedProfile, input: SaveSatkerI
   });
 }
 
-/** Switches pages on or off for one Kepala SatKer account (Pekarya or Loyalis). */
+/** Switches pages on or off for one Kepala SatKer (or SatKer-attached Loyalis) account. */
 export async function setAccountPages(actor: AuthenticatedProfile, uid: string, value: unknown): Promise<void> {
   const ref = adminDb.collection('users').doc(uid);
   await adminDb.runTransaction(async (tx) => {
     const snapshot = await tx.get(ref);
     if (!snapshot.exists) throw new HttpError(404, 'Profil pengguna tidak ditemukan.');
     const data = snapshot.data() || {};
-    if (!isSatkerHeadRole(data.role)) throw new HttpError(409, 'Hak akses halaman hanya untuk akun Kepala SatKer.');
-    const result = validateAllowedPages(data.role, value);
+    const headRole = effectiveSatkerHeadRole({
+      role: typeof data.role === 'string' ? data.role : null,
+      satkerId: typeof data.satkerId === 'string' ? data.satkerId : null,
+    });
+    if (!headRole) throw new HttpError(409, 'Hak akses halaman hanya untuk akun Kepala SatKer.');
+    const result = validateAllowedPages(headRole, value);
     if (!result.ok) throw new HttpError(400, result.error);
     const before = Array.isArray(data.allowedPages) ? data.allowedPages : null;
     const after = result.allowedPages ?? null;
@@ -371,4 +391,156 @@ export async function registerHeadAccounts(actor: AuthenticatedProfile, uids: st
     results.push(step);
   }
   return results;
+}
+
+function authErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
+  return typeof error.code === 'string' ? error.code : undefined;
+}
+
+export interface CreateAndAddLoyalisInput {
+  satkerId: unknown;
+  employeeId: unknown;
+  email: unknown;
+  password: unknown;
+}
+
+/**
+ * Creates a Karyawan Loyalis login account for an active `Employees_Loyalis`
+ * record that has none yet, and attaches it to the target SatKer in one flow.
+ */
+export async function createAndAddLoyalisAccount(
+  actor: AuthenticatedProfile,
+  input: CreateAndAddLoyalisInput,
+): Promise<{ uid: string }> {
+  const satkerId = typeof input.satkerId === 'string' ? input.satkerId.trim() : '';
+  if (!satkerId) throw new HttpError(400, 'Pilih SatKer tujuan.');
+  const employeeId = normalizeEmployeeId(input.employeeId);
+  if (!employeeId || !employeeId.startsWith('Loyalis_')) {
+    throw new HttpError(400, 'Pegawai Loyalis tidak valid.');
+  }
+  const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpError(400, 'Alamat email tidak valid.');
+  }
+  if (typeof input.password !== 'string' || input.password.length < 6) {
+    throw new HttpError(400, 'Kata sandi minimal enam karakter.');
+  }
+
+  const [empSnap, satkerSnap, existingLinked] = await Promise.all([
+    adminDb.collection('Employees_Loyalis').doc(employeeId).get(),
+    satkerRef(satkerId).get(),
+    adminDb.collection('users').where('linkedEmployeeId', '==', employeeId).limit(5).get(),
+  ]);
+  if (!empSnap.exists) throw new HttpError(404, 'Data pegawai Loyalis tidak ditemukan.');
+  const empData = empSnap.data() || {};
+  if (empData.personal_info?.status !== 'AKTIF') {
+    throw new HttpError(409, 'Pegawai Loyalis tersebut tidak aktif.');
+  }
+  if (existingLinked.docs.some((doc) => doc.data().disabled !== true)) {
+    throw new HttpError(409, 'Pegawai tersebut sudah memiliki akun aktif.');
+  }
+  const initialSatker = readSatker(satkerSnap);
+  if (!initialSatker) throw new HttpError(404, 'SatKer tujuan tidak ditemukan.');
+  if (initialSatker.memberUids.length >= SATKER_MEMBER_MAX) {
+    throw new HttpError(409, `SatKer ${initialSatker.name} sudah memiliki ${SATKER_MEMBER_MAX} akun.`);
+  }
+
+  const displayName = typeof empData.personal_info?.name === 'string' ? empData.personal_info.name.trim() : '';
+  const department = typeof empData.employment_profile?.department_unit === 'string'
+    ? empData.employment_profile.department_unit.trim()
+    : '';
+
+  let createdUid: string | undefined;
+  try {
+    const userRecord = await adminAuth.createUser({
+      email,
+      password: input.password,
+      displayName: displayName || undefined,
+      disabled: false,
+    });
+    createdUid = userRecord.uid;
+    const uid = createdUid;
+
+    await adminDb.runTransaction(async (tx) => {
+      const [currentSatkerSnap, currentLinkedSnap] = await Promise.all([
+        tx.get(satkerRef(satkerId)),
+        tx.get(adminDb.collection('users').where('linkedEmployeeId', '==', employeeId).limit(5)),
+      ]);
+      const satker = readSatker(currentSatkerSnap);
+      if (!satker) throw new HttpError(404, 'SatKer tujuan tidak ditemukan.');
+      if (satker.memberUids.length >= SATKER_MEMBER_MAX) {
+        throw new HttpError(409, `SatKer ${satker.name} sudah memiliki ${SATKER_MEMBER_MAX} akun.`);
+      }
+      if (currentLinkedSnap.docs.some((doc) => doc.data().disabled !== true)) {
+        throw new HttpError(409, 'Pegawai tersebut sudah memiliki akun aktif.');
+      }
+      const bookSnap = satker.financeUnitId
+        ? await tx.get(adminDb.collection(UNIT_COLLECTION).doc(satker.financeUnitId))
+        : null;
+
+      const userRef = adminDb.collection('users').doc(uid);
+      tx.create(userRef, {
+        email,
+        displayName,
+        role: 'loyalis',
+        permittedCategories: department ? [department] : [],
+        linkedEmployeeId: employeeId,
+        personEmployeeId: employeeId,
+        satkerId: satker.id,
+        satkerName: satker.name,
+        satkerInitials: satker.initials,
+        disabled: false,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdByUid: actor.uid,
+        schemaVersion: 2,
+      });
+      tx.set(currentSatkerSnap.ref, {
+        memberUids: satker.memberUids.includes(uid) ? satker.memberUids : [...satker.memberUids, uid],
+        revision: satker.revision + 1,
+        ...stamp(actor),
+      }, { merge: true });
+      if (bookSnap) {
+        changeBookEditor(tx, actor, bookSnap, uid, 'add', 'Pembuatan akun Loyalis untuk SatKer oleh Super Administrator');
+      }
+      tx.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, {
+        action: 'USER_CREATED',
+        entityType: 'UserProfile',
+        entityId: uid,
+        reason: 'Pembuatan akun Karyawan Loyalis dari Master Kepala SatKer',
+        after: {
+          email,
+          role: 'loyalis',
+          linkedEmployeeId: employeeId,
+          personEmployeeId: employeeId,
+          satkerId: satker.id,
+        },
+      }));
+      tx.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, {
+        action: 'SATKER_MEMBER_MOVED',
+        entityType: 'UserProfile',
+        entityId: uid,
+        reason: 'Penambahan akun Karyawan Loyalis ke Master SatKer',
+        before: { satkerId: null },
+        after: { satkerId: satker.id },
+      }));
+    });
+    return { uid };
+  } catch (error: unknown) {
+    if (createdUid) {
+      try {
+        await adminAuth.deleteUser(createdUid);
+      } catch (rollbackError) {
+        console.error('Failed to roll back newly created Auth account:', rollbackError);
+      }
+    }
+    const code = authErrorCode(error);
+    if (code === 'auth/email-already-exists') {
+      throw new HttpError(400, 'Email tersebut sudah terdaftar di sistem.');
+    }
+    if (code === 'auth/invalid-email') {
+      throw new HttpError(400, 'Format email tidak valid.');
+    }
+    throw error;
+  }
 }

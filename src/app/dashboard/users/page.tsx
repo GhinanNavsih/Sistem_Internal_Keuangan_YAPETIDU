@@ -1482,12 +1482,22 @@ export default function UserManagementPage() {
                                 }
                               </span>
                             ) : u.role === 'loyalis' ? (
-                              <span className="text-xs text-sky-600 font-bold">
-                                {u.linkedEmployeeId
-                                  ? allEmployees.find(e => e.id === u.linkedEmployeeId)?.name || u.linkedEmployeeId
-                                  : <span className="text-rose-500 italic">Belum Terhubung</span>
-                                }
-                              </span>
+                              <div>
+                                <span className="text-xs text-sky-600 font-bold block">
+                                  {u.linkedEmployeeId
+                                    ? allEmployees.find(e => e.id === u.linkedEmployeeId)?.name || u.linkedEmployeeId
+                                    : <span className="text-rose-500 italic">Belum Terhubung</span>
+                                  }
+                                </span>
+                                {u.satkerId && (
+                                  <span className="text-xs text-violet-600 block mt-0.5">
+                                    Admin SatKer: <span className="font-semibold">{u.satkerName || u.satkerId}</span>
+                                    {u.satkerInitials ? <span className="font-mono text-slate-500"> · {u.satkerInitials}</span> : null}
+                                    {' · '}
+                                    <span className="text-slate-500">{satkerHeadPageSummary(u)}</span>
+                                  </span>
+                                )}
+                              </div>
                             ) : u.role === 'ketua_shift_satpam' ? (
                               <span className="text-xs text-purple-600 font-bold">
                                 {u.linkedEmployeeId
@@ -1737,7 +1747,14 @@ export default function UserManagementPage() {
                     {editRole === 'super_admin' && <span>Akses penuh bypass ke seluruh modul payroll, legalitas, dan pengaturan pengguna.</span>}
                     {editRole === 'finance_verifier' && <span>Mengelola slip gaji Loyalis dan Pekarya, rekap payroll, verifikasi, dan pembayaran.</span>}
                     {editRole === 'honorer' && <span>Akun khusus karyawan Pekarya untuk pelaporan kegiatan harian di Portal Karyawan.</span>}
-                    {editRole === 'loyalis' && <span>Akun khusus karyawan Loyalis untuk melihat slip gaji digital mandiri.</span>}
+                    {editRole === 'loyalis' && (
+                      <span>
+                        Akun khusus karyawan Loyalis untuk melihat slip gaji digital mandiri.
+                        {editingUser?.satkerId && (
+                          <> Selain itu, akun ini tercatat sebagai Admin SatKer <strong className="text-slate-700">{editingUser.satkerName || editingUser.satkerId}</strong> (kelola anggota &amp; halaman di tab Master Kepala SatKer).</>
+                        )}
+                      </span>
+                    )}
                     {editRole === 'ketua_shift_satpam' && <span>Dapat melaporkan shift kehadiran harian seluruh anggota regunya.</span>}
                   </div>
                 </div>

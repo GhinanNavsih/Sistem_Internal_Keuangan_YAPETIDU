@@ -439,13 +439,13 @@ export async function PUT(request: NextRequest) {
     });
 
     // Master SatKer membership: the SatKer picked on the form, or out of every
-    // SatKer once the account is no longer a Kepala SatKer Loyalis.
+    // SatKer once the account is neither Kepala SatKer Loyalis nor Karyawan Loyalis.
     if (input.role === 'satker_head_loyalis') {
       if (input.newSatker || (input.satkerId && input.satkerId !== before.satkerId)) {
         await placeInSatker(actor, uid, input);
       }
-    } else if (typeof before.satkerId === 'string' && before.satkerId) {
-      await moveHeadAccount(actor, uid, null, 'Peran akun bukan lagi Kepala SatKer Loyalis');
+    } else if (input.role !== 'loyalis' && typeof before.satkerId === 'string' && before.satkerId) {
+      await moveHeadAccount(actor, uid, null, 'Peran akun bukan lagi Kepala SatKer Loyalis atau Karyawan Loyalis');
     }
 
     return Response.json({

@@ -88,6 +88,20 @@ export async function POST(request: NextRequest) {
               (category: unknown): category is string => typeof category === 'string',
             )
           : [],
+        ...(typeof targetData?.satkerId === 'string' && targetData.satkerId
+          ? {
+              satkerId: targetData.satkerId,
+              ...(typeof targetData.satkerName === 'string' ? { satkerName: targetData.satkerName } : {}),
+              ...(typeof targetData.satkerInitials === 'string' ? { satkerInitials: targetData.satkerInitials } : {}),
+              ...(Array.isArray(targetData.allowedPages)
+                ? {
+                    allowedPages: targetData.allowedPages.filter(
+                      (page: unknown): page is string => typeof page === 'string',
+                    ),
+                  }
+                : {}),
+            }
+          : {}),
       },
     });
   } catch (error) {

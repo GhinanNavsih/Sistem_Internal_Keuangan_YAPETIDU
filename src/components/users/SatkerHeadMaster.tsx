@@ -6,17 +6,21 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Building2,
+  Eye,
+  EyeOff,
   Landmark,
   LayoutList,
   Loader2,
   Pencil,
   Plus,
   ShieldCheck,
+  UserMinus,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { authenticatedJson } from '@/lib/payroll/client';
 import {
+  effectiveSatkerHeadRole,
   satkerHeadPageSummary,
   satkerHeadPagesFor,
   type SatkerHeadRole,
@@ -36,6 +40,7 @@ import { FloatingSnackbar } from '@/components/ui/floating-snackbar';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { OptionSelect } from '@/components/ui/option-select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/search-select';
 import {
   Dialog,
   DialogContent,
@@ -69,13 +74,21 @@ export interface MasterHead {
   uid: string;
   email: string;
   displayName: string;
-  role: SatkerHeadRole;
+  role: SatkerHeadRole | 'loyalis';
+  linkedEmployeeId?: string | null;
   permittedCategories: string[];
   allowedPages?: string[];
   satkerId: string | null;
   satkerName: string;
   satkerInitials: string;
   disabled: boolean;
+}
+
+export interface UnlinkedLoyalisEmployee {
+  id: string;
+  name: string;
+  department: string;
+  email: string;
 }
 
 export interface MasterSatker {
@@ -90,6 +103,7 @@ export interface MasterSatker {
 
 interface MasterData {
   heads: MasterHead[];
+  unlinkedLoyalisEmployees?: UnlinkedLoyalisEmployee[];
   satkers: MasterSatker[];
   registrations: RegistrationStep[];
 }
@@ -110,9 +124,13 @@ function headName(head: Pick<MasterHead, 'displayName' | 'email' | 'uid'>) {
   return head.displayName || head.email || head.uid;
 }
 
-/** Every page key ticked for this account: its list, or all of the role's pages. */
+/** Every valid page key ticked for this account: its list, or all of the role's pages. */
 function tickedPages(head: MasterHead): string[] {
-  return head.allowedPages ?? satkerHeadPagesFor(head.role).map((page) => page.key);
+  const effectiveRole = effectiveSatkerHeadRole(head) ?? 'satker_head_loyalis';
+  const validKeys = satkerHeadPagesFor(effectiveRole).map((page) => page.key);
+  if (!head.allowedPages) return validKeys;
+  const allowedSet = new Set(head.allowedPages);
+  return validKeys.filter((key) => allowedSet.has(key));
 }
 
 function errorText(error: unknown) {
@@ -243,7 +261,12 @@ function PagesDialogBody({
               <LayoutList className="w-3.5 h-3.5 text-indigo-500" />
               Hak Akses Halaman
             </span>
-            <PageChecklist role={head.role} value={pages} onChange={setPages} idPrefix={`pages-${head.uid}`} />
+            <PageChecklist
+              role={effectiveSatkerHeadRole(head) ?? 'satker_head_loyalis'}
+              value={pages}
+              onChange={setPages}
+              idPrefix={`pages-${head.uid}`}
+            />
           </div>
           {error && <ErrorBox>{error}</ErrorBox>}
         </div>
@@ -295,8 +318,21 @@ function SatkerDialogBody({
   const [error, setError] = useState<string | null>(null);
   const [move, setMove] = useState<{ head: MasterHead; toSatkerId: string; adding: boolean } | null>(null);
   const [moving, setMoving] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState<MasterHead | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [createEmployeeTarget, setCreateEmployeeTarget] = useState<UnlinkedLoyalisEmployee | null>(null);
+  const [newEmail, setNewEmail] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [creatingAccount, setCreatingAccount] = useState(false);
+  const [createAccountError, setCreateAccountError] = useState<string | null>(null);
+  const [pickerKey, setPickerKey] = useState(0);
 
   const headsByUid = useMemo(() => new Map(data.heads.map((head) => [head.uid, head])), [data.heads]);
+  const employeesById = useMemo(
+    () => new Map((data.unlinkedLoyalisEmployees ?? []).map((emp) => [emp.id, emp])),
+    [data.unlinkedLoyalisEmployees],
+  );
   const members = useMemo(
     () => (satker?.memberUids ?? []).flatMap((uid) => {
       const head = headsByUid.get(uid);
@@ -309,9 +345,37 @@ function SatkerDialogBody({
 
   const satkerNameById = useMemo(() => new Map(data.satkers.map((item) => [item.id, item.name])), [data.satkers]);
   const otherSatkers = data.satkers.filter((item) => item.id !== satker?.id);
-  const addable = data.heads.filter(
-    (head) => head.role === 'satker_head_loyalis' && !head.disabled && head.satkerId !== satker?.id,
-  );
+  const addableOptions = useMemo<SearchSelectOption[]>(() => {
+    if (!satker) return [];
+    const loyalisUsers = data.heads
+      .filter((head) => head.role === 'loyalis' && !head.disabled && head.satkerId !== satker.id)
+      .sort((a, b) => Number(Boolean(a.satkerId)) - Number(Boolean(b.satkerId)) || headName(a).localeCompare(headName(b), 'id'))
+      .map((head) => ({
+        value: `uid:${head.uid}`,
+        label: `${headName(head)} — Karyawan Loyalis${
+          head.satkerId
+            ? ` (${satkerNameById.get(head.satkerId) ?? head.satkerId})`
+            : head.email
+              ? ` (${head.email})`
+              : ''
+        }`,
+        keywords: [head.email, head.satkerName, 'loyalis', ...(head.permittedCategories ?? [])].filter(Boolean),
+      }));
+    const satkerHeads = data.heads
+      .filter((head) => head.role === 'satker_head_loyalis' && !head.disabled && head.satkerId !== satker.id)
+      .sort((a, b) => headName(a).localeCompare(headName(b), 'id'))
+      .map((head) => ({
+        value: `uid:${head.uid}`,
+        label: `${headName(head)} — ${head.satkerId ? satkerNameById.get(head.satkerId) ?? head.satkerId : 'Kepala SatKer (belum terdaftar)'}`,
+        keywords: [head.email, head.satkerName, 'kepala satker'].filter(Boolean),
+      }));
+    const unlinkedEmployees = (data.unlinkedLoyalisEmployees ?? []).map((emp) => ({
+      value: `emp:${emp.id}`,
+      label: `${emp.name}${emp.department ? ` — ${emp.department}` : ''} (Belum punya akun)`,
+      keywords: [emp.department, emp.email, 'belum punya akun', 'buat akun', 'loyalis'].filter(Boolean),
+    }));
+    return [...loyalisUsers, ...satkerHeads, ...unlinkedEmployees];
+  }, [satker, data.heads, data.unlinkedLoyalisEmployees, satkerNameById]);
   const initialsTakenBy = (() => {
     const wanted = initials.trim().toUpperCase();
     if (!wanted) return undefined;
@@ -358,11 +422,69 @@ function SatkerDialogBody({
     }
   };
 
+  const confirmRemove = async () => {
+    if (!removeTarget || !satker) return;
+    setRemoving(true);
+    try {
+      await authenticatedJson('/api/admin/satker-master', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'REMOVE_ACCOUNT', uid: removeTarget.uid }),
+      });
+      const removedName = headName(removeTarget);
+      setRemoveTarget(null);
+      onMoved(`${removedName} dikeluarkan dari SatKer ${satker.name}; akun Portal Karyawan miliknya tetap aktif.`);
+    } catch (err) {
+      setRemoveTarget(null);
+      setError(errorText(err));
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  const confirmCreateAndAdd = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!createEmployeeTarget || !satker) return;
+    const trimmedEmail = newEmail.trim().toLowerCase();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setCreateAccountError('Masukkan alamat email yang valid.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setCreateAccountError('Kata sandi minimal enam karakter.');
+      return;
+    }
+    setCreatingAccount(true);
+    setCreateAccountError(null);
+    try {
+      await authenticatedJson<{ uid: string }>('/api/admin/satker-master', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'CREATE_AND_ADD_LOYALIS',
+          satkerId: satker.id,
+          employeeId: createEmployeeTarget.id,
+          email: trimmedEmail,
+          password: newPassword,
+        }),
+      });
+      const employeeName = createEmployeeTarget.name;
+      setCreateEmployeeTarget(null);
+      setNewEmail('');
+      setNewPassword('');
+      setShowPassword(false);
+      onMoved(`Akun Karyawan Loyalis untuk ${employeeName} dibuat dan ditambahkan ke SatKer ${satker.name}.`);
+    } catch (err) {
+      setCreateAccountError(errorText(err));
+    } finally {
+      setCreatingAccount(false);
+    }
+  };
+
+  const busy = saving || moving || removing || creatingAccount;
   const pagesMissing = members.find((head) => pagesOf(head).length === 0);
 
   return (
     <>
-      <Dialog open onOpenChange={(next) => !next && !saving && !moving && onClose()}>
+      <Dialog open onOpenChange={(next) => !next && !busy && onClose()}>
         <DialogContent className={`w-[96vw] max-w-[96vw] sm:max-w-3xl max-h-[92vh] flex flex-col overflow-hidden ${DIALOG_CONTENT}`}>
           <DialogHeader className="pb-3 border-b border-slate-100 shrink-0">
             <DialogTitle className="text-xl font-extrabold flex items-center gap-2.5 text-slate-800">
@@ -397,12 +519,12 @@ function SatkerDialogBody({
               </div>
             </div>
 
-            {/* Akun Kepala */}
+            {/* Akun Kepala & Admin */}
             {satker && (
               <div className={SECTION_CARD}>
                 <span className={SECTION_LABEL}>
                   <Users className="w-3.5 h-3.5 text-indigo-500" />
-                  Akun Kepala ({members.length})
+                  Anggota &amp; Admin SatKer ({members.length})
                 </span>
                 {members.length === 0 && (
                   <p className="text-xs text-slate-400 italic">Belum ada akun. Tambahkan akun di bawah.</p>
@@ -411,29 +533,50 @@ function SatkerDialogBody({
                   <div key={head.uid} className="p-4 rounded-md bg-white border border-slate-200/80 space-y-3.5 shadow-xs">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="flex items-center gap-3 min-w-0">
-                        <Avatar text={headName(head)} tone="violet" />
+                        <Avatar text={headName(head)} tone={head.role === 'loyalis' ? 'indigo' : 'violet'} />
                         <div className="min-w-0">
-                          <span className="text-slate-800 text-sm font-bold block leading-tight truncate">{headName(head)}</span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-slate-800 text-sm font-bold leading-tight truncate">{headName(head)}</span>
+                            {head.role === 'loyalis' && (
+                              <Badge variant="secondary" className="bg-sky-50 text-sky-700 hover:bg-sky-100 font-bold px-1.5 py-px rounded-sm border-none text-[10px]">
+                                Karyawan Loyalis
+                              </Badge>
+                            )}
+                          </div>
                           <span className="text-[11px] text-slate-500 font-medium block mt-0.5 truncate">{head.email}</span>
                           {head.disabled && (
                             <span className="text-[10px] font-bold text-rose-600 block mt-0.5">Dinonaktifkan — riwayat disimpan</span>
                           )}
                         </div>
                       </div>
-                      {otherSatkers.length > 0 && (
-                        <OptionSelect
-                          value=""
-                          aria-label={`Pindahkan ${headName(head)} ke SatKer lain`}
-                          placeholder="Pindahkan ke SatKer lain…"
-                          options={otherSatkers.map((item) => ({ value: item.id, label: item.name }))}
-                          onValueChange={(toSatkerId) => setMove({ head, toSatkerId, adding: false })}
-                          size="sm"
-                          className="sm:w-60 text-xs font-bold"
-                        />
-                      )}
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {otherSatkers.length > 0 && (
+                          <OptionSelect
+                            value=""
+                            aria-label={`Pindahkan ${headName(head)} ke SatKer lain`}
+                            placeholder="Pindahkan ke SatKer lain…"
+                            options={otherSatkers.map((item) => ({ value: item.id, label: item.name }))}
+                            onValueChange={(toSatkerId) => setMove({ head, toSatkerId, adding: false })}
+                            size="sm"
+                            className="sm:w-56 text-xs font-bold"
+                          />
+                        )}
+                        {head.role === 'loyalis' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="rounded-sm border-rose-200 bg-white text-rose-600 font-bold hover:bg-rose-50 hover:text-rose-700 shadow-xs text-xs h-8 px-2.5"
+                            onClick={() => setRemoveTarget(head)}
+                          >
+                            <UserMinus className="w-3.5 h-3.5" />
+                            Keluarkan
+                          </Button>
+                        )}
+                      </div>
                     </div>
                     <PageChecklist
-                      role={head.role}
+                      role={effectiveSatkerHeadRole(head) ?? 'satker_head_loyalis'}
                       value={pagesOf(head)}
                       onChange={(next) => setPages((current) => ({ ...current, [head.uid]: next }))}
                       idPrefix={`member-${head.uid}`}
@@ -441,28 +584,40 @@ function SatkerDialogBody({
                   </div>
                 ))}
 
-                {addable.length > 0 && (
+                {addableOptions.length > 0 && (
                   <div>
                     <Label htmlFor="satker-add-account" className={`${FIELD_LABEL} flex items-center gap-1.5`}>
                       <UserPlus className="w-3.5 h-3.5 text-indigo-500" />
                       Tambah Akun
                     </Label>
-                    <OptionSelect
+                    <SearchSelect
+                      key={pickerKey}
                       id="satker-add-account"
                       value=""
-                      placeholder="Pilih akun Kepala SatKer Loyalis…"
-                      options={addable.map((head) => ({
-                        value: head.uid,
-                        label: `${headName(head)} — ${head.satkerId ? satkerNameById.get(head.satkerId) ?? head.satkerId : 'belum terdaftar'}`,
-                      }))}
-                      onValueChange={(uid) => {
-                        const head = headsByUid.get(uid);
-                        if (head && satker) setMove({ head, toSatkerId: satker.id, adding: true });
+                      placeholder="Cari nama Karyawan Loyalis atau Kepala SatKer…"
+                      emptyText="Tidak ada akun atau pegawai Loyalis yang cocok."
+                      options={addableOptions}
+                      onValueChange={(selected) => {
+                        setPickerKey((n) => n + 1);
+                        if (!selected || !satker) return;
+                        if (selected.startsWith('uid:')) {
+                          const head = headsByUid.get(selected.slice(4));
+                          if (head) setMove({ head, toSatkerId: satker.id, adding: true });
+                        } else if (selected.startsWith('emp:')) {
+                          const emp = employeesById.get(selected.slice(4));
+                          if (emp) {
+                            setCreateEmployeeTarget(emp);
+                            setNewEmail(emp.email || '');
+                            setNewPassword('');
+                            setShowPassword(false);
+                            setCreateAccountError(null);
+                          }
+                        }
                       }}
                       className="text-sm font-semibold"
                     />
                     <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
-                      Akun dari SatKer lain atau yang belum terdaftar.
+                      Ketik untuk mencari akun Karyawan Loyalis, pegawai Loyalis aktif (bisa langsung buatkan akun), atau Kepala SatKer lain.
                     </p>
                   </div>
                 )}
@@ -473,14 +628,14 @@ function SatkerDialogBody({
           </div>
 
           <DialogFooter className={DIALOG_FOOTER}>
-            <Button type="button" variant="outline" className={`${OUTLINE_BUTTON} px-5`} onClick={onClose} disabled={saving || moving}>
+            <Button type="button" variant="outline" className={`${OUTLINE_BUTTON} px-5`} onClick={onClose} disabled={busy}>
               Batal
             </Button>
             <Button
               type="button"
               className={PRIMARY_BUTTON}
               onClick={save}
-              disabled={saving || moving || !name.trim() || !initials.trim() || Boolean(initialsTakenBy) || Boolean(pagesMissing)}
+              disabled={busy || !name.trim() || !initials.trim() || Boolean(initialsTakenBy) || Boolean(pagesMissing)}
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin text-white" />}
               {pagesMissing ? `Pilih halaman untuk ${headName(pagesMissing)}` : satker ? 'Simpan Perubahan' : 'Buat SatKer'}
@@ -502,8 +657,11 @@ function SatkerDialogBody({
                   <strong className="text-slate-800">{headName(move.head)}</strong> akan menjadi anggota SatKer{' '}
                   <strong className="text-slate-800">{satkerNameById.get(move.toSatkerId) ?? move.toSatkerId}</strong>
                   {move.head.satkerId ? <> dan keluar dari {satkerNameById.get(move.head.satkerId) ?? move.head.satkerId}</> : null}.
-                  {' '}Kegiatan SatKer, Vakasi, Simulasi dan Reservasi yang dibuat akun ini ikut pindah, dan akun ini menjadi
-                  pengelola buku Keuangan SatKer tujuan.
+                  {move.head.role === 'loyalis' && !move.head.satkerId ? (
+                    <> Akses Portal Karyawan miliknya tetap aktif, dan akun ini dapat mengakses halaman SatKer yang dicentang serta menjadi pengelola buku Keuangan SatKer tujuan.</>
+                  ) : (
+                    <> Kegiatan SatKer, Vakasi, Simulasi dan Reservasi yang dibuat akun ini ikut pindah, dan akun ini menjadi pengelola buku Keuangan SatKer tujuan.</>
+                  )}
                 </>
               )}
             </DialogDescription>
@@ -517,6 +675,121 @@ function SatkerDialogBody({
               {move?.adding ? 'Ya, Tambahkan' : 'Ya, Pindahkan'}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={removeTarget !== null} onOpenChange={(next) => !next && !removing && setRemoveTarget(null)}>
+        <DialogContent className={`sm:max-w-md max-w-full ${DIALOG_CONTENT} p-6 sm:p-6`}>
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-slate-800">
+              <UserMinus className="w-6 h-6 shrink-0 text-rose-500" />
+              Keluarkan dari SatKer Ini?
+            </DialogTitle>
+            <DialogDescription render={<div />} className="text-slate-500 text-sm mt-1 leading-relaxed">
+              {removeTarget && satker && (
+                <>
+                  <strong className="text-slate-800">{headName(removeTarget)}</strong> akan dikeluarkan dari SatKer{' '}
+                  <strong className="text-slate-800">{satker.name}</strong>. Akun Karyawan Loyalis dan Portal Karyawan miliknya tetap aktif, tetapi akses ke halaman admin SatKer ini akan dicabut.
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="rounded-b-md gap-2 mt-4 shrink-0">
+            <Button type="button" variant="ghost" onClick={() => setRemoveTarget(null)} disabled={removing} className="rounded-sm font-bold text-slate-500 hover:bg-slate-50">
+              Batal
+            </Button>
+            <Button type="button" onClick={confirmRemove} disabled={removing} className="rounded-sm bg-rose-600 hover:bg-rose-700 text-white font-bold px-5 flex items-center gap-2">
+              {removing ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserMinus className="w-4 h-4" />}
+              Ya, Keluarkan
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={createEmployeeTarget !== null}
+        onOpenChange={(next) => {
+          if (!next && !creatingAccount) {
+            setCreateEmployeeTarget(null);
+            setCreateAccountError(null);
+          }
+        }}
+      >
+        <DialogContent className={`sm:max-w-md max-w-full ${DIALOG_CONTENT} p-6 sm:p-6`}>
+          <form onSubmit={confirmCreateAndAdd} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle className="text-xl font-bold flex items-center gap-2 text-slate-800">
+                <UserPlus className="w-6 h-6 shrink-0 text-indigo-500" />
+                Buat Akun &amp; Tambahkan ke SatKer
+              </DialogTitle>
+              <DialogDescription render={<div />} className="text-slate-500 text-sm mt-1 leading-relaxed">
+                {createEmployeeTarget && satker && (
+                  <>
+                    Pegawai <strong className="text-slate-800">{createEmployeeTarget.name}</strong> belum memiliki akun login. Buat akun{' '}
+                    <strong className="text-slate-800">Karyawan Loyalis</strong> dan langsung tambahkan ke{' '}
+                    <strong className="text-slate-800">{satker.name}</strong>.
+                  </>
+                )}
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-3">
+              <div>
+                <Label htmlFor="satker-create-loyalis-email" className={FIELD_LABEL}>Email Login</Label>
+                <Input
+                  id="satker-create-loyalis-email"
+                  type="email"
+                  required
+                  autoComplete="off"
+                  value={newEmail}
+                  onChange={(event) => setNewEmail(event.target.value)}
+                  placeholder="nama@unipdu.ac.id"
+                  className="rounded-sm border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/20 h-[42px] bg-white text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <Label htmlFor="satker-create-loyalis-password" className={FIELD_LABEL}>Kata Sandi Sementara</Label>
+                <div className="relative">
+                  <Input
+                    id="satker-create-loyalis-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(event) => setNewPassword(event.target.value)}
+                    placeholder="Minimal 6 karakter"
+                    className="rounded-sm border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/20 h-[42px] bg-white pr-10 text-sm font-semibold"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    onClick={() => setShowPassword((value) => !value)}
+                    className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-600"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              {createAccountError && <ErrorBox>{createAccountError}</ErrorBox>}
+            </div>
+
+            <DialogFooter className="rounded-b-md gap-2 pt-2 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setCreateEmployeeTarget(null)}
+                disabled={creatingAccount}
+                className="rounded-sm font-bold text-slate-500 hover:bg-slate-50"
+              >
+                Batal
+              </Button>
+              <Button type="submit" disabled={creatingAccount} className={PRIMARY_BUTTON}>
+                {creatingAccount ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                Buat &amp; Tambahkan
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>
@@ -872,6 +1145,11 @@ export default function SatkerHeadMaster({ onChanged }: { onChanged?: () => void
                                 {active.map((head) => (
                                   <li key={head.uid} className="flex flex-wrap items-center gap-1.5">
                                     <span className="text-sm font-semibold text-slate-700">{headName(head)}</span>
+                                    {head.role === 'loyalis' && (
+                                      <Badge variant="secondary" className="bg-sky-50 text-sky-700 hover:bg-sky-100 font-bold px-1.5 py-px rounded-sm border-none text-[10px]">
+                                        Loyalis
+                                      </Badge>
+                                    )}
                                     <Badge variant="secondary" className={PAGE_BADGE}>{satkerHeadPageSummary(head)}</Badge>
                                   </li>
                                 ))}
