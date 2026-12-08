@@ -88,3 +88,10 @@ test('Admin Karyawan (loyalis_admin) is named so and may open Presensi Pekarya',
   assert.equal(isLoyalisAdminPath('/dashboard/payroll/uraian/rekap-pekarya'), false);
   assert.equal(isLoyalisAdminPath('/dashboard/payroll/uraian/senam-pagi'), true);
 });
+
+test('a Karyawan Loyalis attached to a SatKer keeps the employee portal as landing home', () => {
+  assert.equal(
+    getRoleHomePath({ role: 'loyalis', satkerId: 'fst', allowedPages: ['surat_menyurat'] }),
+    '/employee/payslip',
+  );
+});

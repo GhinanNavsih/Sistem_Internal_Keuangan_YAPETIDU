@@ -12,6 +12,7 @@
  * Firebase-free: shared by the client, the server and the tests.
  */
 import { isDriverJourneySimulationPath, DRIVER_JOURNEY_SIMULATION_PATH } from './driverJourneySimulation';
+import { hasSatkerHeadLoyalisAccess, normalizeUserRole } from './payroll/roles';
 import { isSocialInteractionPath, SOCIAL_INTERACTION_PATH } from './socialInteractions';
 import { isSuratMenyuratPath, SURAT_MENYURAT_PATH } from './surat-menyurat/constants';
 import { isVenueReservationPath, VENUE_RESERVATION_PATH } from './venueReservation';
@@ -28,7 +29,6 @@ export const SATKER_HEAD_PAGE_KEYS = [
   // Kepala SatKer Loyalis
   'vakasi_karyawan',
   'kegiatan_satker',
-  'presensi_loyalis',
   'keuangan_satker',
   'surat_menyurat',
   'reservasi_ruang',
@@ -87,14 +87,6 @@ export const SATKER_HEAD_PAGES: readonly SatkerHeadPage[] = [
     homePath: `${URAIAN_PATH}/kegiatan-satker`,
     uraianTabs: ['kegiatan_satker'],
     matches: underPath(`${URAIAN_PATH}/kegiatan-satker`),
-  },
-  {
-    key: 'presensi_loyalis',
-    role: 'satker_head_loyalis',
-    label: 'Presensi Loyalis',
-    homePath: `${URAIAN_PATH}/presensi-loyalis-raw`,
-    uraianTabs: ['presensi_loyalis_raw'],
-    matches: underPath(`${URAIAN_PATH}/presensi-loyalis-raw`),
   },
   {
     key: 'keuangan_satker',
@@ -204,6 +196,21 @@ export interface SatkerHeadAccessProfile {
   role?: string | null;
   permittedCategories?: readonly string[] | null;
   allowedPages?: readonly string[] | null;
+  satkerId?: string | null;
+}
+
+/**
+ * The Kepala SatKer role whose page catalog governs this account, or null
+ * when the account is neither a Kepala SatKer nor a SatKer-attached Loyalis.
+ */
+export function effectiveSatkerHeadRole(
+  profile: Pick<SatkerHeadAccessProfile, 'role' | 'satkerId'> | null | undefined,
+): SatkerHeadRole | null {
+  if (!profile) return null;
+  const role = normalizeUserRole(profile.role);
+  if (role === 'satker_head') return 'satker_head';
+  if (hasSatkerHeadLoyalisAccess(profile)) return 'satker_head_loyalis';
+  return null;
 }
 
 /**
@@ -211,9 +218,10 @@ export interface SatkerHeadAccessProfile {
  * not a Kepala SatKer (nothing to narrow). No `allowedPages` means every page.
  */
 export function allowedSatkerHeadPages(profile: SatkerHeadAccessProfile | null | undefined): SatkerHeadPage[] | null {
-  if (!profile || !isSatkerHeadRole(profile.role)) return null;
-  const pages = satkerHeadPagesFor(profile.role);
-  if (!Array.isArray(profile.allowedPages)) return pages;
+  const headRole = effectiveSatkerHeadRole(profile);
+  if (!headRole) return null;
+  const pages = satkerHeadPagesFor(headRole);
+  if (!Array.isArray(profile?.allowedPages)) return pages;
   const ticked = new Set(profile.allowedPages);
   return pages.filter((page) => ticked.has(page.key));
 }
@@ -275,7 +283,8 @@ export function firstAllowedUraianPage(profile: SatkerHeadAccessProfile | null |
 export function satkerHeadHomePath(profile: SatkerHeadAccessProfile): string {
   const visible = visibleSatkerHeadPages(profile);
   const allowed = allowedSatkerHeadPages(profile);
-  const page = visible?.[0] || allowed?.[0] || satkerHeadPagesFor(profile.role)[0];
+  const headRole = effectiveSatkerHeadRole(profile) ?? profile.role;
+  const page = visible?.[0] || allowed?.[0] || satkerHeadPagesFor(headRole)[0];
   return page ? page.homePath : URAIAN_PATH;
 }
 
@@ -309,6 +318,6 @@ export function validateAllowedPages(role: unknown, value: unknown): AllowedPage
 export function satkerHeadPageSummary(profile: SatkerHeadAccessProfile): string | null {
   const pages = allowedSatkerHeadPages(profile);
   if (pages === null) return null;
-  const total = satkerHeadPagesFor(profile.role).length;
+  const total = satkerHeadPagesFor(effectiveSatkerHeadRole(profile)).length;
   return pages.length === total ? 'Semua halaman' : `${pages.length} dari ${total} halaman`;
 }

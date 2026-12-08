@@ -4,6 +4,7 @@ import {
   allowedSatkerHeadPages,
   allowedUraianTabs,
   canOpenSatkerHeadPage,
+  effectiveSatkerHeadRole,
   firstAllowedUraianPage,
   isSatkerHeadPathAllowed,
   SATKER_HEAD_PAGE_KEYS,
@@ -24,12 +25,11 @@ test('every page key has exactly one catalog entry', () => {
 });
 
 test('an account without allowedPages keeps every page of its role', () => {
-  assert.equal(allowedSatkerHeadPages(loyalisHead)?.length, 8);
+  assert.equal(allowedSatkerHeadPages(loyalisHead)?.length, 7);
   assert.equal(allowedSatkerHeadPages(pekaryaHead)?.length, 5);
   for (const path of [
     '/dashboard/payroll/uraian/vakasi-karyawan',
     '/dashboard/payroll/uraian/kegiatan-satker',
-    '/dashboard/payroll/uraian/presensi-loyalis-raw',
     '/dashboard/payroll/uraian/simulasi-perjalanan',
     '/dashboard/simulasi-perjalanan',
     '/dashboard/satker-finance',
@@ -38,6 +38,7 @@ test('an account without allowedPages keeps every page of its role', () => {
     '/dashboard/interaksi-sosmed',
     '/dashboard/payroll/uraian',
   ]) assert.equal(isSatkerHeadPathAllowed(loyalisHead, path), true, path);
+  assert.equal(isSatkerHeadPathAllowed(loyalisHead, '/dashboard/payroll/uraian/presensi-loyalis-raw'), false);
   for (const path of [
     '/dashboard/payroll/activity-review',
     '/dashboard/payroll/pekarya-dashboard',
@@ -101,13 +102,13 @@ test('a Pekarya head without a review category lands on the rekap, as before', (
 });
 
 test('uraian tabs follow the ticked pages', () => {
-  assert.deepEqual(allowedUraianTabs(loyalisHead), ['vakasi_karyawan', 'kegiatan_satker', 'presensi_loyalis_raw', 'simulasi_perjalanan']);
+  assert.deepEqual(allowedUraianTabs(loyalisHead), ['vakasi_karyawan', 'kegiatan_satker', 'simulasi_perjalanan']);
   assert.deepEqual(allowedUraianTabs(pekaryaHead), ['presensi', 'kegiatan_spj', 'presensi_pekarya']);
   assert.equal(firstAllowedUraianPage(pekaryaHead)?.homePath, '/dashboard/payroll/uraian/rekap-pekarya');
   assert.deepEqual(allowedUraianTabs({ role: 'satker_head', allowedPages: ['presensi_pekarya'] }), ['presensi_pekarya']);
   assert.equal(
-    firstAllowedUraianPage({ role: 'satker_head_loyalis', allowedPages: ['keuangan_satker', 'presensi_loyalis'] })?.homePath,
-    '/dashboard/payroll/uraian/presensi-loyalis-raw',
+    firstAllowedUraianPage({ role: 'satker_head_loyalis', allowedPages: ['keuangan_satker', 'kegiatan_satker'] })?.homePath,
+    '/dashboard/payroll/uraian/kegiatan-satker',
   );
 });
 
@@ -129,6 +130,33 @@ test('validateAllowedPages keeps the role’s pages, needs one, and clears the f
 
 test('page summary for the account list', () => {
   assert.equal(satkerHeadPageSummary(loyalisHead), 'Semua halaman');
-  assert.equal(satkerHeadPageSummary({ role: 'satker_head_loyalis', allowedPages: ['surat_menyurat'] }), '1 dari 8 halaman');
+  assert.equal(satkerHeadPageSummary({ role: 'satker_head_loyalis', allowedPages: ['surat_menyurat'] }), '1 dari 7 halaman');
   assert.equal(satkerHeadPageSummary({ role: 'super_admin' }), null);
+});
+
+test('a Karyawan Loyalis attached to a SatKer gets the Kepala SatKer Loyalis page catalog; bare Loyalis does not', () => {
+  assert.equal(effectiveSatkerHeadRole({ role: 'loyalis', satkerId: 'fst' }), 'satker_head_loyalis');
+  assert.equal(effectiveSatkerHeadRole({ role: 'loyalis', satkerId: '' }), null);
+  assert.equal(effectiveSatkerHeadRole({ role: 'loyalis' }), null);
+
+  const member = {
+    role: 'loyalis' as const,
+    satkerId: 'fst',
+    allowedPages: ['surat_menyurat', 'reservasi_ruang'],
+  };
+  assert.deepEqual(
+    allowedSatkerHeadPages(member)?.map((page) => page.key),
+    ['surat_menyurat', 'reservasi_ruang'],
+  );
+  assert.equal(canOpenSatkerHeadPage(member, 'surat_menyurat'), true);
+  assert.equal(canOpenSatkerHeadPage(member, 'vakasi_karyawan'), false);
+  assert.equal(satkerHeadHomePath(member), '/dashboard/surat-menyurat');
+  assert.equal(isSatkerHeadPathAllowed(member, '/dashboard/reservasi-ruang'), true);
+  assert.equal(isSatkerHeadPathAllowed(member, '/dashboard/keuangan-satker'), false);
+  assert.equal(isSatkerHeadPathAllowed(member, '/dashboard/payroll/uraian/presensi-loyalis-raw'), false);
+  assert.equal(satkerHeadPageSummary(member), '2 dari 7 halaman');
+
+  assert.equal(allowedSatkerHeadPages({ role: 'loyalis' }), null);
+  assert.equal(satkerHeadPageSummary({ role: 'loyalis' }), null);
+  assert.equal(canOpenSatkerHeadPage({ role: 'loyalis' }, 'surat_menyurat'), true);
 });

@@ -3,7 +3,7 @@ import {
   type EmployeeActivityRouteProfile,
 } from '@/lib/employeeActivities';
 import { LOYALIS_ADMIN_HOME_PATH, normalizeUserRole, PAYROLL_HOME_PATH } from '@/lib/payroll/roles';
-import { satkerHeadHomePath } from '@/lib/satkerHeadPages';
+import { satkerHeadHomePath, type SatkerHeadAccessProfile } from '@/lib/satkerHeadPages';
 
 /**
  * The page a role lands on after signing in, switching to another of the
@@ -11,7 +11,7 @@ import { satkerHeadHomePath } from '@/lib/satkerHeadPages';
  * one of those must agree with the route guard (`ProtectedRoute`), or the user
  * is bounced a second time on arrival.
  */
-export function getRoleHomePath(profile: EmployeeActivityRouteProfile): string {
+export function getRoleHomePath(profile: EmployeeActivityRouteProfile & SatkerHeadAccessProfile): string {
   switch (normalizeUserRole(profile.role)) {
     case 'honorer':
     case 'ketua_shift_satpam':

@@ -1,7 +1,12 @@
 import { NextRequest } from 'next/server';
 import { adminAuth, adminDb } from '@/lib/firebase-admin';
-import { normalizeUserRole, UserRole } from '@/lib/payroll/roles';
-import { canOpenSatkerHeadPage, getSatkerHeadPage, type SatkerHeadPageKey } from '@/lib/satkerHeadPages';
+import { hasSatkerHeadLoyalisAccess, normalizeUserRole, UserRole } from '@/lib/payroll/roles';
+import {
+  canOpenSatkerHeadPage,
+  effectiveSatkerHeadRole,
+  getSatkerHeadPage,
+  type SatkerHeadPageKey,
+} from '@/lib/satkerHeadPages';
 
 export interface AuthenticatedProfile {
   uid: string;
@@ -98,6 +103,15 @@ export function requireRole(
   }
 }
 
+export function requireSatkerHeadLoyalisOrRoles(
+  profile: AuthenticatedProfile,
+  allowedRoles: readonly UserRole[],
+): void {
+  if (!allowedRoles.includes(profile.role) && !hasSatkerHeadLoyalisAccess(profile)) {
+    throw new HttpError(403, 'Anda tidak memiliki kewenangan untuk tindakan ini.');
+  }
+}
+
 /**
  * Refuses a Kepala SatKer whose account does not have this page switched on
  * (Master Kepala SatKer, `src/lib/satkerHeadPages.ts`). Every other role,
@@ -108,9 +122,11 @@ export function requireSatkerHeadPage(
   profile: AuthenticatedProfile,
   keys: SatkerHeadPageKey | readonly SatkerHeadPageKey[],
 ): void {
+  const headRole = effectiveSatkerHeadRole(profile);
+  if (!headRole) return;
   // An endpoint several pages use passes once any one of them is switched on.
   const pages = (typeof keys === 'string' ? [keys] : keys).map(getSatkerHeadPage)
-    .filter((page) => page.role === profile.role);
+    .filter((page) => page.role === headRole);
   if (pages.length === 0) return;
   if (!pages.some((page) => canOpenSatkerHeadPage(profile, page.key))) {
     throw new HttpError(

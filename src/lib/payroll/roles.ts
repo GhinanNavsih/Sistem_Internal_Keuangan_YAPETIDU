@@ -92,9 +92,37 @@ export function canEditAllSatkerFinance(role: unknown): boolean {
   return role === 'super_admin' || role === 'finance_verifier';
 }
 
+export interface SatkerRoleProfile {
+  role?: unknown;
+  satkerId?: string | null;
+}
+
+/**
+ * True for a dedicated Kepala SatKer Loyalis account, or a Karyawan Loyalis
+ * account attached to a Master SatKer (`satkerId`).
+ */
+export function hasSatkerHeadLoyalisAccess(
+  value: UserRole | SatkerRoleProfile | null | undefined,
+): boolean {
+  if (!value) return false;
+  if (typeof value === 'string') return normalizeUserRole(value) === 'satker_head_loyalis';
+  const role = normalizeUserRole(value.role);
+  if (role === 'satker_head_loyalis') return true;
+  return role === 'loyalis' && typeof value.satkerId === 'string' && value.satkerId.trim().length > 0;
+}
+
+function roleOf(value: UserRole | SatkerRoleProfile | null | undefined): UserRole | null {
+  if (!value) return null;
+  return normalizeUserRole(typeof value === 'string' ? value : value.role);
+}
+
 // Deleting a SatKer account: the Kepala SatKer Loyalis on that book, plus anyone who can edit every book.
-export function canDeleteSatkerAccount(role: unknown, isEditorOfBook: boolean): boolean {
-  return canEditAllSatkerFinance(role) || (role === 'satker_head_loyalis' && isEditorOfBook);
+export function canDeleteSatkerAccount(
+  roleOrProfile: UserRole | SatkerRoleProfile | null | undefined,
+  isEditorOfBook: boolean,
+): boolean {
+  const role = roleOf(roleOrProfile);
+  return canEditAllSatkerFinance(role) || (hasSatkerHeadLoyalisAccess(roleOrProfile) && isEditorOfBook);
 }
 
 export const FINANCE_ROLES: readonly UserRole[] = [
@@ -147,6 +175,11 @@ export const URAIAN_EDITOR_ROLES: readonly UserRole[] = [
   'satker_head_loyalis',
 ];
 
+export function canEditUraian(roleOrProfile: UserRole | SatkerRoleProfile | null | undefined): boolean {
+  const role = roleOf(roleOrProfile);
+  return (!!role && URAIAN_EDITOR_ROLES.includes(role)) || hasSatkerHeadLoyalisAccess(roleOrProfile);
+}
+
 /**
  * Who may reserve campus venues in SIMPEL UNIPDU from SAKU. Kepala SatKer
  * Loyalis books rooms and equipment for their events; Super Admin can test the
@@ -158,8 +191,9 @@ export const VENUE_RESERVATION_ROLES: readonly UserRole[] = [
   'satker_head_loyalis',
 ];
 
-export function canReserveVenues(role: UserRole | null | undefined): boolean {
-  return !!role && VENUE_RESERVATION_ROLES.includes(role);
+export function canReserveVenues(roleOrProfile: UserRole | SatkerRoleProfile | null | undefined): boolean {
+  const role = roleOf(roleOrProfile);
+  return (!!role && VENUE_RESERVATION_ROLES.includes(role)) || hasSatkerHeadLoyalisAccess(roleOrProfile);
 }
 
 /**
@@ -171,8 +205,9 @@ export const SURAT_MENYURAT_ROLES: readonly UserRole[] = [
   'satker_head_loyalis',
 ];
 
-export function canManageSuratMenyurat(role: UserRole | null | undefined): boolean {
-  return !!role && SURAT_MENYURAT_ROLES.includes(role);
+export function canManageSuratMenyurat(roleOrProfile: UserRole | SatkerRoleProfile | null | undefined): boolean {
+  const role = roleOf(roleOrProfile);
+  return (!!role && SURAT_MENYURAT_ROLES.includes(role)) || hasSatkerHeadLoyalisAccess(roleOrProfile);
 }
 
 /**
@@ -186,8 +221,9 @@ export const DRIVER_JOURNEY_SIMULATION_ROLES: readonly UserRole[] = [
   'satker_head_loyalis',
 ];
 
-export function canSimulateDriverJourneys(role: UserRole | null | undefined): boolean {
-  return !!role && DRIVER_JOURNEY_SIMULATION_ROLES.includes(role);
+export function canSimulateDriverJourneys(roleOrProfile: UserRole | SatkerRoleProfile | null | undefined): boolean {
+  const role = roleOf(roleOrProfile);
+  return (!!role && DRIVER_JOURNEY_SIMULATION_ROLES.includes(role)) || hasSatkerHeadLoyalisAccess(roleOrProfile);
 }
 
 /**
@@ -227,8 +263,9 @@ export const SOCIAL_INTERACTION_ROLES: readonly UserRole[] = [
   'satker_head_loyalis',
 ];
 
-export function canManageSocialInteractions(role: UserRole | null | undefined): boolean {
-  return !!role && SOCIAL_INTERACTION_ROLES.includes(role);
+export function canManageSocialInteractions(roleOrProfile: UserRole | SatkerRoleProfile | null | undefined): boolean {
+  const role = roleOf(roleOrProfile);
+  return (!!role && SOCIAL_INTERACTION_ROLES.includes(role)) || hasSatkerHeadLoyalisAccess(roleOrProfile);
 }
 
 export function isUserRole(value: unknown): value is UserRole {

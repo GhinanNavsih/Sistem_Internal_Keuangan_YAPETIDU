@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { SATKER_MASTER_COLLECTION, satkerPeerUidsOf } from '@/lib/satkerMaster';
+import { hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 
 interface PeerProfile {
   uid: string;
@@ -28,7 +29,7 @@ export interface SatkerPeers {
  */
 export function useSatkerPeerUids(profile: PeerProfile | null | undefined): SatkerPeers {
   const uid = profile?.uid ?? '';
-  const satkerId = profile?.role === 'satker_head_loyalis' ? profile.satkerId ?? '' : '';
+  const satkerId = hasSatkerHeadLoyalisAccess(profile) ? profile?.satkerId ?? '' : '';
   const [state, setState] = useState<{ forId: string; members: string[] } | null>(null);
 
   useEffect(() => {
