@@ -93,7 +93,7 @@ export default function GantiLiburReviewPanel() {
   } | null>(null);
 
   const role = profile?.role || '';
-  const allowed = ['super_admin', 'loyalis_admin', 'satker_head_loyalis', 'satker_head', 'finance_verifier'].includes(role);
+  const allowed = ['super_admin', 'loyalis_admin', 'satker_head', 'finance_verifier'].includes(role);
   const canDecide = canVerifyPayroll(role) || role === 'loyalis_admin' || role === 'satker_head';
 
   const load = useCallback(async () => {

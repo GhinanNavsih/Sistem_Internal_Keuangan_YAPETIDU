@@ -62,10 +62,7 @@ function assertCategoryAllowed(actor: AuthenticatedProfile, command: Propagation
   }
   if (actor.role !== 'satker_head' && actor.role !== 'satker_head_loyalis') return;
   if (command.scope === 'loyalis') {
-    if (actor.role !== 'satker_head_loyalis') {
-      throw new HttpError(403, 'Anda tidak berwenang atas presensi Loyalis.');
-    }
-    return;
+    throw new HttpError(403, 'Anda tidak berwenang atas presensi Loyalis.');
   }
   if (!actor.permittedCategories.includes(command.jobCategory)) {
     throw new HttpError(403, `Anda tidak berwenang atas kategori ${command.jobCategory}.`);

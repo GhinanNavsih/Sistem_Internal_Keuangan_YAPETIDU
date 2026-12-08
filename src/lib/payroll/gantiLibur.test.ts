@@ -51,6 +51,10 @@ test('legacy Loyalis requests retain their identity and calendar-month payroll',
   assert.equal(gantiLiburEmployeeKind({}), 'loyalis');
   assert.equal(gantiLiburEmployeeKind({ employeeCollection: 'Employees_BlueCollar' }), 'blue_collar');
   assert.equal(canReviewGantiLibur({ role: 'loyalis_admin', permittedCategories: [] }, {}), true);
+  const satkerMember = { role: 'loyalis', satkerId: 'fst', permittedCategories: [] as const };
+  assert.equal(canReadGantiLibur({ role: 'loyalis', permittedCategories: [] }, {}), false);
+  assert.equal(canReadGantiLibur(satkerMember, {}), false);
+  assert.equal(canReadGantiLibur({ role: 'satker_head_loyalis', permittedCategories: [] }, {}), false);
   assert.equal(gantiLiburPeriod('loyalis', '2026-09-26'), '2026-09');
   assert.equal(gantiLiburPeriod('blue_collar', '2026-05-25'), '2026-05');
   assert.equal(gantiLiburPeriod('blue_collar', '2026-05-26'), '2026-06');

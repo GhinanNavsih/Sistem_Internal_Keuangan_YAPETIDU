@@ -60,11 +60,6 @@ export const dynamic = 'force-dynamic';
 
 /** The same category-scoped reviewers who decide annual leave. */
 const REVIEWER_ROLES = [...FINANCE_ROLES, 'loyalis_admin', 'satker_head'] as const;
-/** Readers also include the pages that overlay approved days onto presence. */
-const REVIEW_READER_ROLES = [
-  ...REVIEWER_ROLES,
-  'satker_head_loyalis',
-] as const;
 
 const STATUSES = ['pending', 'approved', 'declined', 'withdrawn', 'all'] as const;
 type StatusFilter = (typeof STATUSES)[number];
@@ -102,7 +97,7 @@ class AttendanceConfirmationRequired extends HttpError {
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, REVIEW_READER_ROLES);
+    requireRole(actor, REVIEWER_ROLES);
     const status = parseStatus(request.nextUrl.searchParams.get('status'));
     const dayOffPeriod = request.nextUrl.searchParams.get('dayOffPeriod')?.trim() || '';
     if (dayOffPeriod && !/^\d{4}-\d{2}$/.test(dayOffPeriod)) {

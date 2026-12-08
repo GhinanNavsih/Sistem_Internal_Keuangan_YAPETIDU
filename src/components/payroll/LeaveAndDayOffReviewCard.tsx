@@ -142,7 +142,6 @@ export default function LeaveAndDayOffReviewCard() {
   const canAccessGantiLibur = [
     'super_admin',
     'loyalis_admin',
-    'satker_head_loyalis',
     'satker_head',
     'finance_verifier',
   ].includes(role);

@@ -20,7 +20,7 @@ function parsePeriod(value: unknown): string {
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, [...FINANCE_ROLES, 'satker_head_loyalis', 'loyalis_admin']);
+    requireRole(actor, [...FINANCE_ROLES, 'loyalis_admin']);
     const period = parsePeriod(request.nextUrl.searchParams.get('period'));
     return Response.json({ presence: await loadEffectiveLoyalisPresence(period) }, {
       headers: { 'Cache-Control': 'no-store' },

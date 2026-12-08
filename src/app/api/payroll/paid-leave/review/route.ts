@@ -80,7 +80,6 @@ const REVIEWER_ROLES = [
   'satker_head',
   'loyalis_admin',
 ] as const;
-const REVIEW_READER_ROLES = [...REVIEWER_ROLES, 'satker_head_loyalis'] as const;
 
 function stableHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -129,7 +128,7 @@ function decisionIssueMessage(issue: NonNullable<ReturnType<typeof annualPaidLea
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireRole(actor, REVIEW_READER_ROLES);
+    requireRole(actor, REVIEWER_ROLES);
     const year = parseYear(request.nextUrl.searchParams.get('year'));
     const status = parseStatus(request.nextUrl.searchParams.get('status'));
     const period = request.nextUrl.searchParams.get('period')?.trim() || '';
@@ -152,9 +151,7 @@ export async function GET(request: NextRequest) {
       .filter((item) => {
         if (status !== 'all' && item.status !== status) return false;
         if (period && item.period !== period) return false;
-        return actor.role === 'satker_head_loyalis'
-          ? item.employeeKind === 'loyalis'
-          : reviewerCanAccessAnnualPaidLeave(actor, {
+        return reviewerCanAccessAnnualPaidLeave(actor, {
               kind: item.employeeKind,
               category: item.category,
             });
