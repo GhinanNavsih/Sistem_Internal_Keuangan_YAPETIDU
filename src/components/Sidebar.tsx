@@ -13,6 +13,7 @@ import {
   canReserveVenues,
   canSimulateDriverJourneys,
   getUserRoleLabel,
+  hasSatkerHeadLoyalisAccess,
   isFinanceDashboardPath,
   PAYROLL_RECAP_PATH,
   SANTUNAN_REVIEW_PATH,
@@ -48,6 +49,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  User,
   X,
   ChevronDown,
   ChevronsLeft,
@@ -141,13 +143,13 @@ export default function Sidebar() {
     setIsMobileOpen(false);
   }, [pathname]);
 
-  if (!currentProfile || ![
+  if (!currentProfile || (![
     'super_admin',
     'finance_verifier',
     'satker_head',
     'satker_head_loyalis',
     'loyalis_admin',
-  ].includes(currentProfile.role)) {
+  ].includes(currentProfile.role) && !hasSatkerHeadLoyalisAccess(currentProfile))) {
     return null;
   }
 
@@ -261,7 +263,7 @@ export default function Sidebar() {
       icon: BarChart3,
       activePattern: '/dashboard/satker-finance',
     },
-    ...(canManageSuratMenyurat(currentProfile.role)
+    ...(canManageSuratMenyurat(currentProfile)
       ? [{
           name: 'Surat-Menyurat',
           pageKey: 'surat_menyurat' as const,
@@ -270,7 +272,7 @@ export default function Sidebar() {
           activePattern: SURAT_MENYURAT_PATH,
         }]
       : []),
-    ...(canReserveVenues(currentProfile.role)
+    ...(canReserveVenues(currentProfile)
       ? [{
           name: 'Reservasi Ruang',
           pageKey: 'reservasi_ruang' as const,
@@ -279,7 +281,7 @@ export default function Sidebar() {
           activePattern: VENUE_RESERVATION_PATH,
         }]
       : []),
-    ...(canSimulateDriverJourneys(currentProfile.role)
+    ...(canSimulateDriverJourneys(currentProfile)
       ? [{
           name: 'Simulasi Perjalanan',
           pageKey: 'simulasi_perjalanan' as const,
@@ -288,7 +290,7 @@ export default function Sidebar() {
           activePattern: DRIVER_JOURNEY_SIMULATION_PATH,
         }]
       : []),
-    ...(canManageSocialInteractions(currentProfile.role)
+    ...(canManageSocialInteractions(currentProfile)
       ? [{
           name: 'Interaksi Sosmed',
           pageKey: 'interaksi_sosmed' as const,
@@ -384,8 +386,18 @@ export default function Sidebar() {
   const onlyVisibleHeadPages = (items: SidebarMenuItem[]) =>
     items.filter((item) => !item.pageKey || visibleHeadPages.has(item.pageKey));
 
-  const menuItems: SidebarMenuItem[] = currentProfile.role === 'satker_head_loyalis'
-    ? onlyVisibleHeadPages(loyalisMenuItems)
+  const menuItems: SidebarMenuItem[] = hasSatkerHeadLoyalisAccess(currentProfile)
+    ? [
+        ...onlyVisibleHeadPages(loyalisMenuItems),
+        ...(currentProfile.role === 'loyalis'
+          ? [{
+              name: 'Portal Karyawan',
+              path: '/employee/payslip',
+              icon: User,
+              startsGroup: true,
+            }]
+          : []),
+      ]
     : currentProfile.role === 'satker_head'
       ? onlyVisibleHeadPages(pekaryaMenuItems)
       : currentProfile.role === 'loyalis_admin'
@@ -543,7 +555,7 @@ export default function Sidebar() {
       ? 'Super Admin'
       : currentProfile.role === 'finance_verifier'
         ? 'Badan Keuangan'
-        : currentProfile.role === 'satker_head_loyalis'
+        : hasSatkerHeadLoyalisAccess(currentProfile)
           ? currentProfile.satkerName?.trim() || 'SatKer Loyalis'
           : currentProfile.role === 'satker_head'
             ? 'Kepala SatKer Pekarya'

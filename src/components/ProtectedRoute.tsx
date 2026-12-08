@@ -3,11 +3,18 @@
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/AuthContext';
-import { isFinanceDashboardPath, isLoyalisAdminPath, isUserRole, LOYALIS_ADMIN_HOME_PATH, PAYROLL_HOME_PATH } from '@/lib/payroll/roles';
+import {
+  hasSatkerHeadLoyalisAccess,
+  isFinanceDashboardPath,
+  isLoyalisAdminPath,
+  isUserRole,
+  LOYALIS_ADMIN_HOME_PATH,
+  PAYROLL_HOME_PATH,
+} from '@/lib/payroll/roles';
 import {
   getEmployeeRouteRedirect,
 } from '@/lib/employeeActivities';
-import { isSatkerHeadPathAllowed, isSatkerHeadRole, satkerHeadHomePath } from '@/lib/satkerHeadPages';
+import { isSatkerHeadPathAllowed, isSatkerHeadRole, satkerHeadHomePath, visibleSatkerHeadPages } from '@/lib/satkerHeadPages';
 import { LOYALIS_TASK_PATH } from '@/lib/loyalisTasks';
 import { Loader2 } from 'lucide-react';
 
@@ -98,9 +105,18 @@ export default function ProtectedRoute({
         } else if (currentProfile.role === 'satker_finance_admin' || currentProfile.role === 'rector_finance') {
           if (pathname !== '/dashboard/satker-finance') router.replace('/dashboard/satker-finance');
         } else if (currentProfile.role === 'loyalis') {
-          // Loyalis employees can access payslip, the shared leave page, and employee services.
-          if (!LOYALIS_ROUTES.includes(pathname)) {
-            router.replace('/employee/payslip');
+          // Loyalis employees can access their employee portal; when attached to a
+          // SatKer in Master Kepala SatKer, they also open their ticked SatKer pages.
+          const canActAsSatkerHead = hasSatkerHeadLoyalisAccess(currentProfile);
+          const allowed =
+            LOYALIS_ROUTES.includes(pathname) ||
+            (canActAsSatkerHead && isSatkerHeadPathAllowed(currentProfile, pathname));
+          if (!allowed) {
+            router.replace(
+              canActAsSatkerHead && pathname.startsWith('/dashboard')
+                ? (visibleSatkerHeadPages(currentProfile)?.length ? satkerHeadHomePath(currentProfile) : '/employee/payslip')
+                : '/employee/payslip',
+            );
           }
         }
       }
@@ -151,7 +167,11 @@ export default function ProtectedRoute({
     (profile.role === 'satker_finance_admin' || profile.role === 'rector_finance') &&
     pathname !== '/dashboard/satker-finance'
   ) return null;
-  if (profile.role === 'loyalis' && !LOYALIS_ROUTES.includes(pathname)) {
+  if (
+    currentProfile?.role === 'loyalis' &&
+    !LOYALIS_ROUTES.includes(pathname) &&
+    !(hasSatkerHeadLoyalisAccess(currentProfile) && isSatkerHeadPathAllowed(currentProfile, pathname))
+  ) {
     return null;
   }
 

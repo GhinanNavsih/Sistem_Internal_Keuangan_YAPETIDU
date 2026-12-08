@@ -15,6 +15,8 @@ import {
 } from '@/lib/facilityReports';
 import { LOYALIS_TASK_PATH } from '@/lib/loyalisTasks';
 import { VENUE_INSPECTION_PATH } from '@/lib/venueInspection';
+import { hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
+import { visibleSatkerHeadPages, type SatkerHeadPageKey } from '@/lib/satkerHeadPages';
 import { Button } from '@/components/ui/button';
 import { AccountSwitchMenuItems } from '@/components/AccountSwitcher';
 import { usePendingFacilityReportsCount } from '@/lib/usePendingFacilityReportsCount';
@@ -22,28 +24,45 @@ import { useLoyalisTasksSummary } from '@/lib/useLoyalisTasksSummary';
 import { FloatingSnackbar, type SnackbarMessage } from '@/components/ui/floating-snackbar';
 import {
   Banknote,
+  BarChart3,
   CalendarCheck,
   CalendarDays,
   ClipboardCheck,
   ClipboardList,
   Compass,
+  FileSpreadsheet,
   GraduationCap,
   HandHeart,
   KeyRound,
   ListTodo,
   Loader2,
+  Mail,
   Menu as MenuIcon,
   PiggyBank,
+  Route,
+  Share2,
   ShieldCheck,
   Wrench,
 } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+
+const SATKER_PAGE_ICONS: Partial<Record<SatkerHeadPageKey, React.ElementType>> = {
+  vakasi_karyawan: Banknote,
+  kegiatan_satker: FileSpreadsheet,
+  keuangan_satker: BarChart3,
+  surat_menyurat: Mail,
+  reservasi_ruang: CalendarCheck,
+  simulasi_perjalanan: Route,
+  interaksi_sosmed: Share2,
+};
 
 function supportsEmployeeNavigation(profile: UserProfile): boolean {
   if (profile.role === 'ketua_shift_satpam' || profile.role === 'loyalis') return true;
@@ -59,6 +78,7 @@ export default function EmployeeNavigationMenu() {
     useState<SnackbarMessage | null>(null);
   // Before the early return below so the hook order never depends on the profile.
   const loyalisTasks = useLoyalisTasksSummary();
+  const pendingFacilityCount = usePendingFacilityReportsCount();
 
   const handlePasswordReset = async () => {
     if (!currentProfile?.email) return;
@@ -96,9 +116,11 @@ export default function EmployeeNavigationMenu() {
   }
 
   const isLoyalis = currentProfile.role === 'loyalis';
+  const satkerAdminPages = hasSatkerHeadLoyalisAccess(currentProfile)
+    ? (visibleSatkerHeadPages(currentProfile) || [])
+    : [];
   const isBlueCollarHonorer =
     currentProfile.role === 'honorer' || currentProfile.role === 'ketua_shift_satpam';
-  const pendingFacilityCount = usePendingFacilityReportsCount();
   const showFacilityBadge = canViewFacilityNotifications(currentProfile);
 
   // Resolve through the shared workflow rule so the menu only ever offers links
@@ -272,6 +294,29 @@ export default function EmployeeNavigationMenu() {
             </>
           )}
           <AccountSwitchMenuItems separatorBefore />
+          {satkerAdminPages.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>
+                  Admin SatKer{currentProfile.satkerInitials ? ` (${currentProfile.satkerInitials})` : ''}
+                </DropdownMenuLabel>
+                {satkerAdminPages.map((page) => {
+                  const PageIcon = SATKER_PAGE_ICONS[page.key] || FileSpreadsheet;
+                  return (
+                    <DropdownMenuItem
+                      key={page.key}
+                      className="min-h-11 rounded-sm px-3.5 py-2.5 text-sm"
+                      render={<Link href={page.homePath} />}
+                    >
+                      <PageIcon className="text-indigo-500" />
+                      {page.label}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuGroup>
+            </>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             className="min-h-11 rounded-sm px-3.5 py-2.5 text-sm"
