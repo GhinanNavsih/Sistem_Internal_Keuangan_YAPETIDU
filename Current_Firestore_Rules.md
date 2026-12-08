@@ -1,5 +1,33 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model (SatKer-attached Loyalis & Core Payroll)
+// ===============================================================
+//
+// Collection: users/{uid} (Admin SDK write-only; client writes denied)
+// Fields:
+//   - role: string (required, supportedRole)
+//   - disabled: bool (optional, default false)
+//   - satkerId: string (optional, non-empty SatkerMaster ID for satker_head_loyalis or SatKer-attached loyalis)
+//   - satkerName: string (optional)
+//   - satkerInitials: string (optional)
+//   - allowedPages: list<string> | null (optional; missing/null = all pages of effective head role)
+//   - linkedEmployeeId: string (optional, personal employee record ID)
+//   - permittedCategories: list<string> (optional, Pekarya categories / department)
+//
+// Collection: SatkerMaster/{satkerId} (Admin SDK write-only)
+// Fields:
+//   - name: string, initials: string, memberUids: list<string>, financeUnitId: string|null, revision: int
+//
+// Collection: VakasiTambahan/{docId}
+//   - Client writes by isSatkerHeadLoyalis() require headPageAllowed('vakasi_karyawan'),
+//     open period, non-server-owned docId/sourceKind, status in ['draft', 'revision_needed'],
+//     and validated draft fields. Approvals/reviews/deletions go through Admin SDK APIs.
+//
+// Collections: SalaryMatrix*, UraianGaji, LoyalisPresence, PelaporanKegiatan, ProposalKegiatan,
+//   LoyalisPresenceCorrections, Settings, SatpamShiftTeams — see inline collection comments.
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
@@ -23,24 +51,23 @@ service cloud.firestore {
       ];
     }
 
-    function hasProfile() {
-      return signedIn() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        // Existing profiles may predate the disabled flag. Map.get keeps those
-        // accounts enabled while still failing closed when disabled is true.
-        get(/databases/$(database)/documents/users/$(request.auth.uid))
-          .data.get('disabled', false) == false &&
-        supportedRole(
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
-        );
-    }
-
     function profile() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function isActiveProfile(p) {
+      return p.get('disabled', false) == false &&
+        supportedRole(p.get('role', ''));
+    }
+
+    function hasProfile() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        isActiveProfile(profile());
+    }
+
     function roleIs(role) {
-      return hasProfile() && profile().role == role;
+      return hasProfile() && profile().get('role', '') == role;
     }
 
     function isSuperAdmin() {
@@ -50,8 +77,8 @@ service cloud.firestore {
     // Employee master data plus Loyalis presence. The retired ids it replaced
     // still count until every profile is migrated.
     function isLoyalisAdmin() {
-      return roleIs('loyalis_admin') || roleIs('employee_admin') ||
-        roleIs('loyalis_presence_admin');
+      return hasProfile() &&
+        profile().get('role', '') in ['loyalis_admin', 'employee_admin', 'loyalis_presence_admin'];
     }
 
     function isFinanceVerifier() {
@@ -59,30 +86,102 @@ service cloud.firestore {
     }
 
     function isFinanceRole() {
-      return isSuperAdmin() || isFinanceVerifier();
+      return hasProfile() &&
+        profile().get('role', '') in ['super_admin', 'finance_verifier'];
+    }
+
+    // Dedicated Kepala SatKer Loyalis accounts, or Karyawan Loyalis accounts
+    // attached to a Master SatKer via a non-empty string satkerId.
+    function isSatkerHeadLoyalisProfile(p) {
+      let role = p.get('role', '');
+      let satkerId = p.get('satkerId', '');
+      return role == 'satker_head_loyalis' ||
+        (role == 'loyalis' && satkerId is string && satkerId.trim().size() > 0);
+    }
+
+    function isSatkerHeadLoyalis() {
+      return hasProfile() && isSatkerHeadLoyalisProfile(profile());
+    }
+
+    function isSatkerRoleProfile(p) {
+      return p.get('role', '') == 'satker_head' ||
+        isSatkerHeadLoyalisProfile(p);
     }
 
     function isSatkerRole() {
-      return roleIs('satker_head') || roleIs('satker_head_loyalis');
+      return hasProfile() && isSatkerRoleProfile(profile());
     }
 
     function ownsEmployee(employeeId) {
-      return hasProfile() &&
-        profile().linkedEmployeeId is string &&
-        profile().linkedEmployeeId == employeeId;
+      return hasProfile() && ownsEmployeeProfile(profile(), employeeId);
+    }
+
+    function ownsEmployeeProfile(p, employeeId) {
+      let linked = p.get('linkedEmployeeId', '');
+      return linked is string && linked.size() > 0 && linked == employeeId;
     }
 
     function hasCategory(category) {
-      return hasProfile() &&
-        profile().permittedCategories is list &&
-        category in profile().permittedCategories;
+      return hasProfile() && hasCategoryProfile(profile(), category);
     }
 
-    // Kepala SatKer: a page Super Admin switched on for the account (Master
-    // Kepala SatKer, src/lib/satkerHeadPages.ts). No allowedPages means every page.
+    function hasCategoryProfile(p, category) {
+      let cats = p.get('permittedCategories', []);
+      return cats is list && category in cats;
+    }
+
+    // Kepala SatKer (including SatKer-attached Loyalis): a page Super Admin
+    // switched on for the account (Master Kepala SatKer, src/lib/satkerHeadPages.ts).
+    // Missing or null allowedPages means every page of the role.
+    function headPageAllowedProfile(p, page) {
+      let role = p.get('role', '');
+      let pages = p.get('allowedPages', null);
+      return (role == 'satker_head' || isSatkerHeadLoyalisProfile(p)) &&
+        (pages == null || (pages is list && page in pages));
+    }
+
     function headPageAllowed(page) {
-      return hasProfile() &&
-        (!('allowedPages' in profile()) || page in profile().allowedPages);
+      return hasProfile() && headPageAllowedProfile(profile(), page);
+    }
+
+    function isValidOptionalBoundedString(data, key, maxLen) {
+      let val = data.get(key, null);
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidSatkerVakasiDraft(data) {
+      return data.get('status', '') in ['draft', 'revision_needed'] &&
+        isValidOptionalBoundedString(data, 'eventName', 300) &&
+        isValidOptionalBoundedString(data, 'departmentUnit', 200) &&
+        isValidOptionalBoundedString(data, 'reportFileUrl', 2000) &&
+        isValidOptionalBoundedString(data, 'reportFileName', 300) &&
+        isValidOptionalBoundedString(data, 'submittedBy', 128) &&
+        isValidOptionalBoundedString(data, 'submittedByName', 200) &&
+        isValidOptionalBoundedString(data, 'submittedByEmail', 200) &&
+        (!('isEndOfMonth' in data) || data.isEndOfMonth is bool) &&
+        (!('totalPayout' in data) || (data.totalPayout is number && data.totalPayout >= 0)) &&
+        (!('eventWorkers' in data) || (data.eventWorkers is map && data.eventWorkers.size() <= 250));
+    }
+
+    function canSatkerWriteVakasiProfile(p, isCreate) {
+      return p.get('role', '') in ['finance_verifier', 'super_admin'] ||
+        (
+          isSatkerHeadLoyalisProfile(p) &&
+          headPageAllowedProfile(p, 'vakasi_karyawan') &&
+          (
+            isCreate
+              ? request.resource.data.get('submittedBy', request.auth.uid) == request.auth.uid
+              : (
+                  resource.data.get('status', 'approved') in ['draft', 'revision_needed'] &&
+                  request.resource.data.get('submittedBy', null) == resource.data.get('submittedBy', null)
+                )
+          ) &&
+          isValidSatkerVakasiDraft(request.resource.data)
+        );
+    }
+
+    function canSatkerWriteVakasi(isCreate) {
+      return hasProfile() && canSatkerWriteVakasiProfile(profile(), isCreate);
     }
 
     function isFinalSlipStatus(status) {
@@ -125,12 +224,13 @@ service cloud.firestore {
       }
     }
 
-    // Master SatKer: the SatKer of Kepala SatKer Loyalis accounts. A member reads
-    // its own SatKer for the member list (shared Kegiatan SatKer and Vakasi);
-    // only /api/admin/satker-master and /api/admin/users write it.
+    // Master SatKer: the SatKer of Kepala SatKer Loyalis and SatKer-attached
+    // Loyalis accounts. A member reads its own SatKer for the member list
+    // (shared Kegiatan SatKer and Vakasi); only /api/admin/satker-master and
+    // /api/admin/users write it.
     match /SatkerMaster/{satkerId} {
       allow get: if isSuperAdmin() ||
-        (roleIs('satker_head_loyalis') && profile().get('satkerId', '') == satkerId);
+        (isSatkerHeadLoyalis() && profile().get('satkerId', '') == satkerId);
       allow list: if isSuperAdmin();
       allow create, update, delete: if false;
     }
@@ -267,44 +367,44 @@ service cloud.firestore {
     }
 
     match /SalaryMatrix_WhiteCollar/{version} {
-      allow read: if isFinanceRole() || isLoyalisAdmin() || roleIs('satker_head_loyalis');
+      allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerHeadLoyalis();
       allow create, update: if isFinanceRole();
       allow delete: if false;
       match /rows/{rowId} {
-        allow read: if isFinanceRole() || isLoyalisAdmin() || roleIs('satker_head_loyalis');
+        allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerHeadLoyalis();
         allow create, update: if isFinanceRole();
         allow delete: if false;
       }
     }
 
     match /SalaryMatrix_Functional/{version} {
-      allow read: if isFinanceRole() || isLoyalisAdmin() || roleIs('satker_head_loyalis');
+      allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerHeadLoyalis();
       allow create, update: if isFinanceRole();
       allow delete: if false;
       match /rows/{rowId} {
-        allow read: if isFinanceRole() || isLoyalisAdmin() || roleIs('satker_head_loyalis');
+        allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerHeadLoyalis();
         allow create, update: if isFinanceRole();
         allow delete: if false;
       }
     }
 
     match /SalaryMatrix_Kepangkatan/{version} {
-      allow read: if isFinanceRole() || isLoyalisAdmin() || roleIs('satker_head_loyalis');
+      allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerHeadLoyalis();
       allow create, update: if isFinanceRole();
       allow delete: if false;
       match /rows/{rowId} {
-        allow read: if isFinanceRole() || isLoyalisAdmin() || roleIs('satker_head_loyalis');
+        allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerHeadLoyalis();
         allow create, update: if isFinanceRole();
         allow delete: if false;
       }
     }
 
     match /SalaryMatrix_ExcessAttendance/{version} {
-      allow read: if isFinanceRole() || isLoyalisAdmin() || roleIs('satker_head_loyalis');
+      allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerHeadLoyalis();
       allow create, update: if isFinanceRole();
       allow delete: if false;
       match /rows/{rowId} {
-        allow read: if isFinanceRole() || isLoyalisAdmin() || roleIs('satker_head_loyalis');
+        allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerHeadLoyalis();
         allow create, update: if isFinanceRole();
         allow delete: if false;
       }
@@ -324,14 +424,12 @@ service cloud.firestore {
     // KJM (KJM_*), BanSos (BANSOS_*) and Bonus Triwulan (BONUS_TRIWULAN_*)
     // events are server-owned: only their own API routes write them.
     match /VakasiTambahan/{docId} {
-      allow read: if isFinanceRole() || roleIs('satker_head_loyalis');
-      allow create: if (isFinanceVerifier() || isSuperAdmin() ||
-        (roleIs('satker_head_loyalis') && headPageAllowed('vakasi_karyawan'))) && createsOpenPeriodRecord() &&
+      allow read: if isFinanceRole() || isSatkerHeadLoyalis();
+      allow create: if canSatkerWriteVakasi(true) && createsOpenPeriodRecord() &&
         !docId.matches('KJM_.*') && !docId.matches('BANSOS_.*') &&
         !docId.matches('BONUS_TRIWULAN_.*') && !docId.matches('BONUS_REKOMENDASI_.*') && !docId.matches('LPJ_PAYROLL_.*') &&
         !(request.resource.data.get('sourceKind', '') in ['kjm_import', 'bansos', 'bonus_triwulan', 'loyalis_referral', 'proposal_lpj_payroll']);
-      allow update: if (isFinanceVerifier() || isSuperAdmin() ||
-        (roleIs('satker_head_loyalis') && headPageAllowed('vakasi_karyawan'))) && updatesOpenPeriodRecord() &&
+      allow update: if canSatkerWriteVakasi(false) && updatesOpenPeriodRecord() &&
         !docId.matches('KJM_.*') && !docId.matches('BANSOS_.*') &&
         !docId.matches('BONUS_TRIWULAN_.*') && !docId.matches('BONUS_REKOMENDASI_.*') && !docId.matches('LPJ_PAYROLL_.*') &&
         !(resource.data.get('sourceKind', '') in ['kjm_import', 'bansos', 'bonus_triwulan', 'loyalis_referral', 'proposal_lpj_payroll']) &&
@@ -465,7 +563,7 @@ service cloud.firestore {
       allow read: if isFinanceRole() ||
         (roleIs('satker_head') && hasCategory('SATPAM')) ||
         (roleIs('ketua_shift_satpam') &&
-          resource.data.ketuaShiftId == profile().linkedEmployeeId);
+          ownsEmployee(resource.data.get('ketuaShiftId', '')));
       allow write: if false;
     }
 
@@ -527,8 +625,7 @@ service cloud.firestore {
     }
 
     match /LoyalisPresence/{docId} {
-      allow read: if isFinanceRole() || roleIs('satker_head_loyalis') ||
-        isLoyalisAdmin();
+      allow read: if isFinanceRole() || isLoyalisAdmin();
       allow create: if (isFinanceVerifier() || isSuperAdmin() ||
         isLoyalisAdmin()) && createsOpenPeriodRecord();
       allow update: if (isFinanceVerifier() || isSuperAdmin() ||
@@ -537,13 +634,13 @@ service cloud.firestore {
     }
 
     match /PelaporanKegiatan/{docId} {
-      allow read: if isFinanceRole() || roleIs('satker_head_loyalis');
+      allow read: if isFinanceRole() || isSatkerHeadLoyalis();
       // Retired standalone reporting workflow. Old tabs must not recreate its test data.
       allow create, update, delete: if false;
     }
 
     match /ProposalKegiatan/{docId} {
-      allow read: if isFinanceRole() || roleIs('satker_head_loyalis');
+      allow read: if isFinanceRole() || isSatkerHeadLoyalis();
       // The API derives the owner and checks the stored revision/status.
       // Older tabs must not take ownership or roll an approval back by autosaving.
       allow create, update: if false;
@@ -564,11 +661,11 @@ service cloud.firestore {
     match /ActivityReports/{reportId} {
       allow read: if isSuperAdmin() ||
         isFinanceVerifier() ||
-        (roleIs('satker_head') && hasCategory(resource.data.jobCategory)) ||
-        ownsEmployee(resource.data.employeeId) ||
+        (roleIs('satker_head') && hasCategory(resource.data.get('jobCategory', ''))) ||
+        ownsEmployee(resource.data.get('employeeId', '')) ||
         (
           roleIs('ketua_shift_satpam') &&
-          resource.data.ketuaShiftId == profile().linkedEmployeeId
+          ownsEmployee(resource.data.get('ketuaShiftId', ''))
         );
 
       // Submission/resubmission and SatKer review are server-only so employee
@@ -578,8 +675,8 @@ service cloud.firestore {
 
     match /ActivityReportRevisions/{revisionId} {
       allow read: if isSuperAdmin() ||
-        (roleIs('satker_head') && hasCategory(resource.data.snapshot.jobCategory)) ||
-        ownsEmployee(resource.data.employeeId);
+        (roleIs('satker_head') && hasCategory(resource.data.get('snapshot', {}).get('jobCategory', ''))) ||
+        ownsEmployee(resource.data.get('employeeId', ''));
       // Every revision is created once by the submission API and is immutable.
       allow create, update, delete: if false;
     }
@@ -590,10 +687,10 @@ service cloud.firestore {
 
     match /LoyalisPresenceCorrections/{requestId} {
       allow read: if isFinanceRole() || isLoyalisAdmin() ||
-        ownsEmployee(resource.data.employeeId);
+        ownsEmployee(resource.data.get('employeeId', ''));
       allow create: if roleIs('loyalis') &&
-        ownsEmployee(request.resource.data.employeeId) &&
-        request.resource.data.status == 'pending' &&
+        ownsEmployee(request.resource.data.get('employeeId', '')) &&
+        request.resource.data.get('status', '') == 'pending' &&
         !request.resource.data.keys().hasAny(['typeChangedFrom', 'typeChangedTo', 'typeChangedBy', 'typeChangedByName']) &&
         createsOpenPeriodRecord();
       allow update: if
@@ -603,19 +700,19 @@ service cloud.firestore {
         periodIsOpen(request.resource.data.get('period', '')) &&
         (
           resource.data.keys().hasAny(['period']) ||
-          request.resource.data.date == resource.data.date
+          request.resource.data.get('date', null) == resource.data.get('date', null)
         ) &&
         (
           (
             isLoyalisAdmin() &&
-            resource.data.status == 'pending' &&
-            request.resource.data.status in ['approved', 'rejected']
+            resource.data.get('status', '') == 'pending' &&
+            request.resource.data.get('status', '') in ['approved', 'rejected']
           ) ||
           (
-            ownsEmployee(resource.data.employeeId) &&
-            resource.data.status in ['pending', 'rejected'] &&
-            request.resource.data.employeeId == resource.data.employeeId &&
-            request.resource.data.status == 'pending' &&
+            ownsEmployee(resource.data.get('employeeId', '')) &&
+            resource.data.get('status', '') in ['pending', 'rejected'] &&
+            request.resource.data.get('employeeId', '') == resource.data.get('employeeId', '') &&
+            request.resource.data.get('status', '') == 'pending' &&
             !request.resource.data.diff(resource.data).affectedKeys().hasAny([
               'hiddenFromEmployee',
               'hiddenAt',
@@ -640,7 +737,7 @@ service cloud.firestore {
     // server-enforced.
     match /FacilityReports/{reportId} {
       allow read: if isSuperAdmin() || roleIs('satker_head') ||
-        ownsEmployee(resource.data.employeeId);
+        ownsEmployee(resource.data.get('employeeId', ''));
       allow write: if false;
     }
 
@@ -651,8 +748,7 @@ service cloud.firestore {
     }
 
     match /Settings/{docId} {
-      allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerRole() ||
-        isLoyalisAdmin();
+      allow read: if isFinanceRole() || isLoyalisAdmin() || isSatkerRole();
       allow create, update: if isSuperAdmin() || isLoyalisAdmin() ||
         (isFinanceVerifier() && docId in ['departments', 'signatures']);
       allow delete: if false;

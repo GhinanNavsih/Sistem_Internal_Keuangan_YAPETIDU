@@ -56,6 +56,12 @@ service firebase.storage {
         roleIs('finance_verifier');
     }
 
+    function isSatkerHeadLoyalis() {
+      return roleIs('satker_head_loyalis') ||
+        (roleIs('loyalis') && profile().get('satkerId', '') is string &&
+          profile().get('satkerId', '').size() > 0);
+    }
+
     // Payslips are written by the protected Admin API and served with
     // short-lived signed URLs. Direct client access is always denied.
     match /payslips/{allPaths=**} {
@@ -79,14 +85,14 @@ service firebase.storage {
 
     match /vakasi_reports/{period}/{filename} {
       allow read: if isFinance() || roleIs('satker_head') ||
-        roleIs('satker_head_loyalis');
+        isSatkerHeadLoyalis();
       allow create, update: if false;
       allow delete: if false;
     }
 
     // One receipt per locked header item on an expense-mode LPJ report.
     match /expense_report_receipts/{reportId}/{filename} {
-      allow read: if isFinance() || roleIs('satker_head_loyalis');
+      allow read: if isFinance() || isSatkerHeadLoyalis();
       allow create, update: if false;
       allow delete: if false;
     }
@@ -112,7 +118,6 @@ service firebase.storage {
     // the request API, which stores the token download URL on the request.
     match /ganti_libur/{employeeId}/{filename} {
       allow read: if isFinance() || isLoyalisAdmin() ||
-        roleIs('satker_head_loyalis') ||
         (hasActiveProfile() && profile().get('linkedEmployeeId', '') == employeeId);
       allow create, update: if false;
       allow delete: if false;
@@ -123,7 +128,7 @@ service firebase.storage {
     // the request API, which stores the token download URL on the request.
     match /paid_leave/{employeeId}/{filename} {
       allow read: if isFinance() || isLoyalisAdmin() ||
-        roleIs('satker_head') || roleIs('satker_head_loyalis') ||
+        roleIs('satker_head') ||
         (hasActiveProfile() && profile().get('linkedEmployeeId', '') == employeeId);
       allow create, update: if false;
       allow delete: if false;

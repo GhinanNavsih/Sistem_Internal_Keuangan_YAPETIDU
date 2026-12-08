@@ -1,6 +1,6 @@
 # Master Kepala SatKer
 
-A SatKer can have several Kepala SatKer accounts. Each account opens only the pages Super Admin switched on for it. Super Admin manages this on `/dashboard/users?view=master`, the **Master Kepala SatKer** view next to **Daftar Akun**. The API is `/api/admin/satker-master`, Super Admin only.
+A SatKer can have several Kepala SatKer or Karyawan Loyalis accounts. Each account opens only the SatKer pages Super Admin switched on for it; a Karyawan Loyalis (`loyalis`) account attached to a SatKer keeps its own Portal Karyawan access while gaining the checked SatKer pages. Super Admin manages this on `/dashboard/users?view=master`, the **Master Kepala SatKer** view next to **Daftar Akun**. The API is `/api/admin/satker-master`, Super Admin only.
 
 ## Pages per account
 
@@ -14,7 +14,7 @@ A SatKer can have several Kepala SatKer accounts. Each account opens only the pa
 
 | Role | Pages (key) |
 |---|---|
-| Kepala SatKer Loyalis | Vakasi Tambahan (`vakasi_karyawan`), Kegiatan SatKer (`kegiatan_satker`), Presensi Loyalis (`presensi_loyalis`), Keuangan SatKer (`keuangan_satker`), Surat-Menyurat (`surat_menyurat`), Reservasi Ruang (`reservasi_ruang`), Simulasi Perjalanan (`simulasi_perjalanan`), Interaksi Sosmed (`interaksi_sosmed`) |
+| Kepala SatKer Loyalis | Vakasi Tambahan (`vakasi_karyawan`), Kegiatan SatKer (`kegiatan_satker`), Keuangan SatKer (`keuangan_satker`), Surat-Menyurat (`surat_menyurat`), Reservasi Ruang (`reservasi_ruang`), Simulasi Perjalanan (`simulasi_perjalanan`), Interaksi Sosmed (`interaksi_sosmed`) |
 | Kepala SatKer Pekarya | Review Kegiatan (`review_kegiatan`, including the Pekarya dashboard), Rekap Uraian (`rekap_uraian`, including Kegiatan SPJ), Presensi Pekarya (`presensi_pekarya`), Kondisi Fasilitas (`kondisi_fasilitas`), Pre-Otorisasi (`pre_otorisasi`) |
 
 - **Which pages an account has.** The ticked pages are stored in `users/{uid}.allowedPages`. An account with no `allowedPages` has every page of its role, which is how every account worked before. Saving with all pages ticked deletes the field, so the account also gets pages added to the role later. At least one page must stay ticked. A role change deletes the field.
@@ -48,9 +48,11 @@ A SatKer can have several Kepala SatKer accounts. Each account opens only the pa
 
 | Action | What it does |
 |---|---|
-| `SET_PAGES` | Pages for one account (any Kepala SatKer) |
+| `SET_PAGES` | Pages for one account (any Kepala SatKer or SatKer-attached Karyawan Loyalis) |
 | `SAVE_SATKER` | Creates a SatKer, or renames it and saves its members' pages, with `expectedRevision` |
-| `MOVE_ACCOUNT` | Puts a Loyalis head into another SatKer |
+| `MOVE_ACCOUNT` | Moves a `satker_head_loyalis` or attaches/moves a `loyalis` account into a SatKer |
+| `REMOVE_ACCOUNT` | Detaches a `loyalis` member back to personal Portal Karyawan access only |
+| `CREATE_AND_ADD_LOYALIS` | Creates a new `loyalis` account for an active unlinked `Employees_Loyalis` employee and adds them to the SatKer |
 | `REGISTER_ACCOUNTS` | Registers heads made before Master SatKer |
 
 Every change writes a `FinancialAuditLogs` record: `USER_PAGES_UPDATED`, `SATKER_CREATED` / `SATKER_UPDATED`, `SATKER_MEMBER_MOVED` or `SATKER_REGISTERED`.
