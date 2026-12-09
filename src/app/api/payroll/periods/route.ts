@@ -22,6 +22,7 @@ import {
 } from '@/lib/payroll/calendar';
 import { isSatpamDutyPlanRequired } from '@/lib/payroll/satpamDutyPlan';
 import { validateMoneyFields } from '@/lib/payroll/domain';
+import { isLoyalisFinalPph21Period, readFinalPph21Inputs } from '@/lib/payroll/payrollTax';
 import {
   buildPayrollRoster,
   missingPayrollRosterEntries,
@@ -639,6 +640,18 @@ async function handlePeriodPost(
           );
         }
 
+        const loyalisById = new Map(loyalisEmployeesSnapshot.docs.map((document) => [document.id, document.data()]));
+        const missingFinalPph21 = roster.entries.filter(({ employeeId, employeeCollection }) => {
+          const slip = slipsByEmployeeId.get(employeeId);
+          return employeeCollection === 'Employees_Loyalis' && slip?.status === 'draft' &&
+            isLoyalisFinalPph21Period(loyalisById.get(employeeId), period) && !readFinalPph21Inputs(slip.finalPph21, period);
+        });
+        if (missingFinalPph21.length > 0) {
+          throw new HttpError(409, `${missingFinalPph21.length} slip Loyalis memerlukan rekonsiliasi PPh 21 masa pajak terakhir sebelum periode ditutup.`,
+            missingFinalPph21.map(({ employeeId, name }) => ({
+              employeeId, name: name || employeeId, message: 'Lengkapi rekonsiliasi pada bagian Pajak di slip.',
+            })));
+        }
         const enrollments = await transaction.get(adminDb.collection('KoperasiEnrollments').where('firstPayrollPeriod', '==', period));
         if (enrollments.docs.some(doc => doc.data().state !== 'completed')) throw new HttpError(409, 'Selesaikan pendaftaran Koperasi yang masih berlangsung sebelum menutup periode.');
         const invalidDrafts = periodSlipsSnapshot.docs.filter((document) => {

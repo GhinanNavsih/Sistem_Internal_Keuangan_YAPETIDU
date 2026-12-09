@@ -243,6 +243,7 @@ export async function GET(request: NextRequest) {
         earnings: finalized?.earnings ?? earnings,
         deductions: finalized?.deductions ?? deductions,
         ...(finalized ? { taxes: finalized.taxes ?? [] } : {}),
+        ...(finalized?.pph21Gross != null ? { pph21Gross: finalized.pph21Gross } : {}),
         ...(finalized?.bpjsContributions ? { bpjsContributions: finalized.bpjsContributions } : {}),
         presence: presenceAmounts,
         presenceInfo,

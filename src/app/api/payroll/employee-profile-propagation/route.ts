@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { emptyBpjsContributions } from '@/lib/payroll/bpjsContributionDetails';
 import { splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
 import { loadPeriodBpjsContributions } from '@/lib/server/bpjsContributions';
 import admin, { adminDb } from '@/lib/firebase-admin';
@@ -7,6 +8,8 @@ import {
   validateMoneyFields,
 } from '@/lib/payroll/domain';
 import {
+  calculateLoyalisPph21Gross,
+  isLoyalisFinalPph21Period,
   recalculateSlipAmounts,
   resolveEmployeePtkpStatus,
   savedTerPtkpStatus,
@@ -267,9 +270,17 @@ export async function POST(request: NextRequest) {
         const ptkpStatus = isLoyalis && usesAutomaticLoyalisTer(periodToken)
           ? resolveEmployeePtkpStatus(raw, periodToken)
           : undefined;
-        const taxProfileChanged = ptkpStatus !== undefined && savedTerPtkpStatus(before) !== ptkpStatus;
+        const taxProfileChanged = ptkpStatus !== undefined && (isLoyalisFinalPph21Period(raw, periodToken)
+          ? before?.taxMethod !== 'pph21_final' || before?.ptkpStatus !== (before?.finalPph21?.ptkpStatus ?? ptkpStatus)
+          : savedTerPtkpStatus(before) !== ptkpStatus);
+        const taxBasis = ptkpStatus === undefined ? null : calculateLoyalisPph21Gross(earningsMerge.merged, {
+          deductions: deductionsMerge.merged, bpjs: contribution,
+        });
+        const taxBasisChanged = taxBasis !== null && (taxBasis.pph21Gross !== before?.pph21Gross ||
+          taxBasis.pph21BpjsPending !== before?.pph21BpjsPending ||
+          taxBasis.pph21BpjsEstimated !== before?.pph21BpjsEstimated);
 
-        if (changes.length === 0 && !taxProfileChanged) {
+        if (changes.length === 0 && !taxProfileChanged && !taxBasisChanged) {
           return {
             period: periodToken,
             outcome: 'unchanged' as PropagationOutcome,
@@ -309,7 +320,7 @@ export async function POST(request: NextRequest) {
           before,
           earningsMerge.merged,
           deductionsMerge.merged,
-          ptkpStatus ? { employee: raw, period: periodToken, ptkpStatus } : undefined,
+          ptkpStatus ? { employee: raw, period: periodToken, ptkpStatus, bpjs: contribution } : undefined,
         );
         const timestamp = admin.firestore.FieldValue.serverTimestamp();
         const after = {
@@ -318,6 +329,9 @@ export async function POST(request: NextRequest) {
           period: periodKey,
           status: 'draft',
           ...amounts,
+          ...(ptkpStatus ? {
+            bpjsContributions: { ...(contribution ?? emptyBpjsContributions(periodToken)), period: periodToken },
+          } : {}),
           revision: Number(before?.revision || 0) + 1,
           generatedAt: before?.generatedAt || timestamp,
           updatedAt: timestamp,

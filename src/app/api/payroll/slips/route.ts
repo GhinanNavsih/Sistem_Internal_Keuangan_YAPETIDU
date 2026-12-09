@@ -1,5 +1,6 @@
 import { referralRecoveriesForSlip, assertReferralDeductions, referralEarningForSlip, assertReferralEarning } from '@/lib/server/loyalisReferralPayroll';
 import { createHash } from 'node:crypto';
+import { emptyBpjsContributions } from '@/lib/payroll/bpjsContributionDetails';
 import { splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
 import { loadPeriodBpjsContributions } from '@/lib/server/bpjsContributions';
 import { NextRequest } from 'next/server';
@@ -28,6 +29,8 @@ import {
   describeTaxIneligibility,
   hasTerTax,
   isPtkpStatus,
+  isLoyalisFinalPph21Period,
+  readFinalPph21Inputs,
   resolveAutomaticLoyalisTaxState,
   resolveEmployeePtkpStatus,
   resolveSlipTaxes,
@@ -109,6 +112,7 @@ interface PayrollCommand {
   taxApplied?: boolean;
   taxMethod?: 'ter' | 'legacy_5pct';
   ptkpStatus?: PtkpStatus;
+  finalPph21?: unknown;
   paymentBatchId?: string;
   bankReference?: string;
 }
@@ -151,6 +155,9 @@ function parseCommand(raw: unknown): PayrollCommand {
   if (command.expectedRevision !== undefined && command.expectedRevision !== null &&
     (typeof command.expectedRevision !== 'number' || !Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 0)) {
     throw new HttpError(400, 'Revisi draf tidak valid.');
+  }
+  if (command.finalPph21 !== undefined && (command.action !== 'save_draft' || command.expectedRevision === undefined)) {
+    throw new HttpError(400, 'Simpan rekonsiliasi PPh 21 pada revisi draf yang telah ditinjau.');
   }
   return command as PayrollCommand;
 }
@@ -364,6 +371,11 @@ export async function POST(request: NextRequest) {
             ptkpStatus: before.ptkpStatus,
             terCategory: before.terCategory,
             terRate: before.terRate,
+            pph21Gross: before.pph21Gross,
+            pph21BpjsPending: before.pph21BpjsPending,
+            pph21BpjsEstimated: before.pph21BpjsEstimated,
+            finalPph21: before.finalPph21,
+            bpjsContributions: before.bpjsContributions,
             revision: Number(before.revision || 0),
           } : {}),
         };
@@ -834,15 +846,26 @@ export async function POST(request: NextRequest) {
               );
             }
           }
-          const autoLoyalisTax = !blueEmployeeSnapshot.exists && loyalisEmployeeSnapshot.exists
-            ? resolveAutomaticLoyalisTaxState({ employee: loyalisEmployeeSnapshot.data(), period: command.period }, earnings)
+          const isLoyalis = !blueEmployeeSnapshot.exists && loyalisEmployeeSnapshot.exists;
+          const finalPph21 = effectiveCommand.finalPph21 === undefined
+            ? before?.finalPph21 : readFinalPph21Inputs(effectiveCommand.finalPph21, command.period);
+          if (effectiveCommand.finalPph21 !== undefined &&
+              (!isLoyalis || !isLoyalisFinalPph21Period(loyalisEmployeeSnapshot.data(), command.period) ||
+                (effectiveCommand.finalPph21 !== null && !finalPph21))) {
+            throw new HttpError(400, 'Data PPh 21 masa pajak terakhir tidak valid untuk slip ini.');
+          }
+          const autoLoyalisTax = isLoyalis
+            ? resolveAutomaticLoyalisTaxState({
+              employee: loyalisEmployeeSnapshot.data(), period: command.period, bpjs: contribution, finalPph21,
+            }, earnings, deductions)
             : null;
           const isTerTax =
             effectiveCommand.taxMethod === 'ter' ||
             before?.taxMethod === 'ter' ||
             hasTerTax(before?.taxes);
 
-          let taxState: ReturnType<typeof resolveTerSlipTaxState> |
+          let taxState: NonNullable<ReturnType<typeof resolveAutomaticLoyalisTaxState>> |
+            ReturnType<typeof resolveTerSlipTaxState> |
             { taxes: MoneyField[]; taxApplied: boolean; taxMethod?: 'legacy_5pct' };
           if (autoLoyalisTax) {
             taxState = autoLoyalisTax;
@@ -876,6 +899,11 @@ export async function POST(request: NextRequest) {
             earnings,
             deductions,
             ...taxState,
+            ...(autoLoyalisTax ? {
+              bpjsContributions: {
+                ...(contribution ?? emptyBpjsContributions(autoPeriod)), period: autoPeriod,
+              },
+            } : {}),
             ...totals,
             revision: Number(before?.revision || 0) + 1,
             generatedAt: before?.generatedAt || now,
@@ -1097,6 +1125,11 @@ export async function POST(request: NextRequest) {
               ptkpStatus: after.ptkpStatus,
               terCategory: after.terCategory,
               terRate: after.terRate,
+              pph21Gross: after.pph21Gross,
+              pph21BpjsPending: after.pph21BpjsPending,
+              pph21BpjsEstimated: after.pph21BpjsEstimated,
+              finalPph21: after.finalPph21,
+              bpjsContributions: after.bpjsContributions,
             }
           : {}),
         ...(isDraftWriteAction(command.action) && koperasiInstallmentPlan

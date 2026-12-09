@@ -10,11 +10,13 @@ import {
   type BpjsContributionProfile,
 } from '@/lib/payroll/bpjsContributionDetails';
 import { employeeInPayrollPeriod } from '@/lib/employeeConversion';
-import { isImmutablePayrollStatus, readPayrollSlipLedger, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
+import { isImmutablePayrollStatus, readPayrollSlipLedger, validateMoneyFields, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
+import { splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
+import { recalculateSlipAmounts, savedTerPtkpStatus, usesAutomaticLoyalisTer } from '@/lib/payroll/payrollTax';
 import { canEditEmployeeProfiles, canVerifyPayroll, EMPLOYEE_PROFILE_EDITOR_ROLES } from '@/lib/payroll/roles';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole } from '@/lib/server/auth';
-import { jakartaToday } from '@/lib/server/payrollPeriod';
+import { isPeriodClosed, jakartaToday } from '@/lib/server/payrollPeriod';
 import {
   BPJS_CONTRIBUTION_COLLECTIONS,
   bpjsContributionQuery,
@@ -50,12 +52,14 @@ function assertPayrollEmployee(target: ReturnType<typeof readTarget>, employee: 
 function readProfile(
   target: ReturnType<typeof readTarget>,
   snapshot?: FirebaseFirestore.QueryDocumentSnapshot,
+  canConfirmTaxFunding = false,
 ): BpjsContributionProfile {
   const updated = snapshot?.updateTime;
   return {
     period: target.period,
     details: readBpjsContributionSource(snapshot, target.employee) ?? emptyBpjsContributions(target.period),
     revision: snapshot && updated ? snapshot.id + '/' + updated.seconds + '.' + updated.nanoseconds : null,
+    canConfirmTaxFunding,
   };
 }
 
@@ -76,6 +80,17 @@ function readDetails(value: Partial<BpjsContributionDetails> | undefined, period
     jkk: readAmount(value.employment?.jkk), jkm: readAmount(value.employment?.jkm),
     jht: readAmount(value.employment?.jht), jp: readAmount(value.employment?.jp),
   };
+  const employerPaidRetirement = value.employerPaidRetirement === undefined ? undefined : {
+    jht: readAmount(value.employerPaidRetirement?.jht),
+    jp: readAmount(value.employerPaidRetirement?.jp),
+  };
+  for (const key of ['jht', 'jp'] as const) {
+    const paid = employerPaidRetirement?.[key];
+    const total = employment[key];
+    if (paid != null && (total === null || paid > total)) {
+      throw new HttpError(400, 'Porsi pemberi kerja yang dikonfirmasi harus sesuai dengan total iuran JHT dan JP.');
+    }
+  }
   const healthShares = {
     employer: readAmount(value.healthShares?.employer),
     employee: readAmount(value.healthShares?.employee),
@@ -94,6 +109,7 @@ function readDetails(value: Partial<BpjsContributionDetails> | undefined, period
     employment: { ...employment, total: totalContributionAmounts(employment) },
     healthShares,
     healthTotal,
+    ...(employerPaidRetirement ? { employerPaidRetirement } : {}),
     jkp: value.jkp,
   };
 }
@@ -121,7 +137,7 @@ export async function GET(request: NextRequest) {
     }
     assertPayrollEmployee(target, employee);
     const source = await bpjsContributionQuery(target.employee, target.period).get();
-    const profile = readProfile(target, source.docs[0]);
+    const profile = readProfile(target, source.docs[0], finance && target.collar === 'loyalis');
     return respond(target.profileView ? profile : { details: profile.details });
   } catch (error) {
     return errorResponse(error);
@@ -138,19 +154,54 @@ export async function POST(request: NextRequest) {
       (body.revision !== null && typeof body.revision !== 'string')) {
       throw new HttpError(400, 'Periode atau versi rincian iuran tidak valid. Muat ulang data karyawan.');
     }
-    const details = readDetails(body.details, target.period);
+    const canConfirmTaxFunding = canVerifyPayroll(actor.role) && target.collar === 'loyalis';
+    if (body.details?.employerPaidRetirement !== undefined && !canConfirmTaxFunding) {
+      throw new HttpError(403, 'Hanya petugas payroll yang dapat mengonfirmasi porsi pemberi kerja untuk pajak Loyalis.');
+    }
     const audit = newFinancialAuditRef();
     const ref = target.employee.collection('BpjsContributions').doc(target.period);
 
     await adminDb.runTransaction(async (tx) => {
-      const employee = await tx.get(target.employee);
+      const [employee, period, slip] = await tx.getAll(
+        target.employee, adminDb.collection('PayrollPeriods').doc(target.period), target.slip,
+      );
       assertPayrollEmployee(target, employee);
       const eligible = await tx.get(bpjsContributionQuery(target.employee, target.period));
       const existing = eligible.docs[0];
       const before = readProfile(target, existing);
+      const details = readDetails({
+        ...body.details,
+        employerPaidRetirement: body.details?.employerPaidRetirement ?? before.details.employerPaidRetirement,
+      }, target.period);
       if (existing?.id === target.period && isDeepStrictEqual(existing.get('profileDetails'), details)) return;
       if (before.revision !== body.revision) {
         throw new HttpError(409, 'Rincian iuran telah berubah. Muat ulang data karyawan sebelum menyimpan.');
+      }
+      const taxFundingChanged = !isDeepStrictEqual(before.details.employerPaidRetirement, details.employerPaidRetirement);
+      const draft = slip.data() as PayrollSlipStateDocument | undefined;
+      if (taxFundingChanged && draft?.status === 'draft' && !isPeriodClosed(period.data()) &&
+          target.collar === 'loyalis' && usesAutomaticLoyalisTer(target.period)) {
+        const earnings = splitSocialAllowanceEarnings(validateMoneyFields(draft.earnings, 'earnings'), details);
+        const deductions = validateMoneyFields(draft.deductions, 'deductions');
+        const amounts = recalculateSlipAmounts(draft, earnings, deductions, {
+          employee: employee.data(), period: target.period, ptkpStatus: savedTerPtkpStatus(draft), bpjs: details,
+        });
+        const updated = {
+          ...amounts,
+          bpjsContributions: { ...details, period: target.period },
+          revision: Number(draft.revision || 0) + 1,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedBy: actor.uid,
+        };
+        tx.update(target.slip, updated);
+        tx.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, {
+          action: 'UPDATE_LOYALIS_PPH21_BPJS',
+          entityType: 'PayrollSlipState',
+          entityId: target.slip.id,
+          reason: 'Konfirmasi porsi iuran pemberi kerja untuk PPh 21 Loyalis.',
+          before: draft,
+          after: { ...draft, ...updated },
+        }));
       }
       tx.set(ref, {
         schemaVersion: 1,
@@ -172,7 +223,7 @@ export async function POST(request: NextRequest) {
       }));
     });
     const eligible = await bpjsContributionQuery(target.employee, target.period).get();
-    return respond(readProfile(target, eligible.docs[0]));
+    return respond(readProfile(target, eligible.docs[0], canConfirmTaxFunding));
   } catch (error) {
     return errorResponse(error);
   }
