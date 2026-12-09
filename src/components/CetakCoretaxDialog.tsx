@@ -22,6 +22,7 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { isLoyalisFinalPph21Period } from '@/lib/payroll/payrollTax';
 import {
   generateCoretaxBpmpXml,
   generateCoretaxBpmpExcel,
@@ -58,6 +59,7 @@ interface CetakCoretaxDialogProps {
     earnings: { label: string; amount: number }[];
     deductions: { label: string; amount: number }[];
     taxes?: { label: string; amount: number }[];
+    pph21Gross?: number;
   };
 }
 
@@ -140,9 +142,13 @@ export default function CetakCoretaxDialog({
   const periodKey = `${year}_${String(month).padStart(2, '0')}`;
 
   // Build rows from employees and current fresh slip calculations
+  const eligibleEmployees = useMemo(() => employees
+    .filter((emp) => emp.isActive || isImmutablePayrollStatus(slipStates[emp.id]?.status)), [employees, slipStates]);
+  const monthlyEmployees = useMemo(() => eligibleEmployees.filter((emp) =>
+    payrollCollar !== 'loyalis' || (slipStates[emp.id]?.taxMethod !== 'pph21_final' && !isLoyalisFinalPph21Period(emp.raw, periodKey))),
+  [eligibleEmployees, payrollCollar, periodKey, slipStates]);
   const allRows: CoretaxBpmpRow[] = useMemo(() => {
-    return employees
-      .filter((emp) => emp.isActive || isImmutablePayrollStatus(slipStates[emp.id]?.status))
+    return monthlyEmployees
       .map((emp, index) => {
         const tax = resolveCoretaxWithholding(emp.raw, periodKey, getFreshSlipData(emp), slipStates[emp.id]);
 
@@ -163,7 +169,7 @@ export default function CetakCoretaxDialog({
           gender,
         };
       });
-  }, [employees, getFreshSlipData, periodKey, slipStates]);
+  }, [monthlyEmployees, getFreshSlipData, periodKey, slipStates]);
 
   // Filtered rows for export
   const exportRows = useMemo(() => {
@@ -192,6 +198,7 @@ export default function CetakCoretaxDialog({
   };
 
   const handleDownloadXml = () => {
+    if (exportParams.rows.length === 0) return;
     try {
       const xmlString = generateCoretaxBpmpXml(exportParams);
       const blob = new Blob([xmlString], { type: 'application/xml;charset=utf-8' });
@@ -211,6 +218,7 @@ export default function CetakCoretaxDialog({
   };
 
   const handleDownloadExcel = () => {
+    if (exportParams.rows.length === 0) return;
     try {
       const wb = generateCoretaxBpmpExcel(exportParams);
       const filename = `Coretax_BPMP_${periodKey}_${payrollCollar}_${filterMode}.xlsx`;
@@ -251,6 +259,11 @@ export default function CetakCoretaxDialog({
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 text-slate-700">
+          {monthlyEmployees.length < eligibleEmployees.length && (
+            <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              {eligibleEmployees.length - monthlyEmployees.length} pegawai berada di masa pajak terakhir dan dilaporkan menggunakan BPA1 di Coretax.
+            </p>
+          )}
           {/* Summary Metric Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">

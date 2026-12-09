@@ -36,17 +36,22 @@ import { PekaryaSlipPreview } from '@/lib/payroll/pekaryaSlipPreview';
 import { PayrollStatus, isImmutablePayrollStatus } from '@/lib/payroll/domain';
 import {
   PAYROLL_TAX_THRESHOLD,
+  PTKP_TO_TER_CATEGORY,
+  calculateFinalPph21,
   calculateTaxBase,
   describeTaxIneligibility,
   formatTerRatePercent,
   hasTerTax,
   isTaxableBase,
+  isLoyalisFinalPph21Period,
   normalizeTaxFields,
+  readFinalPph21Inputs,
   resolveSlipTaxDetails,
   resolveSlipTaxes,
   resolveTaxSelection,
   savedTerPtkpStatus,
   usesAutomaticLoyalisTer,
+  type FinalPph21Inputs,
 } from '@/lib/payroll/payrollTax';
 import { canOperatePayments, canVerifyPayroll, type UserRole } from '@/lib/payroll/roles';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
@@ -76,10 +81,14 @@ export interface SlipState {
   taxes?: PaySlipField[];
   /** The stored selection, which survives a period spent under the threshold. */
   taxApplied?: boolean;
-  taxMethod?: 'ter' | 'legacy_5pct';
+  taxMethod?: 'ter' | 'legacy_5pct' | 'pph21_final';
+  finalPph21?: FinalPph21Inputs;
   ptkpStatus?: string;
   terCategory?: string;
   terRate?: number;
+  pph21Gross?: number;
+  pph21BpjsPending?: boolean;
+  pph21BpjsEstimated?: boolean;
   generatedAt?: string;
   lockedAt?: string;
   verifiedAt?: string;
@@ -112,6 +121,7 @@ interface PaySlipDialogProps {
       expectedRevision?: number | null;
       taxMethod?: 'ter' | 'legacy_5pct';
       ptkpStatus?: string;
+      finalPph21?: FinalPph21Inputs;
     },
   ) => Promise<SlipState | void>;
   onVerifyAndLock: (employeeId: string, reason: string) => Promise<void>;
@@ -169,6 +179,16 @@ const parseDotsToNumber = (val: string): number => {
   const clean = val.replace(/\./g, '').replace(/[^0-9]/g, '');
   return Number(clean) || 0;
 };
+
+const finalPph21Fields = [
+  { key: 'monthsWorked', label: 'Jumlah bulan bekerja dalam tahun pajak', max: 12 },
+  { key: 'priorGross', label: 'Bruto PPh 21 sebelum masa terakhir' },
+  { key: 'retirementContributions', label: 'Iuran pensiun dan hari tua yang dibayar pegawai setahun' },
+  { key: 'eligibleZakat', label: 'Zakat atau sumbangan wajib yang memenuhi ketentuan setahun' },
+  { key: 'priorWithholding', label: 'PPh 21 yang sudah dipotong sebelum masa terakhir' },
+] as const;
+
+type FinalPph21Form = Partial<Record<keyof FinalPph21Inputs, string>>;
 
 /**
  * The builders live in @/lib/payroll/slipBuilders so the propagation API route
@@ -270,6 +290,8 @@ export default function PaySlipDialog({
   const initializedSession = useRef<string | null>(null);
   const reviewedRevision = useRef<number | null>(null);
   const sessionKey = open && employee ? `${periodToken}:${employee.employeeId || employee.id}` : null;
+  const [finalPph21Form, setFinalPph21Form] = useState<{ session: string | null; fields: FinalPph21Form }>();
+  const finalFormEdited = finalPph21Form?.session === sessionKey;
   const employeeId = employee?.employeeId || employee?.id;
   const shouldLoadContributions = Boolean(sessionKey) && !isImmutablePayrollStatus(slipState?.status) &&
     periodToken >= BPJS_CONTRIBUTION_START_PERIOD && canVerifyPayroll(actorRole);
@@ -296,14 +318,14 @@ export default function PaySlipDialog({
 
   // Initialize fields and snapshots when dialog opens
   useEffect(() => {
-    if (!open || !employee) { initializedSession.current = null; return; }
+    if (!open || !employee) { initializedSession.current = null; setFinalPph21Form(undefined); return; }
     const revision = slipState ? (slipState.revision ?? 0) : null;
     if (initializedSession.current === sessionKey) {
       const justLocked = isImmutablePayrollStatus(slipState?.status) &&
         (localStatus !== slipState?.status || revision !== reviewedRevision.current);
       const newerDraft = automaticLoyalisTer && revision !== null &&
         revision > (reviewedRevision.current ?? -1);
-      const pristine = !compareOpen && !savingRef.current && !refreshingRef.current &&
+      const pristine = !compareOpen && !finalFormEdited && !savingRef.current && !refreshingRef.current &&
         taxApplied === snapshotTaxApplied &&
         JSON.stringify(earnings) === JSON.stringify(snapshotEarnings) &&
         JSON.stringify(deductions) === JSON.stringify(snapshotDeductions);
@@ -386,6 +408,7 @@ export default function PaySlipDialog({
   }, [
     open,
     automaticLoyalisTer,
+    finalFormEdited,
     sessionKey,
     periodToken,
     employee,
@@ -463,7 +486,15 @@ export default function PaySlipDialog({
   const totalDeductions = deductions.reduce((sum, d) => sum + d.amount, 0);
 
   const showSavedTax = activeTab === 'loyalis' && isImmutablePayrollStatus(slipState?.status);
-  const isTerTax = Boolean(
+  const isFinalPph21 = activeTab === 'loyalis' && (showSavedTax
+    ? slipState?.taxMethod === 'pph21_final' : isLoyalisFinalPph21Period(employee, periodToken));
+  const finalFields = finalPph21Form?.session === sessionKey ? finalPph21Form.fields
+    : (Object.fromEntries(Object.entries(slipState?.finalPph21 ?? {}).map(([key, value]) => [key, String(value)])) as FinalPph21Form);
+  const finalInputs = readFinalPph21Inputs({
+    ptkpStatus: finalFields.ptkpStatus,
+    ...Object.fromEntries(finalPph21Fields.map(({ key }) => [key, finalFields[key] ? Number(finalFields[key]) : undefined])),
+  }, periodToken);
+  const isTerTax = !isFinalPph21 && Boolean(
     automaticLoyalisTer ||
     slipState?.taxMethod === 'ter' ||
     hasTerTax(slipState?.taxes) ||
@@ -473,26 +504,30 @@ export default function PaySlipDialog({
   const terDetails = useMemo(() => {
     return resolveSlipTaxDetails(
       employee, earnings, periodToken, automaticLoyalisTer ? savedTerPtkpStatus(slipState) : undefined,
+      automaticLoyalisTer ? { deductions, bpjs: socialDetails ?? slipState?.bpjsContributions } : undefined,
     );
-  }, [employee, earnings, periodToken, automaticLoyalisTer, slipState]);
+  }, [employee, earnings, deductions, periodToken, automaticLoyalisTer, slipState, socialDetails]);
+  const finalTax = isFinalPph21 && finalInputs
+    ? calculateFinalPph21(showSavedTax ? slipState?.pph21Gross ?? terDetails.gross : terDetails.gross, finalInputs)
+    : null;
 
   // Gaji Bersih before tax — both the figure the tax is charged on (legacy) and base display
   const taxBase = calculateTaxBase(earnings, deductions);
   const taxes = showSavedTax
     ? normalizeTaxFields(slipState?.taxes)
-    : isTerTax
+    : isFinalPph21 ? finalTax?.taxes ?? [] : isTerTax
       ? terDetails.taxes
       : resolveSlipTaxes(earnings, deductions, taxApplied);
   const totalTax = taxes.reduce((sum, t) => sum + t.amount, 0);
   const netSalary = totalEarnings - totalDeductions - totalTax;
-  const effectiveTaxApplied = isTerTax ? terDetails.taxApplied : taxApplied;
+  const effectiveTaxApplied = isFinalPph21 ? taxes.length > 0 : isTerTax ? terDetails.taxApplied : taxApplied;
   const taxEligible = isTerTax ? terDetails.taxAmount > 0 : isTaxableBase(taxBase);
   const taxIneligibilityReason = isTerTax ? null : describeTaxIneligibility(taxBase);
   const canManageTax = canVerifyPayroll(actorRole);
   // Locking reads the tax off the *saved* slip, so an un-saved toggle would be
   // silently discarded at the moment it matters most.
   const savedTaxApplied = resolveTaxSelection(slipState);
-  const taxSelectionUnsaved = isTerTax ? false : taxApplied !== savedTaxApplied;
+  const taxSelectionUnsaved = isTerTax || isFinalPph21 ? false : taxApplied !== savedTaxApplied;
 
   // ─── Actions ──────────────────────────────────────────────────
 
@@ -500,6 +535,7 @@ export default function PaySlipDialog({
     setEarnings(snapshotEarnings);
     setDeductions(snapshotDeductions);
     setTaxApplied(snapshotTaxApplied);
+    setFinalPph21Form(undefined);
     onOpenChange(false);
   };
 
@@ -543,6 +579,10 @@ export default function PaySlipDialog({
 
   const handleSimpan = async () => {
     if (!employee || localIsLocked || newSlipBlocked || savingRef.current || refreshingRef.current) return;
+    if (isFinalPph21 && finalFormEdited && !finalInputs) {
+      setSaveError('Lengkapi data PPh 21 masa pajak terakhir. Masukkan 0 jika tidak ada nilai.');
+      return;
+    }
     savingRef.current = true;
     setSaving(true);
     setSaveError('');
@@ -558,9 +598,11 @@ export default function PaySlipDialog({
         effectiveTaxApplied,
         {
           expectedRevision: reviewedRevision.current,
+          ...(isFinalPph21 && finalFormEdited && finalInputs ? { finalPph21: finalInputs } : {}),
           ...(isTerTax && !automaticLoyalisTer ? { taxMethod: 'ter', ptkpStatus: terDetails.ptkpStatus } : {}),
         },
       );
+      setFinalPph21Form(undefined);
       onOpenChange(false);
     } catch (err) {
       console.error("Gagal menyimpan slip:", err);
@@ -891,6 +933,36 @@ export default function PaySlipDialog({
                     )}
                   </div>
 
+                  {isFinalPph21 && !localIsLocked && canManageTax && (
+                    <fieldset disabled={saving || refreshLoading} className="mb-3 grid gap-2 rounded-md border border-amber-200 p-3">
+                      <legend className="text-xs font-semibold text-amber-800">Rekonsiliasi PPh 21 masa pajak terakhir</legend>
+                      <label className="space-y-1 text-xs">
+                        <span>Status PTKP tahun pajak</span>
+                        <select className="h-8 w-full rounded-md border bg-white px-2" value={finalFields.ptkpStatus ?? ''}
+                          onChange={(event) => setFinalPph21Form({ session: sessionKey, fields: { ...finalFields, ptkpStatus: event.target.value } })}>
+                          <option value="">Pilih status PTKP</option>
+                          {Object.keys(PTKP_TO_TER_CATEGORY).map((status) => <option key={status}>{status}</option>)}
+                        </select>
+                      </label>
+                      {finalPph21Fields.map(({ key, label }) => (
+                        <label key={key} className="space-y-1 text-xs">
+                          <span>{label}</span>
+                          <Input type="number" step="1" min={key === 'monthsWorked' ? 1 : 0}
+                            max={key === 'monthsWorked' ? Number(periodToken.slice(5, 7)) : 1_000_000_000_000}
+                            value={finalFields[key] ?? ''}
+                            onChange={(event) => setFinalPph21Form({ session: sessionKey, fields: { ...finalFields, [key]: event.target.value } })} />
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
+                  {isFinalPph21 && (
+                    <div className="mb-2 space-y-1 text-xs text-amber-900">
+                      <p>Bruto PPh 21 bulan ini {formatIDR(showSavedTax ? slipState?.pph21Gross ?? terDetails.gross : terDetails.gross)}</p>
+                      {finalTax
+                        ? <p>PPh 21 setahun {formatIDR(finalTax.annualTax)}. Pemotongan sebelumnya {formatIDR(finalInputs!.priorWithholding)}.</p>
+                        : <p>Rekonsiliasi tahunan menunggu data penghasilan dan pemotongan dari BAK.</p>}
+                    </div>
+                  )}
                   {taxes.length > 0 ? (
                     <div className="space-y-2">
                       {taxes.map((item, idx) => (
@@ -906,23 +978,36 @@ export default function PaySlipDialog({
                           </div>
                         </div>
                       ))}
-                      {!showSavedTax && <p className="text-[11px] text-amber-700/80 leading-relaxed">
+                      {!showSavedTax && !isFinalPph21 && <p className="text-[11px] text-amber-700/80 leading-relaxed">
                         {isTerTax
-                          ? `Dihitung otomatis berdasarkan PP No. 58/2023 (TER ${terDetails.terCategory} • tarif ${formatTerRatePercent(terDetails.terRate)}) dari penghasilan bruto ${formatIDR(totalEarnings)}.`
+                          ? `Dihitung otomatis berdasarkan PP No. 58/2023 (TER ${terDetails.terCategory} • tarif ${formatTerRatePercent(terDetails.terRate)}) dari penghasilan bruto PPh 21 ${formatIDR(terDetails.gross)}.`
                           : `5% dari gaji bersih ${formatIDR(taxBase)} sebelum pajak. Nominal mengikuti perubahan uraian dan potongan secara otomatis.`}
                       </p>}
                     </div>
-                  ) : (
+                  ) : (!isFinalPph21 || finalTax) && (
                     <p className="text-[11px] text-slate-400 italic">
-                      {showSavedTax
+                      {isFinalPph21 || showSavedTax
                         ? 'Tidak ada pemotongan pajak.'
                         : isTerTax
-                        ? `Tidak ada pemotongan pajak — penghasilan bruto ${formatIDR(totalEarnings)} masih di bawah batas kena pajak TER Kategori ${terDetails.terCategory} (tarif 0%).`
+                        ? `Penghasilan bruto PPh 21 ${formatIDR(terDetails.gross)} dikenai tarif TER Kategori ${terDetails.terCategory} sebesar 0%.`
                         : taxApplied
                           ? `Ditandai kena pajak, tetapi gaji bersih ${formatIDR(taxBase)} masih di bawah ${formatIDR(PAYROLL_TAX_THRESHOLD)}. Penandaan tetap tersimpan dan pajak kembali dihitung bila gaji bersih mencapai batas.`
                           : taxEligible
                             ? 'Belum dikenakan pajak penghasilan.'
                             : `Tidak dikenakan pajak — gaji bersih di bawah ${formatIDR(PAYROLL_TAX_THRESHOLD)}.`}
+                    </p>
+                  )}
+                  {showSavedTax && !isFinalPph21 && slipState?.pph21Gross !== undefined && (
+                    <p className="text-xs text-slate-600">Penghasilan Bruto PPh 21 {formatIDR(slipState.pph21Gross)}</p>
+                  )}
+                  {(showSavedTax ? slipState?.pph21BpjsEstimated : terDetails.pph21BpjsEstimated) && (
+                    <p className="text-xs text-slate-600">
+                      PPh 21 menggunakan estimasi porsi standar pemberi kerja untuk iuran JHT atau JP.
+                    </p>
+                  )}
+                  {(showSavedTax ? slipState?.pph21BpjsPending : terDetails.pph21BpjsPending) && (
+                    <p className="text-xs text-amber-800">
+                      Sebagian iuran BPJS belum cocok dengan rincian slip dan masih termasuk dalam bruto PPh 21.
                     </p>
                   )}
 
@@ -940,7 +1025,7 @@ export default function PaySlipDialog({
               <div className="flex justify-between items-center">
                 <div>
                   <p className="text-xs text-indigo-500 font-medium uppercase tracking-wider mb-0.5">Gaji Bersih</p>
-                  <p className="text-2xl font-bold text-indigo-700 tabular-nums">{formatIDR(netSalary)}</p>
+                  <p className="text-2xl font-bold text-indigo-700 tabular-nums">{isFinalPph21 && !finalTax ? 'Menunggu PPh 21' : formatIDR(netSalary)}</p>
                 </div>
                 <div className="text-right text-xs text-slate-500 space-y-0.5">
                   <p className="flex items-center justify-end gap-1">
@@ -1052,7 +1137,7 @@ export default function PaySlipDialog({
                   <Landmark className="w-4 h-4 mr-2 text-amber-600 shrink-0" />
                   <span>PPh 21: TER {terDetails.terCategory} ({formatTerRatePercent(terDetails.terRate)})</span>
                 </div>
-              ) : canManageTax && !localIsLocked ? (
+              ) : !isFinalPph21 && canManageTax && !localIsLocked ? (
                 <Button
                   type="button"
                   variant="outline"

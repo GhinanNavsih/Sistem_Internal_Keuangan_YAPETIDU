@@ -58,7 +58,7 @@ import {
   recalculateSlipTaxes,
   extractTerCategoryFromTaxes,
   formatTerRatePercent,
-  resolveSlipTaxDetails,
+  resolveAutomaticLoyalisTaxState,
   savedTerPtkpStatus,
   usesAutomaticLoyalisTer,
 } from '@/lib/payroll/payrollTax';
@@ -1388,7 +1388,10 @@ export default function EmployeePayslipPage() {
         );
         if (savedSlip?.status === 'draft' && isLoyalis) {
           setCalculatedTaxes(usesAutomaticLoyalisTer(periodToken)
-            ? resolveSlipTaxDetails(employee, savedEarnings, periodToken, savedTerPtkpStatus(savedSlip)).taxes
+            ? resolveAutomaticLoyalisTaxState({
+              employee, period: periodToken, ptkpStatus: savedTerPtkpStatus(savedSlip),
+              bpjs: savedSlip.bpjsContributions, finalPph21: savedSlip.finalPph21,
+            }, savedEarnings, normalizeSlipFields(savedSlip.deductions))?.taxes ?? []
             : recalculateSlipTaxes(savedSlip, savedEarnings, normalizeSlipFields(savedSlip.deductions)));
         } else {
           setCalculatedTaxes(normalizeTaxFields(savedSlip?.taxes));
@@ -1724,6 +1727,7 @@ export default function EmployeePayslipPage() {
       ptkpStatus: confirmedSlip?.ptkpStatus,
       terCategory: confirmedSlip?.terCategory,
       terRate: confirmedSlip?.terRate,
+      pph21Gross: confirmedSlip?.pph21Gross,
       isLoyalis: isLoyalis,
       niy: employeeData.personal_info?.employee_id_niy || '',
       npwp: employeeData.personal_info?.tax_id_npwp || '',
@@ -2086,7 +2090,7 @@ export default function EmployeePayslipPage() {
               </div>
 
               {/* Summary Totals Footer */}
-              <div className={`grid grid-cols-1 ${totalTax > 0 ? 'md:grid-cols-3' : 'md:grid-cols-2'} bg-slate-50/50 border-b border-slate-200 rounded-md my-4`}>
+              <div className={`grid grid-cols-1 ${totalTax !== 0 ? 'md:grid-cols-3' : 'md:grid-cols-2'} bg-slate-50/50 border-b border-slate-200 rounded-md my-4`}>
                 <div className="px-6 py-4 flex justify-between items-center text-xs font-bold border-b md:border-b-0 divide-x-0 border-slate-200">
                   <span className="text-emerald-700 uppercase">JUMLAH PENERIMAAN</span>
                   <span className="text-emerald-700 tabular-nums">{formatIDR(totalEarnings)}</span>
@@ -2095,7 +2099,7 @@ export default function EmployeePayslipPage() {
                   <span className="text-rose-700 uppercase">JUMLAH POTONGAN</span>
                   <span className="text-rose-700 tabular-nums">{formatIDR(totalDeductions)}</span>
                 </div>
-                {totalTax > 0 && (
+                {totalTax !== 0 && (
                   <div className="px-6 py-4 flex justify-between items-center text-xs font-bold">
                     <span className="text-amber-700 uppercase">JUMLAH PAJAK</span>
                     <span className="text-amber-700 tabular-nums">{formatIDR(totalTax)}</span>
@@ -2409,7 +2413,8 @@ export default function EmployeePayslipPage() {
                             <span className="text-xs font-bold text-amber-700 uppercase tracking-widest">Pajak</span>
                           </div>
                           {taxes.map((item: PaySlipField, idx: number) => {
-                            const isTer = item.label.toUpperCase().includes('TER') || confirmedSlip?.taxMethod === 'ter';
+                            const isFinalPph21 = confirmedSlip?.taxMethod === 'pph21_final';
+                            const isTer = !isFinalPph21 && (/\bTER [ABC]\b/i.test(item.label) || confirmedSlip?.taxMethod === 'ter');
                             const terCategory = confirmedSlip?.terCategory || extractTerCategoryFromTaxes([item]);
                             const ptkpStatus = confirmedSlip?.ptkpStatus;
                             const rateMatch = item.label.match(/\(([0-9.]+)%\)/);
@@ -2425,10 +2430,12 @@ export default function EmployeePayslipPage() {
                                   </h4>
                                 </div>
                                 <ul className="space-y-1 ml-4 pl-0">
-                                  {isTer ? [
+                                  {isFinalPph21 ? [
+                                    'PPh 21 masa pajak terakhir dihitung dari PPh 21 setahun setelah dikurangi pemotongan sebelumnya.',
+                                  ].map((bullet) => <li key={bullet} className="text-xs text-black">{bullet}</li>) : isTer ? [
                                     'Pajak Penghasilan (PPh 21) dihitung otomatis menggunakan mekanisme Tarif Efektif Rata-Rata (TER) Bulanan berdasarkan PP No. 58 Tahun 2023 dan PMK No. 168 Tahun 2023.',
                                     ptkpStatus ? `Status PTKP Anda adalah ${ptkpStatus}, yang masuk ke dalam TER Kategori ${terCategory || 'A'}.` : `Kategori TER ditentukan berdasarkan status PTKP pegawai (Kategori ${terCategory || 'A'}).`,
-                                    'Dasar pengenaan pajak adalah Penghasilan Bruto (seluruh penerimaan bulan berjalan sebelum potongan).',
+                                    'Dasar pengenaan pajak adalah Penghasilan Bruto PPh 21 bulan berjalan.',
                                     'Pajak dicatat sebagai kategori tersendiri dan tidak termasuk dalam daftar Potongan rutin.',
                                   ].map((bullet: string, bIdx: number) => (
                                     <li key={bIdx} className="flex items-start gap-2 text-xs sm:text-sm text-black leading-relaxed">
@@ -2449,10 +2456,10 @@ export default function EmployeePayslipPage() {
                                 <div className="mt-3 ml-4 rounded-md border border-amber-100 bg-amber-50/50 p-4 space-y-2">
                                   <div className="flex justify-between items-center text-xs">
                                     <span className="text-black font-medium">
-                                      {isTer ? 'Dasar Pengenaan (Penghasilan Bruto)' : 'Dasar Pengenaan (Gaji Bersih Sebelum Pajak)'}
+                                      {isFinalPph21 ? 'Penghasilan Bruto PPh 21 bulan ini' : isTer ? 'Dasar Pengenaan (Penghasilan Bruto)' : 'Dasar Pengenaan (Gaji Bersih Sebelum Pajak)'}
                                     </span>
                                     <span className="text-black font-semibold tabular-nums">
-                                      {formatIDR(isTer ? totalEarnings : taxBase)}
+                                      {formatIDR(isTer || isFinalPph21 ? confirmedSlip?.pph21Gross ?? totalEarnings : taxBase)}
                                     </span>
                                   </div>
                                   {isTer && terCategory && (

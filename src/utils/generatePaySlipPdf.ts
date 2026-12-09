@@ -29,10 +29,11 @@ export interface PaySlipData {
    */
   taxes?: PaySlipField[];
   bpjsContributions?: BpjsContributionSnapshot;
-  taxMethod?: 'ter' | 'legacy_flat_5_percent';
+  taxMethod?: 'ter' | 'legacy_flat_5_percent' | 'pph21_final';
   ptkpStatus?: string;
   terCategory?: string;
   terRate?: number;
+  pph21Gross?: number;
   isLoyalis?: boolean;
   niy?: string;
   npwp?: string;
@@ -1131,9 +1132,10 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
    */
   const buildTaxSections = (startIndex: number) =>
     (data.taxes || [])
-      .filter((tax) => tax.amount > 0)
+      .filter((tax) => tax.amount !== 0)
       .map((tax, idx) => {
-        const isTer = tax.label.toUpperCase().includes('TER') || data.taxMethod === 'ter';
+        const isFinalPph21 = data.taxMethod === 'pph21_final';
+        const isTer = !isFinalPph21 && (/\bTER [ABC]\b/i.test(tax.label) || data.taxMethod === 'ter');
         const rateMatch = tax.label.match(/\(([0-9.]+)%\)/);
         const rateDisplay = rateMatch
           ? `${rateMatch[1]}%`
@@ -1143,18 +1145,23 @@ function drawDocumentationPage(doc: jsPDF, data: PaySlipData): void {
 
         return {
           title: `${startIndex + idx}. ${tax.label.toUpperCase()}`,
-          bullets: isTer ? [
+          bullets: isFinalPph21 ? [
+            'PPh 21 masa pajak terakhir adalah selisih antara PPh 21 setahun dan pemotongan pada masa pajak sebelumnya.',
+          ] : isTer ? [
             'Pajak Penghasilan (PPh 21) dihitung menggunakan mekanisme Tarif Efektif Rata-Rata (TER) Bulanan berdasarkan PP No. 58 Tahun 2023 dan PMK No. 168 Tahun 2023.',
             `Kategori TER (${categoryDisplay}) ditentukan oleh status PTKP pegawai${data.ptkpStatus ? ` (${data.ptkpStatus})` : ''}.`,
-            'Dasar pengenaan pajak adalah Penghasilan Bruto (seluruh penerimaan bulan berjalan sebelum potongan).',
+            'Dasar pengenaan pajak adalah Penghasilan Bruto PPh 21 bulan berjalan.',
             'Pajak dicatat sebagai kategori tersendiri, terpisah dari Potongan rutin.',
           ] : [
             'Pajak penghasilan dikenakan saat gaji bersih (penerimaan dikurangi potongan) mencapai Rp 6.000.000.',
             'Tarif 5% dihitung dari gaji bersih sebelum pajak, bukan dari salah satu komponen penerimaan.',
             'Pajak dicatat sebagai kategori tersendiri, terpisah dari Potongan.',
           ],
-          params: isTer ? [
-            { label: 'Dasar Pengenaan (Penghasilan Bruto)', val: formatIDR(totalEarningsVal) },
+          params: isFinalPph21 ? [
+            { label: 'Penghasilan Bruto PPh 21 bulan ini', val: formatIDR(data.pph21Gross ?? totalEarningsVal) },
+            { label: 'Selisih PPh 21', val: formatIDR(tax.amount), highlight: true },
+          ] : isTer ? [
+            { label: 'Dasar Pengenaan (Penghasilan Bruto)', val: formatIDR(data.pph21Gross ?? totalEarningsVal) },
             { label: 'Kategori TER', val: `Kategori ${categoryDisplay}${data.ptkpStatus ? ` (PTKP: ${data.ptkpStatus})` : ''}` },
             { label: 'Tarif Efektif (TER)', val: rateDisplay },
             { label: 'Nominal Pajak', val: formatIDR(tax.amount), highlight: true },

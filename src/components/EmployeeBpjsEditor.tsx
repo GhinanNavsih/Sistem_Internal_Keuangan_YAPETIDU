@@ -23,7 +23,8 @@ function amount(input: string): number | null {
   return input === '' ? null : Number(input);
 }
 
-type AmountKey = keyof typeof EMPTY_EMPLOYMENT_AMOUNTS | keyof typeof EMPTY_HEALTH_SHARES | 'healthTotal';
+type AmountKey = keyof typeof EMPTY_EMPLOYMENT_AMOUNTS | keyof typeof EMPTY_HEALTH_SHARES |
+  'healthTotal' | 'employerPaidJht' | 'employerPaidJp';
 
 function valuesFrom(profile: BpjsContributionProfile): Record<AmountKey, string> {
   const { details } = profile;
@@ -34,6 +35,8 @@ function valuesFrom(profile: BpjsContributionProfile): Record<AmountKey, string>
   return {
     jkk: String(values.jkk ?? ''), jkm: String(values.jkm ?? ''),
     jht: String(values.jht ?? ''), jp: String(values.jp ?? ''),
+    employerPaidJht: String(details.employerPaidRetirement?.jht ?? ''),
+    employerPaidJp: String(details.employerPaidRetirement?.jp ?? ''),
     employer: String(values.employer ?? ''), employee: String(values.employee ?? ''),
     additionalFamily: String(values.additionalFamily ?? ''), healthTotal: String(values.healthTotal ?? ''),
   };
@@ -81,6 +84,9 @@ export default function EmployeeBpjsEditor({ employeeId, collar }: BpjsContribut
         employer: amount(values.employer), employee: amount(values.employee), additionalFamily: amount(values.additionalFamily),
       },
       healthTotal: amount(values.healthTotal), jkp: enrollment,
+      ...(profile.canConfirmTaxFunding ? { employerPaidRetirement: {
+        jht: amount(values.employerPaidJht), jp: amount(values.employerPaidJp),
+      } } : {}),
     };
     savingRef.current = true;
     setSaving(true);
@@ -130,6 +136,14 @@ export default function EmployeeBpjsEditor({ employeeId, collar }: BpjsContribut
             <div className="space-y-3">
               <h4 className="text-sm font-semibold text-slate-800">Jaminan Sosial Ketenagakerjaan</h4>
               {EMPLOYMENT_CONTRIBUTION_FIELDS.map(([key, label]) => renderAmount(key, label))}
+              {profile.canConfirmTaxFunding && (
+                <fieldset className="space-y-3">
+                  <legend className="text-sm font-medium">Iuran pemberi kerja untuk PPh 21</legend>
+                  <p className="text-sm text-slate-600">Isi nominal terverifikasi jika tersedia. Kolom kosong memakai estimasi porsi standar BPJS jika rincian iuran cocok dengan slip.</p>
+                  {renderAmount('employerPaidJht', 'Porsi pemberi kerja JHT terverifikasi')}
+                  {renderAmount('employerPaidJp', 'Porsi pemberi kerja JP terverifikasi')}
+                </fieldset>
+              )}
               <fieldset className="space-y-1">
                 <legend className="mb-1 text-sm font-medium">Kepesertaan Jaminan Kehilangan Pekerjaan</legend>
                 {([

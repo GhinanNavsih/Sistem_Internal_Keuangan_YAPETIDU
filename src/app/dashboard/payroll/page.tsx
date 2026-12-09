@@ -74,7 +74,7 @@ import { applySlipRefresh, diffSlipRefresh, refreshFieldKey, type SlipRefreshDif
 import { Employee, SalaryMatrix, BlueCollarEmployee, UraianGajiDocument, UraianEntry } from '@/types';
 import PaySlipDialog, { SlipState, buildInitialEarnings, buildInitialDeductions } from '@/components/PaySlipDialog';
 import { eligibleFamilyMetrics, familyAllowancePeriodDate, synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
-import { normalizeTaxFields, usesAutomaticLoyalisTer } from '@/lib/payroll/payrollTax';
+import { calculateLoyalisPph21Gross, isLoyalisFinalPph21Period, normalizeTaxFields, usesAutomaticLoyalisTer } from '@/lib/payroll/payrollTax';
 import { buildInitialTaxes } from '@/lib/payroll/slipBuilders';
 import { loyalisNetPresenceApplies, loyalisPresenceAmounts } from '@/lib/payroll/loyalisPresencePay';
 import { PekaryaSlipPreview } from '@/lib/payroll/pekaryaSlipPreview';
@@ -250,9 +250,13 @@ function readPayrollSlipState(data: DocumentData): SlipState {
     taxes: normalizeTaxFields(ledger.taxes),
     taxApplied: ledger.taxApplied,
     taxMethod: ledger.taxMethod,
+    finalPph21: ledger.finalPph21,
     ptkpStatus: ledger.ptkpStatus,
     terCategory: ledger.terCategory,
     terRate: ledger.terRate,
+    pph21Gross: ledger.pph21Gross,
+    pph21BpjsPending: ledger.pph21BpjsPending,
+    pph21BpjsEstimated: ledger.pph21BpjsEstimated,
     bpjsContributions: ledger.bpjsContributions,
     generatedAt: data.generatedAt,
     lockedAt: data.lockedAt || data.confirmedAt,
@@ -1499,6 +1503,11 @@ export default function PayrollValidationDashboard() {
       return {
         earnings: savedEarnings,
         deductions: savedDeductions,
+        pph21Gross: savedSlip.pph21Gross ?? (
+          payrollCollar === 'loyalis' && usesAutomaticLoyalisTer(period) && !isTransferEligibleStatus(savedSlip.status)
+            ? calculateLoyalisPph21Gross(savedEarnings, { deductions: savedDeductions, bpjs: savedSlip.bpjsContributions }).pph21Gross
+            : undefined
+        ),
         taxes: resolveDashboardSlipTaxes(
           emp.raw, payrollCollar === 'loyalis' ? 'loyalis' : 'pekarya',
           period, savedSlip, savedEarnings, savedDeductions,
@@ -1547,8 +1556,14 @@ export default function PayrollValidationDashboard() {
         );
 
     // Automated TER income tax derived from employee profile and preview gross earnings
-    const taxes = buildInitialTaxes(emp.raw, earnings, period);
-    return { earnings, deductions, taxes };
+    if (payrollCollar === 'loyalis' && usesAutomaticLoyalisTer(period)) {
+      return {
+        earnings, deductions,
+        pph21Gross: calculateLoyalisPph21Gross(earnings, { deductions }).pph21Gross,
+        taxes: resolveDashboardSlipTaxes(emp.raw, 'loyalis', period, undefined, earnings, deductions),
+      };
+    }
+    return { earnings, deductions, taxes: buildInitialTaxes(emp.raw, earnings, period) };
   };
 
   /**
@@ -1567,6 +1582,7 @@ export default function PayrollValidationDashboard() {
       earnings: PaySlipField[];
       deductions: PaySlipField[];
       taxes?: PaySlipField[];
+      pph21Gross?: number;
     },
   ): PaySlipData => {
     const isLoyalis = payrollCollar === 'loyalis';
@@ -1590,6 +1606,7 @@ export default function PayrollValidationDashboard() {
       ptkpStatus: slip?.ptkpStatus,
       terCategory: slip?.terCategory,
       terRate: slip?.terRate,
+      pph21Gross: slip?.pph21Gross ?? fields.pph21Gross,
       isLoyalis,
       niy: isLoyalis ? emp.raw.personal_info?.employee_id_niy || '' : '',
       npwp: isLoyalis ? emp.raw.personal_info?.tax_id_npwp || '' : '',
@@ -2205,7 +2222,7 @@ export default function PayrollValidationDashboard() {
         textBreakdown += `• Tidak ada potongan\n\n`;
       }
 
-      if (totalTax > 0) {
+      if (totalTax !== 0) {
         textBreakdown += `PAJAK:\n`;
         (freshData.taxes || []).forEach((t: any) => {
           textBreakdown += `• ${t.label}: ${formatIDR(t.amount)}\n`;
@@ -2374,6 +2391,7 @@ export default function PayrollValidationDashboard() {
       expectedRevision?: number | null;
       taxMethod?: 'ter' | 'legacy_5pct';
       ptkpStatus?: string;
+      finalPph21?: SlipState['finalPph21'];
     },
   ) => {
     if (attendancePeriodStatus === 'closed') {
@@ -2410,16 +2428,22 @@ export default function PayrollValidationDashboard() {
         ...(payrollCollar === 'loyalis' && usesAutomaticLoyalisTer(period) ? {} : { taxApplied }),
         ...(options?.taxMethod ? { taxMethod: options.taxMethod } : {}),
         ...(options?.ptkpStatus ? { ptkpStatus: options.ptkpStatus } : {}),
+        ...(options?.finalPph21 ? { finalPph21: options.finalPph21 } : {}),
         ...(options?.expectedRevision !== undefined ? { expectedRevision: options.expectedRevision } : {}),
       };
       const result = await authenticatedJson<{
         koperasiPlan?: { loanCount: number; expectedDeduction: number; matchType: string };
         taxes?: PaySlipField[];
         taxApplied?: boolean;
-        taxMethod?: 'ter' | 'legacy_5pct';
+        taxMethod?: SlipState['taxMethod'];
+        finalPph21?: SlipState['finalPph21'];
         ptkpStatus?: string;
         terCategory?: string;
         terRate?: number;
+        pph21Gross?: number;
+        pph21BpjsPending?: boolean;
+        pph21BpjsEstimated?: boolean;
+        bpjsContributions?: SlipState['bpjsContributions'];
         warnings?: string[];
         earnings?: PaySlipField[];
         deductions?: PaySlipField[];
@@ -2444,9 +2468,14 @@ export default function PayrollValidationDashboard() {
         taxes: normalizeTaxFields(result.taxes),
         taxApplied: result.taxApplied,
         taxMethod: result.taxMethod,
+        finalPph21: result.finalPph21,
         ptkpStatus: result.ptkpStatus,
         terCategory: result.terCategory,
         terRate: result.terRate,
+        pph21Gross: result.pph21Gross,
+        pph21BpjsPending: result.pph21BpjsPending,
+        pph21BpjsEstimated: result.pph21BpjsEstimated,
+        bpjsContributions: result.bpjsContributions,
         generatedAt: new Date().toISOString(),
       };
       setSlipStates(prev => (prev[employeeId]?.revision ?? 0) > (newState.revision ?? 0)
@@ -2987,7 +3016,11 @@ export default function PayrollValidationDashboard() {
             deductions: result.deductions || merged.deductions, revision: result.revision,
             taxes: normalizeTaxFields(result.taxes), taxApplied: result.taxApplied,
             taxMethod: result.taxMethod, ptkpStatus: result.ptkpStatus,
+            finalPph21: result.finalPph21,
             terCategory: result.terCategory, terRate: result.terRate,
+            pph21Gross: result.pph21Gross, pph21BpjsPending: result.pph21BpjsPending,
+            pph21BpjsEstimated: result.pph21BpjsEstimated,
+            bpjsContributions: result.bpjsContributions,
           };
           // Publish each completed save immediately, even if the next fails.
           setSlipStates(previous => (previous[change.employeeId]?.revision ?? 0) > (saved.revision ?? 0)
@@ -3322,9 +3355,14 @@ export default function PayrollValidationDashboard() {
           taxes: normalizeTaxFields(result.taxes),
           taxApplied: result.taxApplied,
           taxMethod: result.taxMethod,
+          finalPph21: result.finalPph21,
           ptkpStatus: result.ptkpStatus,
           terCategory: result.terCategory,
           terRate: result.terRate,
+          pph21Gross: result.pph21Gross,
+          pph21BpjsPending: result.pph21BpjsPending,
+          pph21BpjsEstimated: result.pph21BpjsEstimated,
+          bpjsContributions: result.bpjsContributions,
           generatedAt: new Date().toISOString(),
         };
         if (result.warnings?.[0]) {
@@ -3866,6 +3904,8 @@ export default function PayrollValidationDashboard() {
                     const totalEarnings = freshData.earnings.reduce((sum, e) => sum + e.amount, 0);
                     const totalDeductions = freshData.deductions.reduce((sum, d) => sum + d.amount, 0);
                     const totalTax = (freshData.taxes || []).reduce((sum, t) => sum + t.amount, 0);
+                    const awaitingFinalPph21 = payrollCollar === 'loyalis' && !isTransferEligibleStatus(slip?.status) &&
+                      isLoyalisFinalPph21Period(emp.raw, presencePeriodToken) && !slip?.finalPph21;
                     const netSalary = totalEarnings - totalDeductions - totalTax;
 
                     return (
@@ -3912,11 +3952,11 @@ export default function PayrollValidationDashboard() {
                         <TableCell className="py-4 text-slate-600">
                           {previewUnavailable ? '—' : formatIDR(totalDeductions)}
                         </TableCell>
-                        <TableCell className={`py-4 ${totalTax > 0 ? 'text-amber-600 font-semibold' : 'text-slate-400'}`}>
-                          {previewUnavailable ? '—' : totalTax > 0 ? formatIDR(totalTax) : '—'}
+                        <TableCell className={`py-4 ${totalTax !== 0 ? 'text-amber-600 font-semibold' : 'text-slate-400'}`}>
+                          {awaitingFinalPph21 ? 'Menunggu rekonsiliasi' : previewUnavailable ? '—' : totalTax !== 0 ? formatIDR(totalTax) : '—'}
                         </TableCell>
                         <TableCell className="py-4 font-bold text-indigo-700">
-                          {previewUnavailable ? '—' : formatIDR(netSalary)}
+                          {previewUnavailable || awaitingFinalPph21 ? '—' : formatIDR(netSalary)}
                         </TableCell>
                         <TableCell className="text-right pr-8 py-4">
                           <div className="flex justify-end gap-2 items-center">

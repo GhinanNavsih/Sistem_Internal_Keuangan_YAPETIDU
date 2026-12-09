@@ -116,7 +116,7 @@ export function generateWhatsAppPaySlipUrl(
     text += `• Tidak ada potongan\n\n`;
   }
 
-  if (totalTax > 0) {
+  if (totalTax !== 0) {
     text += `*PAJAK:*\n`;
     taxes.forEach(t => {
       text += `• ${t.label}: ${formatIDR(t.amount)}\n`;
