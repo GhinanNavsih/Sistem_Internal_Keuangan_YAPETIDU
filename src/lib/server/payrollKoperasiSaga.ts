@@ -4,7 +4,7 @@ import admin, { adminDb } from '@/lib/firebase-admin';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import { assertSlipAutoLeaveReady } from './automaticLeavePosting';
 import { readPayrollSlipLedger, validateMoneyFields, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
-import { recalculateSlipAmounts, savedTerPtkpStatus } from '@/lib/payroll/payrollTax';
+import { isLoyalisFinalPph21Period, readFinalPph21Inputs, recalculateSlipAmounts, savedTerPtkpStatus } from '@/lib/payroll/payrollTax';
 import { canVerifyPayroll } from '@/lib/payroll/roles';
 import { mergeSatpamLegacyBonusIntoTunjangan } from '@/lib/payroll/satpamCompensation';
 import { synchronizeFamilyAllowanceEarnings } from '@/lib/payroll/familyAllowance';
@@ -160,11 +160,13 @@ function lockResult(
   receipt: KoperasiProgressionReceipt,
   idempotent: boolean,
 ) {
-  const { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision, bpjsContributions } =
+  const { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision,
+    pph21Gross, pph21BpjsPending, pph21BpjsEstimated, finalPph21, bpjsContributions } =
     readPayrollSlipLedger(slip);
   return {
     slipId, status: 'locked' as const, idempotent, koperasi: receipt,
-    slip: { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision, bpjsContributions },
+    slip: { earnings, deductions, taxes, taxApplied, taxMethod, ptkpStatus, terCategory, terRate, revision,
+      pph21Gross, pph21BpjsPending, pph21BpjsEstimated, finalPph21, bpjsContributions },
   };
 }
 
@@ -234,6 +236,11 @@ export async function verifyAndLockWithKoperasi(command: PayrollCommandLike, act
     }
     if (!slipSnapshot.exists || before?.status !== 'draft') {
       throw new HttpError(409, 'Hanya slip draf yang dapat diverifikasi dan dikunci.');
+    }
+    if (loyalisSnapshot.exists && !blueSnapshot.exists &&
+        isLoyalisFinalPph21Period(loyalisSnapshot.data(), command.period) &&
+        !readFinalPph21Inputs(before.finalPph21, command.period)) {
+      throw new HttpError(409, 'Lengkapi rekonsiliasi PPh 21 masa pajak terakhir sebelum mengunci slip.');
     }
     const plan = validateStoredPlan(
       before.koperasiInstallmentPlan,
@@ -384,10 +391,13 @@ export async function verifyAndLockWithKoperasi(command: PayrollCommandLike, act
     // metadata use the employee profile when they are finalized.
     const bpjsPeriod = command.period.replace('_', '-');
     const employeeRef = (blueSnapshot.exists ? blueSnapshot : loyalisSnapshot).ref;
-    const bpjsSource = await loadPeriodBpjsContributions(employeeRef, bpjsPeriod, transaction);
+    // A saved draft carries the BPJS basis Finance reviewed, including an
+    // empty basis. Older drafts without one still resolve their period source.
+    const bpjsSource = before.bpjsContributions ??
+      await loadPeriodBpjsContributions(employeeRef, bpjsPeriod, transaction);
     const amounts = recalculateSlipAmounts(before, splitSocialAllowanceEarnings(earnings, bpjsSource), deductions,
       !blueSnapshot.exists && loyalisSnapshot.exists
-        ? { employee: loyalisSnapshot.data(), period: command.period, ptkpStatus: savedTerPtkpStatus(before) }
+        ? { employee: loyalisSnapshot.data(), period: command.period, ptkpStatus: savedTerPtkpStatus(before), bpjs: bpjsSource }
         : undefined);
     const bpjsContributions = bpjsPeriod >= BPJS_CONTRIBUTION_START_PERIOD ? {
       ...(bpjsSource ?? emptyBpjsContributions(bpjsPeriod)),

@@ -10,6 +10,8 @@ import {
   TER_BULANAN_B,
   TER_BULANAN_C,
   calculateTaxAmount,
+  calculateFinalPph21,
+  calculateLoyalisPph21Gross,
   calculateTaxBase,
   calculateTerTaxAmount,
   derivePtkpStatus,
@@ -21,10 +23,12 @@ import {
   hasTaxApplied,
   hasTerTax,
   isPtkpStatus,
+  isLoyalisFinalPph21Period,
   isTaxableBase,
   isTerCategory,
   normalizeTaxFields,
   recalculateSlipTaxes,
+  recalculateSlipAmounts,
   resolveEmployeePtkpStatus,
   resolveEmployeeTerCategory,
   resolveSlipTaxDetails,
@@ -32,10 +36,108 @@ import {
   resolveTaxSelection,
   resolveTerCategory,
   resolveTerSlipTaxes,
+  PPH21_REFUND_LABEL,
 } from './payrollTax';
 
 const earnings = (total: number) => [{ label: 'Gaji Pokok', amount: total }];
 const deductions = (total: number) => [{ label: 'BPJS', amount: total }];
+
+test('December and recorded exit months reconcile annual PPh 21, including refunds', () => {
+  assert.equal(isLoyalisFinalPph21Period({}, '2026-11'), false);
+  assert.equal(isLoyalisFinalPph21Period({}, '2026_12'), true);
+  assert.equal(isLoyalisFinalPph21Period({}, '2027-01'), false);
+  assert.equal(isLoyalisFinalPph21Period({ employment_profile: { date_exit: '2027-01-31' } }, '2027-01'), true);
+  assert.equal(isLoyalisFinalPph21Period({ employment_profile: { date_exit: new Date('2027-02-28T17:00:00Z') } }, '2027-03'), true);
+  const annual = { ptkpStatus: 'K/0' as const, monthsWorked: 12, priorGross: 112_000_000,
+    retirementContributions: 1_200_000, eligibleZakat: 0, priorWithholding: 3_000_000 };
+  const tax = calculateFinalPph21(8_000_000, annual);
+  assert.equal(tax.taxableIncome, 54_300_000);
+  assert.equal(tax.annualTax, 2_715_000);
+  assert.equal(tax.balance, -285_000);
+  assert.deepEqual(normalizeTaxFields(tax.taxes), [{ label: PPH21_REFUND_LABEL, amount: -285_000 }]);
+  const locked = recalculateSlipAmounts(undefined, earnings(8_000_000), [], { employee: {}, period: '2026_12', finalPph21: annual });
+  assert.equal(locked.netSalary, 8_285_000);
+  assert.equal(locked.taxMethod, 'pph21_final');
+  const marginal = calculateFinalPph21(8_000_000, { ...annual, priorGross: 160_000_999, priorWithholding: 0 });
+  assert.equal(marginal.taxableIncome, 102_300_000);
+  assert.equal(marginal.annualTax, 9_345_000);
+  assert.equal(calculateFinalPph21(8_000_000, { ...annual, ptkpStatus: 'TK/0' }).annualTax, 2_940_000);
+  assert.deepEqual(calculateFinalPph21(8_000_000, {
+    ...annual, ptkpStatus: 'TK/0', monthsWorked: 1, priorGross: 0, priorWithholding: 0,
+  }).taxes, []);
+});
+
+test('Loyalis gross follows earned attendance and confirmed employer retirement contributions', () => {
+  const rows = [
+    ...earnings(5_000_000),
+    { label: 'Presensi', amount: 200_000 },
+    { label: 'Bonus Presensi', amount: 250_000 },
+    { label: 'T. BPJS TK', amount: 280_000 },
+    { label: 'T. BPJS KES', amount: 100_000 },
+  ];
+  const cuts = [
+    { label: 'Potongan Presensi', amount: 140_000 },
+    { label: 'Potongan Bonus Presensi', amount: 150_000 },
+    { label: 'BPJS', amount: 380_000 },
+    { label: 'Pinjaman Kop. UNIPDU', amount: 200_000 },
+  ];
+  const bpjs = {
+    effectiveFromPeriod: '2027-01', jkp: 'unknown' as const,
+    healthShares: null, healthTotal: 100_000,
+    employment: { jkk: 10_000, jkm: 20_000, jht: 200_000, jp: 50_000, total: 280_000 },
+    employerPaidRetirement: { jht: 110_000, jp: 30_000 },
+  };
+  assert.deepEqual(calculateLoyalisPph21Gross(rows, { deductions: cuts, bpjs }), {
+    pph21Gross: 5_400_000,
+    pph21BpjsPending: false,
+    pph21BpjsEstimated: false,
+  });
+  const slip = recalculateSlipAmounts(undefined, rows, cuts, {
+    employee: { ptkp_status: 'TK/0' }, period: '2027_01', bpjs,
+  });
+  assert.equal(slip.totalEarnings, 5_830_000);
+  assert.equal(slip.totalDeductions, 870_000);
+  assert.equal(slip.totalTax, 0);
+  assert.equal(slip.netSalary, 4_960_000);
+
+  const alreadyEarned = rows.map((row) => ({
+    ...row,
+    amount: row.label === 'Presensi' ? 60_000 : row.label === 'Bonus Presensi' ? 100_000 : row.amount,
+  }));
+  assert.equal(calculateLoyalisPph21Gross(alreadyEarned, { deductions: cuts.slice(2), bpjs }).pph21Gross,
+    slip.pph21Gross);
+  assert.deepEqual(calculateLoyalisPph21Gross(rows, { deductions: cuts, bpjs: { ...bpjs, employerPaidRetirement: undefined } }), {
+    pph21Gross: 5_376_842,
+    pph21BpjsPending: false,
+    pph21BpjsEstimated: true,
+  });
+  assert.deepEqual(calculateLoyalisPph21Gross(rows, { deductions: cuts }), {
+    pph21Gross: 5_540_000,
+    pph21BpjsPending: true,
+    pph21BpjsEstimated: false,
+  });
+  assert.deepEqual(calculateLoyalisPph21Gross(earnings(5_000_000), { deductions: cuts }), {
+    pph21Gross: 5_000_000,
+    pph21BpjsPending: false,
+    pph21BpjsEstimated: false,
+  });
+
+  // The 2027 allowance in the reference table excludes JP. Rounding the
+  // displayed JHT row down to reconcile the bundle does not change the basis.
+  const tableBpjs = {
+    effectiveFromPeriod: '2027-01', jkp: 'unknown' as const, healthShares: null, healthTotal: null,
+    employment: { jkk: 8_494.85, jkm: 10_618.57, jht: 201_752.75, jp: 106_185.66, total: 327_051.83 },
+  };
+  assert.deepEqual(calculateLoyalisPph21Gross([{ label: 'T. BPJS TK', amount: 220_866 }], {
+    deductions: [], bpjs: tableBpjs,
+  }), { pph21Gross: 89_904, pph21BpjsPending: false, pph21BpjsEstimated: true });
+  assert.equal(calculateLoyalisPph21Gross([{ label: 'T. BPJS TK', amount: 327_052 }], {
+    deductions: [], bpjs: tableBpjs,
+  }).pph21Gross, 125_300);
+  assert.equal(calculateLoyalisPph21Gross([{ label: 'T. BPJS TK', amount: 220_866 }], {
+    deductions: [], bpjs: { ...tableBpjs, employerPaidRetirement: { jht: 0, jp: null } },
+  }).pph21Gross, 220_866);
+});
 
 test('the tax base is Gaji Bersih before tax, not gross earnings', () => {
   assert.equal(calculateTaxBase(earnings(8_000_000), deductions(1_500_000)), 6_500_000);

@@ -24,8 +24,8 @@ const inputs: DashboardPeriodInputs = {
 test('automatic Loyalis TER previews existing drafts and displays recorded tax on locked slips', () => {
   const employee = { id: 'Loyalis_001', ptkp_status: 'K/2' };
   const saved = { earnings: [{ label: 'Gaji Pokok', amount: 8_653_850 }], deductions: [] };
-  const december = { ...inputs, targetDate: new Date(2026, 11, 1) };
-  const updated = buildDashboardSlipData(employee, 'loyalis', { ...saved, status: 'draft', taxes: [] }, december);
+  const january = { ...inputs, targetDate: new Date(2027, 0, 1) };
+  const updated = buildDashboardSlipData(employee, 'loyalis', { ...saved, status: 'draft', taxes: [] }, january);
   assert.deepEqual(updated.taxes, [{ label: 'Pajak Penghasilan PPh 21 (TER B 1%)', amount: 86_539 }]);
   const november = { ...inputs, targetDate: new Date(2026, 10, 1) };
   const locked = buildDashboardSlipData(employee, 'loyalis', {

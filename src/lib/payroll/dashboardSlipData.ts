@@ -8,7 +8,7 @@ import {
 import { isImmutablePayrollStatus, readPayrollSlipLedger, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
 import {
   recalculateSlipTaxes,
-  resolveSlipTaxDetails,
+  resolveAutomaticLoyalisTaxState,
   savedTerPtkpStatus,
   usesAutomaticLoyalisTer,
 } from '@/lib/payroll/payrollTax';
@@ -52,7 +52,7 @@ export interface DashboardPeriodInputs {
 
 export type DashboardSavedSlip = Pick<PayrollSlipStateDocument,
   'earnings' | 'deductions' | 'taxes' | 'taxApplied' |
-  'taxMethod' | 'ptkpStatus' | 'terCategory' | 'terRate' | 'lockedSnapshot'> & {
+  'taxMethod' | 'ptkpStatus' | 'terCategory' | 'terRate' | 'pph21Gross' | 'finalPph21' | 'bpjsContributions' | 'lockedSnapshot'> & {
     status?: string;
   };
 
@@ -75,7 +75,10 @@ export function resolveDashboardSlipTaxes(
     return savedSlip?.taxes ?? [];
   }
   if (collar === 'loyalis' && usesAutomaticLoyalisTer(period)) {
-    return resolveSlipTaxDetails(employee, earnings, period, savedTerPtkpStatus(savedSlip)).taxes;
+    return resolveAutomaticLoyalisTaxState({
+      employee, period, ptkpStatus: savedTerPtkpStatus(savedSlip), bpjs: savedSlip?.bpjsContributions,
+      finalPph21: savedSlip?.finalPph21,
+    }, earnings, deductions)?.taxes ?? [];
   }
   return recalculateSlipTaxes(savedSlip, earnings, deductions);
 }

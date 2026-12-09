@@ -8,11 +8,12 @@ import {
 } from './coretaxExport';
 
 test('Coretax reads finalized withholding and PTKP from the sealed slip', () => {
-  const preview = { earnings: [{ label: 'Gaji Pokok', amount: 9_000_000 }], taxes: [] };
+  const preview = { earnings: [{ label: 'Gaji Pokok', amount: 9_000_000 }], taxes: [], pph21Gross: 8_900_000 };
   const row = resolveCoretaxWithholding({ ptkp_status: 'TK/0' }, '2026_12', preview, {
     ...preview, status: 'locked', taxMethod: 'ter', ptkpStatus: 'TK/0', terRate: 0,
     lockedSnapshot: {
-      earnings: [{ label: 'Gaji Pokok', amount: 8_125_000 }],
+      earnings: [{ label: 'Gaji Pokok', amount: 8_175_000 }],
+      pph21Gross: 8_125_000,
       deductions: [{ label: 'Tabungan', amount: 100_000 }],
       taxes: [{ label: 'Pajak Penghasilan PPh 21 (TER B 1%)', amount: 81_250 }],
       taxMethod: 'ter', ptkpStatus: 'K/2', terCategory: 'B', terRate: 0.01,

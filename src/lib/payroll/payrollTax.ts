@@ -1,6 +1,8 @@
 import { calculatePayrollTotals, type MoneyField, type PayrollLockLedger } from '@/lib/payroll/domain';
 import { eligibleFamilyMetrics, familyAllowancePeriodDate } from './familyAllowance';
 import { deriveGenderFromNik, formatGenderLabel, type Gender } from './gender';
+import { EMPLOYMENT_CONTRIBUTION_FIELDS, type BpjsContributionDetails } from './bpjsContributionDetails';
+import { isSocialComponentEarning, socialEarningGroup, splitSocialAllowanceEarnings } from './bpjsEarnings';
 
 export { deriveGenderFromNik, formatGenderLabel, type Gender };
 
@@ -265,10 +267,13 @@ export function resolveTerSlipTaxes(
   earnings: readonly MoneyField[] | undefined | null,
   ptkpOrCategory: PtkpStatus | TerCategory,
 ): MoneyField[] {
+  return resolveTerTaxRows(sumMoneyFields(earnings), ptkpOrCategory);
+}
+
+function resolveTerTaxRows(gross: number, ptkpOrCategory: PtkpStatus | TerCategory): MoneyField[] {
   const category = isTerCategory(ptkpOrCategory)
     ? ptkpOrCategory
     : resolveTerCategory(ptkpOrCategory);
-  const gross = sumMoneyFields(earnings);
   const amount = calculateTerTaxAmount(category, gross);
   if (amount <= 0) return [];
   const rate = getTerRate(category, gross);
@@ -333,6 +338,67 @@ export function usesAutomaticLoyalisTer(period: string): boolean {
   return /^\d{4}[-_](0[1-9]|1[0-2])$/.test(period) && period.replace('_', '-') >= '2026-12';
 }
 
+/** Use the recorded employment end date for a final period before December. */
+export function isLoyalisFinalPph21Period(employee: unknown, period: string): boolean {
+  if (!usesAutomaticLoyalisTer(period)) return false;
+  const month = period.replace('_', '-');
+  if (month.endsWith('-12')) return true;
+  const exit = (employee as { employment_profile?: { date_exit?: string | Date | { toDate(): Date } } } | null)
+    ?.employment_profile?.date_exit;
+  if (typeof exit === 'string') return /^\d{4}-\d{2}-\d{2}/.test(exit) && exit.slice(0, 7) === month;
+  const date = exit instanceof Date ? exit : exit?.toDate?.();
+  return date instanceof Date && Number.isFinite(date.getTime()) &&
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit' }).format(date) === month;
+}
+
+export interface FinalPph21Inputs {
+  ptkpStatus: PtkpStatus;
+  monthsWorked: number;
+  priorGross: number;
+  retirementContributions: number;
+  eligibleZakat: number;
+  priorWithholding: number;
+}
+
+export function readFinalPph21Inputs(value: unknown, period: string): FinalPph21Inputs | null {
+  if (!value || typeof value !== 'object') return null;
+  const { ptkpStatus, monthsWorked, priorGross, retirementContributions, eligibleZakat, priorWithholding } =
+    value as Partial<FinalPph21Inputs>;
+  if (!isPtkpStatus(ptkpStatus) || typeof monthsWorked !== 'number' || !Number.isSafeInteger(monthsWorked) ||
+      monthsWorked < 1 || monthsWorked > Number(period.slice(5, 7))) return null;
+  const validAmount = (amount: unknown): amount is number =>
+    typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 && amount <= 1_000_000_000_000;
+  if (!validAmount(priorGross) || !validAmount(retirementContributions) ||
+      !validAmount(eligibleZakat) || !validAmount(priorWithholding)) return null;
+  return { ptkpStatus, monthsWorked, priorGross, retirementContributions, eligibleZakat, priorWithholding };
+}
+
+const PPH21_FINAL_LABEL = 'PPh 21 Masa Pajak Terakhir';
+export const PPH21_REFUND_LABEL = 'Pengembalian Lebih Potong PPh 21';
+const ARTICLE_17_BRACKETS = [
+  [60_000_000, 5], [250_000_000, 15], [500_000_000, 25], [5_000_000_000, 30], [Infinity, 35],
+] as const;
+
+/** Final withholding for a resident with the normal annual PTKP. */
+export function calculateFinalPph21(currentGross: number, inputs: FinalPph21Inputs) {
+  const annualGross = inputs.priorGross + currentGross;
+  const occupationalExpense = Math.min(annualGross / 20, 500_000 * inputs.monthsWorked);
+  const [maritalStatus, dependents] = inputs.ptkpStatus.split('/');
+  const ptkp = 54_000_000 + (Number(dependents) + Number(maritalStatus === 'K')) * 4_500_000;
+  const annualNet = annualGross - occupationalExpense - inputs.retirementContributions - inputs.eligibleZakat;
+  const taxableIncome = Math.floor(Math.max(0, annualNet - ptkp) / 1000) * 1000;
+  let previousLimit = 0;
+  let annualTax = 0;
+  for (const [limit, rate] of ARTICLE_17_BRACKETS) {
+    annualTax += (Math.min(limit, taxableIncome) - previousLimit) * rate / 100;
+    if (taxableIncome <= limit) break;
+    previousLimit = limit;
+  }
+  const balance = annualTax - inputs.priorWithholding;
+  const taxes = balance === 0 ? [] : [{ label: balance < 0 ? PPH21_REFUND_LABEL : PPH21_FINAL_LABEL, amount: balance }];
+  return { annualGross, occupationalExpense, annualTax, taxableIncome, balance, taxes };
+}
+
 /** Check if any tax row was generated from the TER system. */
 export function hasTerTax(taxes: readonly MoneyField[] | undefined | null): boolean {
   return (
@@ -364,18 +430,19 @@ export function resolveSlipTaxDetails(
   earnings: readonly MoneyField[] | undefined | null,
   period?: string | Date,
   ptkpStatus = resolveEmployeePtkpStatus(emp, period),
+  loyalis?: LoyalisTaxInputs,
 ) {
-  return resolveTerSlipTaxDetails(earnings, ptkpStatus);
+  const basis = loyalis ? calculateLoyalisPph21Gross(earnings ?? [], loyalis) : undefined;
+  return { ...resolveTerSlipTaxDetails(basis?.pph21Gross ?? sumMoneyFields(earnings), ptkpStatus), ...basis };
 }
 
 function resolveTerSlipTaxDetails(
-  earnings: readonly MoneyField[] | undefined | null,
+  gross: number,
   ptkpStatus: PtkpStatus,
 ) {
   const terCategory = resolveTerCategory(ptkpStatus);
-  const gross = sumMoneyFields(earnings);
   const terRate = getTerRate(terCategory, gross);
-  const taxes = resolveTerSlipTaxes(earnings, terCategory);
+  const taxes = resolveTerTaxRows(gross, terCategory);
 
   return {
     ptkpStatus,
@@ -390,21 +457,78 @@ function resolveTerSlipTaxDetails(
 
 /** Persist the method and category even when the current gross produces no withholding. */
 export function resolveTerSlipTaxState(earnings: readonly MoneyField[], ptkpStatus: PtkpStatus) {
-  const { taxes, taxApplied, terCategory, terRate } = resolveTerSlipTaxDetails(earnings, ptkpStatus);
+  const { taxes, taxApplied, terCategory, terRate } = resolveTerSlipTaxDetails(sumMoneyFields(earnings), ptkpStatus);
   return { taxes, taxApplied, taxMethod: 'ter' as const, ptkpStatus, terCategory, terRate };
+}
+
+interface LoyalisTaxInputs {
+  deductions: readonly MoneyField[];
+  bpjs?: BpjsContributionDetails | null;
+}
+
+const normalizeTaxLabel = (label: string) => label.trim().toLowerCase();
+
+// The standard employer portion of each contribution total (BPJS Penerima Upah).
+const EMPLOYER_RETIREMENT_SHARE = { jht: 37 / 57, jp: 2 / 3 };
+
+export function calculateLoyalisPph21Gross(earnings: readonly MoneyField[], { deductions, bpjs }: LoyalisTaxInputs) {
+  const amountFor = (rows: readonly MoneyField[], label: string) =>
+    sumMoneyFields(rows.filter((row) => normalizeTaxLabel(row.label) === label));
+  const unearnedAttendance = ['presensi', 'bonus presensi'].reduce((total, label) => total +
+    Math.min(amountFor(earnings, label), amountFor(deductions, 'potongan ' + label)), 0);
+
+  // Expand a bundle only when the source can account for the amounts it contains.
+  const rows = splitSocialAllowanceEarnings([...earnings], bpjs ?? null);
+  let pph21BpjsPending = rows.some((row) => row.amount > 0 &&
+    ['employment', 'combined'].includes(socialEarningGroup(row.label) ?? '') &&
+    !isSocialComponentEarning(row.label));
+  let pph21BpjsEstimated = false;
+  let employerRetirement = 0;
+  for (const [key, label] of EMPLOYMENT_CONTRIBUTION_FIELDS) {
+    if (key !== 'jht' && key !== 'jp') continue;
+    const included = amountFor(rows, normalizeTaxLabel(label));
+    if (included <= 0) continue;
+    const total = bpjs?.employment?.[key];
+    const verifiedEmployer = bpjs?.employerPaidRetirement?.[key];
+    // Splitting the four BPJS TK programs can allocate a rounding difference
+    // of up to Rp2 to the largest component so the displayed rows sum exactly.
+    if (total == null || total <= 0 || Math.abs(Math.round(total) - included) > 2 ||
+        (verifiedEmployer != null && (verifiedEmployer < 0 || verifiedEmployer > total))) {
+      pph21BpjsPending = true;
+      continue;
+    }
+    const employer = verifiedEmployer ?? total * EMPLOYER_RETIREMENT_SHARE[key];
+    employerRetirement += Math.min(included, Math.round(employer));
+    if (verifiedEmployer == null) pph21BpjsEstimated = true;
+  }
+  const pph21Gross = Math.max(0, sumMoneyFields(earnings) - unearnedAttendance - employerRetirement);
+  return { pph21Gross, pph21BpjsPending, pph21BpjsEstimated };
 }
 
 interface LoyalisTaxContext {
   employee: unknown;
   period: string;
   ptkpStatus?: PtkpStatus;
+  bpjs?: BpjsContributionDetails | null;
+  finalPph21?: FinalPph21Inputs | null;
 }
 
-export function resolveAutomaticLoyalisTaxState(context: LoyalisTaxContext, earnings: readonly MoneyField[]) {
-  const { employee, period, ptkpStatus } = context;
-  return usesAutomaticLoyalisTer(period)
-    ? resolveTerSlipTaxState(earnings, ptkpStatus ?? resolveEmployeePtkpStatus(employee, period))
-    : null;
+export function resolveAutomaticLoyalisTaxState(
+  { employee, period, ptkpStatus, bpjs, finalPph21 }: LoyalisTaxContext,
+  earnings: readonly MoneyField[],
+  deductions: readonly MoneyField[],
+) {
+  if (!usesAutomaticLoyalisTer(period)) return null;
+  const status = ptkpStatus ?? resolveEmployeePtkpStatus(employee, period);
+  const basis = calculateLoyalisPph21Gross(earnings, { deductions, bpjs });
+  if (isLoyalisFinalPph21Period(employee, period)) {
+    const inputs = readFinalPph21Inputs(finalPph21, period);
+    const taxes = inputs ? calculateFinalPph21(basis.pph21Gross, inputs).taxes : [];
+    return { taxes, taxApplied: taxes.length > 0, taxMethod: 'pph21_final' as const,
+      ptkpStatus: inputs?.ptkpStatus ?? status, ...(inputs ? { finalPph21: inputs } : {}), ...basis };
+  }
+  const { taxes, taxApplied, terCategory, terRate } = resolveTerSlipTaxDetails(basis.pph21Gross, status);
+  return { taxes, taxApplied, taxMethod: 'ter' as const, ptkpStatus: status, terCategory, terRate, ...basis };
 }
 
 // ─── Legacy / Transition Tax Logic (Flat 5% with Super Admin Selection) ───
@@ -565,7 +689,8 @@ export function recalculateSlipTaxes(
 }
 
 type RecalculatedSlipAmounts = ReturnType<typeof calculatePayrollTotals> &
-  Pick<PayrollLockLedger, 'taxApplied' | 'taxMethod' | 'ptkpStatus' | 'terCategory' | 'terRate'> & {
+  Pick<PayrollLockLedger, 'taxApplied' | 'taxMethod' | 'ptkpStatus' | 'terCategory' | 'terRate' | 'finalPph21' |
+    'pph21Gross' | 'pph21BpjsPending' | 'pph21BpjsEstimated'> & {
     earnings: MoneyField[];
     deductions: MoneyField[];
     taxes: MoneyField[];
@@ -573,12 +698,16 @@ type RecalculatedSlipAmounts = ReturnType<typeof calculatePayrollTotals> &
 
 /** Derive the ledger as one revision whenever a source changes draft money rows. */
 export function recalculateSlipAmounts(
-  storedSlip: TaxSelectionSource | null | undefined,
+  storedSlip: (TaxSelectionSource & Pick<PayrollLockLedger, 'bpjsContributions' | 'finalPph21'>) | null | undefined,
   earnings: MoneyField[],
   deductions: MoneyField[],
   loyalis?: LoyalisTaxContext,
 ): RecalculatedSlipAmounts {
-  const automaticTax = loyalis && resolveAutomaticLoyalisTaxState(loyalis, earnings);
+  const automaticTax = loyalis && resolveAutomaticLoyalisTaxState({
+    ...loyalis,
+    bpjs: loyalis.bpjs === undefined ? storedSlip?.bpjsContributions : loyalis.bpjs,
+    finalPph21: loyalis.finalPph21 === undefined ? storedSlip?.finalPph21 : loyalis.finalPph21,
+  }, earnings, deductions);
   const tax = automaticTax ?? { taxes: recalculateSlipTaxes(storedSlip, earnings, deductions) };
   return { earnings, deductions, ...tax, ...calculatePayrollTotals(earnings, deductions, tax.taxes) };
 }
@@ -592,7 +721,7 @@ export function normalizeTaxFields(fields: unknown): MoneyField[] {
       label: field.label,
       amount: Number.isFinite(Number(field.amount)) ? Number(field.amount) : 0,
     }))
-    .filter((field) => field.amount > 0);
+    .filter((field) => field.amount > 0 || (field.amount < 0 && field.label === PPH21_REFUND_LABEL));
 }
 
 /**

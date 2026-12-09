@@ -26,6 +26,8 @@ export interface BpjsContributionDetails {
   employment: (EmploymentAmounts & { total: number | null }) | null;
   healthTotal: number | null;
   healthShares: BpjsHealthShares | null;
+  /** Confirmed amounts that qualify as employer-paid retirement contributions for PPh 21. */
+  employerPaidRetirement?: { jht: number | null; jp: number | null };
   jkp: JkpEnrollment;
 }
 
@@ -43,6 +45,7 @@ export interface BpjsContributionProfile {
   period: string;
   details: BpjsContributionDetails;
   revision: string | null;
+  canConfirmTaxFunding?: boolean;
 }
 
 export const EMPTY_EMPLOYMENT_AMOUNTS: EmploymentAmounts = { jkk: null, jkm: null, jht: null, jp: null };

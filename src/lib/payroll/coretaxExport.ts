@@ -48,7 +48,7 @@ export interface CoretaxExportParams {
 export function resolveCoretaxWithholding(
   employee: unknown,
   period: string,
-  amounts: { earnings: MoneyField[]; taxes?: MoneyField[] },
+  amounts: { earnings: MoneyField[]; taxes?: MoneyField[]; pph21Gross?: number },
   slip?: PayrollSlipStateDocument,
 ): Pick<CoretaxBpmpRow, 'ptkp' | 'terCategory' | 'penghasilanBruto' | 'pphDipotong' | 'tarifPersen'> {
   const final = slip && isImmutablePayrollStatus(slip.status) ? readPayrollSlipLedger(slip) : undefined;
@@ -57,7 +57,9 @@ export function resolveCoretaxWithholding(
   const terCategory = isTerCategory(final?.terCategory)
     ? final.terCategory
     : extractTerCategoryFromTaxes(taxes) ?? resolveTerCategory(ptkp);
-  const penghasilanBruto = sumMoneyFields(final?.earnings ?? amounts.earnings);
+  const penghasilanBruto = final
+    ? final.pph21Gross ?? sumMoneyFields(final.earnings)
+    : amounts.pph21Gross ?? slip?.pph21Gross ?? sumMoneyFields(amounts.earnings);
   const pphDipotong = Math.round(sumMoneyFields(taxes));
   const terRate = final?.taxMethod === 'ter' ? final.terRate : undefined;
   const tarifPersen = pphDipotong <= 0 || penghasilanBruto <= 0 ? 0

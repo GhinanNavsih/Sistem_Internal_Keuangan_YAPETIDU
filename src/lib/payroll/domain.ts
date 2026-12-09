@@ -1,4 +1,5 @@
 import type { BpjsContributionSnapshot } from './bpjsContributionDetails';
+import type { FinalPph21Inputs } from './payrollTax';
 
 export const PAYROLL_TIME_ZONE = 'Asia/Jakarta';
 export const SATPAM_HOLIDAY_CALENDAR_VERSION = 'ID-UNIPDU-2026-V1';
@@ -118,13 +119,17 @@ export interface PayrollSlipStateDocument {
    */
   taxApplied?: boolean;
   /** Tax calculation method applied: government TER (PP 58/2023) or legacy flat 5%. */
-  taxMethod?: 'ter' | 'legacy_5pct';
+  taxMethod?: 'ter' | 'legacy_5pct' | 'pph21_final';
+  finalPph21?: FinalPph21Inputs;
   /** Employee PTKP status at slip calculation time (e.g., 'K/1', 'TK/0'). */
   ptkpStatus?: string;
   /** Effective TER category ('A' | 'B' | 'C') under PP 58/2023. */
   terCategory?: string;
   /** Effective TER rate applied (e.g. 0.015 for 1.5%). */
   terRate?: number;
+  pph21Gross?: number;
+  pph21BpjsPending?: boolean;
+  pph21BpjsEstimated?: boolean;
   totalEarnings?: number;
   totalDeductions?: number;
   totalTax?: number;
@@ -159,8 +164,9 @@ export interface PayrollSlipStateDocument {
 }
 
 export type PayrollLockLedger = Pick<PayrollSlipStateDocument,
-  'earnings' | 'deductions' | 'taxes' | 'taxApplied' | 'taxMethod' |
-  'ptkpStatus' | 'terCategory' | 'terRate' | 'revision' | 'bpjsContributions'>;
+  'earnings' | 'deductions' | 'taxes' | 'taxApplied' | 'taxMethod' | 'finalPph21' |
+  'ptkpStatus' | 'terCategory' | 'terRate' | 'pph21Gross' | 'pph21BpjsPending' | 'pph21BpjsEstimated' |
+  'revision' | 'bpjsContributions'>;
 
 /** Immutable audit evidence captured from the original image before upload compression. */
 export interface PhotoAuditMetadata {
@@ -1026,9 +1032,13 @@ export function readPayrollSlipLedger<T extends Omit<PayrollSlipStateDocument, '
     taxes: snapshot.taxes ?? slip.taxes,
     taxApplied: snapshot.taxApplied ?? slip.taxApplied,
     taxMethod: snapshot.taxMethod ?? slip.taxMethod,
+    finalPph21: snapshot.finalPph21 ?? slip.finalPph21,
     ptkpStatus: snapshot.ptkpStatus ?? slip.ptkpStatus,
     terCategory: snapshot.terCategory ?? slip.terCategory,
     terRate: snapshot.terRate ?? slip.terRate,
+    pph21Gross: snapshot.pph21Gross ?? slip.pph21Gross,
+    pph21BpjsPending: snapshot.pph21BpjsPending ?? slip.pph21BpjsPending,
+    pph21BpjsEstimated: snapshot.pph21BpjsEstimated ?? slip.pph21BpjsEstimated,
     totalEarnings: snapshot.totalEarnings ?? slip.totalEarnings,
     totalDeductions: snapshot.totalDeductions ?? slip.totalDeductions,
     totalTax: snapshot.totalTax ?? slip.totalTax,
