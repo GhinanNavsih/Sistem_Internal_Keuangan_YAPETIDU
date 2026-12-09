@@ -298,7 +298,7 @@ test('Loyalis review previews automatic TER on old drafts and shows the saved am
   const taxLabel = 'Pajak Penghasilan PPh 21 (TER B 1%)';
   try {
     await mount(PaySlipDialog, props({
-      employee, period: 'Desember 2026', periodToken: '2026-12',
+      employee, period: 'Januari 2027', periodToken: '2027-01',
       slipState: { ...slip, status: 'draft', taxes: [] },
     }));
     assert.match(document.body.textContent, /86\.539/);
@@ -316,7 +316,7 @@ test('Loyalis edits update TER live and submit the revision Finance reviewed', a
   reset();
   const base = props({
     employee: { id: 'a', personal_info: { name: 'Test' }, ptkp_status: 'K/2' },
-    period: 'Desember 2026', periodToken: '2026-12',
+    period: 'Januari 2027', periodToken: '2027-01',
     slipState: {
       status: 'draft', revision: 1, taxMethod: 'ter', ptkpStatus: 'K/2',
       earnings: fields(6_000_000), deductions: [{ label: 'Tabungan', amount: 100_000 }],
@@ -352,6 +352,40 @@ test('Loyalis edits update TER live and submit the revision Finance reviewed', a
     assert.equal(document.querySelector('input[placeholder="0"]').value, '8.600.000', 'a new revision preserves active edits');
     await click('Simpan Perubahan');
     assert.deepEqual(T.writes.map(({ options }) => options), [{ expectedRevision: 2 }]);
+  } finally { await unmount(); }
+});
+
+test('December shows pending withholding, then saves reviewed annual figures and previews the refund', async () => {
+  reset();
+  const base = props({
+    period: 'Desember 2026', periodToken: '2026-12',
+    slipState: { status: 'draft', revision: 2, earnings: fields(8_000_000), deductions: [] },
+    onSave: async (...args) => T.writes.push(args),
+  });
+  try {
+    await mount(PaySlipDialog, base);
+    assert.match(document.body.textContent, /Menunggu PPh 21/);
+    assert.doesNotMatch(document.body.textContent, /Kenakan Pajak|tarif TER sebesar 0%/);
+    const form = document.querySelector('fieldset');
+    const choice = form.querySelector('select');
+    await act(async () => {
+      choice.value = 'TK/0';
+      choice.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    });
+    for (const [index, value] of ['12', '88000000', '1200000', '0', '2000000'].entries()) {
+      await act(async () => {
+        const input = form.querySelectorAll('input')[index];
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, value);
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      });
+    }
+    assert.match(document.body.textContent, /Pengembalian Lebih Potong PPh 21/);
+    assert.match(document.body.textContent, /8\.200\.000/);
+    await click('Simpan Perubahan');
+    assert.deepEqual(T.writes[0][4], { expectedRevision: 2, finalPph21: {
+      ptkpStatus: 'TK/0', monthsWorked: 12, priorGross: 88_000_000, retirementContributions: 1_200_000,
+      eligibleZakat: 0, priorWithholding: 2_000_000,
+    } });
   } finally { await unmount(); }
 });
 

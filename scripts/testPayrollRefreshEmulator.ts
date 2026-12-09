@@ -18,7 +18,7 @@ async function main() {
     if (String(input) === process.env.KOPERASI_PAYROLL_BRIDGE_URL) {
       const command = JSON.parse(String(options?.body));
       if (command.action === 'apply') {
-        assert.ok(['2026_12_Loyalis_Ter', '2026_12_BC_Bpjs'].includes(command.slipId));
+        assert.ok(['2027_01_Loyalis_Ter', '2027_01_BC_Bpjs', '2026_12_Loyalis_Final'].includes(command.slipId));
         return Response.json({
           schemaVersion: 1, operationId: command.operationId, payrollPeriod: command.payrollPeriod,
           planHash: command.plan.planHash, status: 'not_applicable', loans: [],
@@ -130,10 +130,10 @@ async function main() {
     console.log('PASS period closure API: named missing and invalid drafts, roster seal, preserved drafts, and idempotency');
 
     const terEmployee = 'Loyalis_Ter';
-    const terPeriod = '2026_12';
+    const terPeriod = '2027_01';
     const terTarget = { employeeId: terEmployee, period: terPeriod };
     const terRef = adminDb.doc(`PayrollSlipStates/${terPeriod}_${terEmployee}`);
-    const terPeriodRef = adminDb.doc('PayrollPeriods/2026-12');
+    const terPeriodRef = adminDb.doc('PayrollPeriods/2027-01');
     await adminDb.doc(`Employees_Loyalis/${terEmployee}`).set({
       personal_info: { name: 'TER test', status: 'AKTIF' },
       ptkp_status: 'K/2',
@@ -151,7 +151,10 @@ async function main() {
       { label: 'Jaminan Hari Tua', amount: 189284 },
       { label: 'Jaminan Pensiun', amount: 0 },
     ];
-    const bundledEarnings = [{ label: 'Tunjangan', amount: 8_392_784 }, { label: 'T. BPJS TK', amount: 207216 }];
+    const bundledEarnings = [
+      { label: 'Tunjangan', amount: 8_142_784 }, { label: 'Bonus Presensi', amount: 250_000 },
+      { label: 'T. BPJS TK', amount: 207216 },
+    ];
     await source.set(contribution);
     const draft = (amount: number, expectedRevision: number | null) => ({
       ...terTarget, earnings: [{ label: 'Tunjangan', amount }], expectedRevision,
@@ -162,6 +165,7 @@ async function main() {
     assert.equal(auto.data.taxMethod, 'ter');
     assert.equal(auto.data.ptkpStatus, 'K/2');
     assert.equal(auto.data.terCategory, 'B');
+    assert.equal(auto.data.pph21Gross, 8_600_000);
     assert.equal(auto.data.netSalary, 8_514_000);
     const below = await call('ter-below-limit-0002', draft(6_000_000, 1));
     assert.equal(below.status, 201);
@@ -171,13 +175,19 @@ async function main() {
     const adjusted = await call('ter-bulk-refresh-0003', {
       ...draft(8_600_000, 2), taxApplied: false, taxMethod: 'legacy_5pct', ptkpStatus: 'TK/0',
       earnings: bundledEarnings,
-      deductions: [{ label: 'Koperasi Rochmad', amount: 100_000 }],
+      deductions: [
+        { label: 'Koperasi Rochmad', amount: 100_000 },
+        { label: 'Potongan Bonus Presensi', amount: 100_000 },
+      ],
     });
     assert.equal(adjusted.status, 201);
-    assert.equal(adjusted.data.totalTax, 86_000, 'the server uses the employee tax profile');
+    assert.equal(adjusted.data.totalTax, 83_771, 'the server taxes earned attendance and assumes the employer JHT share');
+    assert.equal(adjusted.data.pph21Gross, 8_377_132);
+    assert.equal(adjusted.data.pph21BpjsEstimated, true);
+    assert.equal(adjusted.data.pph21BpjsPending, false);
     assert.equal(adjusted.data.ptkpStatus, 'K/2');
-    assert.equal(adjusted.data.netSalary, 8_414_000, 'a Koperasi deduction lowers net, while TER still uses gross');
-    assert.deepEqual(adjusted.data.earnings.slice(1), laborRows);
+    assert.equal(adjusted.data.netSalary, 8_316_229, 'Koperasi lowers take-home pay without changing gross');
+    assert.deepEqual(adjusted.data.earnings.slice(2), laborRows);
 
     const profileEmployee = 'Loyalis_Profile_Ter';
     const profilePeriod = new Date();
@@ -206,10 +216,55 @@ async function main() {
     const updatedProfileSlip = (await profileSlip.get()).data()!;
     assert.deepEqual(updatedProfileSlip.earnings, previousProfileDraft.earnings);
     assert.deepEqual(updatedProfileSlip.deductions, previousProfileDraft.deductions);
-    assert.deepEqual([updatedProfileSlip.ptkpStatus, updatedProfileSlip.terCategory, updatedProfileSlip.terRate, updatedProfileSlip.totalTax, updatedProfileSlip.netSalary],
-      ['TK/0', 'A', 0.0175, 150_500, 8_449_500], 'a PTKP-only update recalculates the stored figures');
+    if (profilePeriod.getMonth() === 11) {
+      assert.equal(updatedProfileSlip.taxMethod, 'pph21_final');
+      assert.equal(updatedProfileSlip.totalTax, 0);
+      assert.equal(updatedProfileSlip.ptkpStatus, 'TK/0');
+    } else {
+      assert.deepEqual([updatedProfileSlip.ptkpStatus, updatedProfileSlip.terCategory, updatedProfileSlip.terRate, updatedProfileSlip.totalTax, updatedProfileSlip.netSalary],
+        ['TK/0', 'A', 0.0175, 150_500, 8_449_500], 'a PTKP-only update recalculates the stored figures');
+    }
     assert.equal((await syncProfile('ter-profile-no-change-003')).status, 200);
     assert.deepEqual((await profileSlip.get()).data(), updatedProfileSlip, 'unchanged PTKP does not create another revision');
+
+    const { GET: getBpjs, POST: editBpjs } = await import('../src/app/api/payroll/bpjs-contributions/route');
+    const bpjsRequest = (employeeId: string, collar: string, body?: object, profile = false, period = '2027-01') => new NextRequest(
+      'http://localhost/api/payroll/bpjs-contributions?' + new URLSearchParams({
+        ...(profile ? { view: 'employee-profile' } : { period }), employeeId, collar,
+      }),
+      body ? { headers, method: 'POST', body: JSON.stringify(body) } : { headers },
+    );
+    const withJht = await call('ter-profile-draft-jht', {
+      ...profileDraft, expectedRevision: updatedProfileSlip.revision,
+      earnings: [...profileDraft.earnings, { label: 'Jaminan Hari Tua', amount: 200_000 }],
+    });
+    assert.equal(withJht.status, 201, JSON.stringify(withJht.data));
+    assert.equal(withJht.data.pph21Gross, 8_800_000);
+    const fundingEditor = await (await getBpjs(bpjsRequest(profileEmployee, 'loyalis', undefined, true))).json();
+    assert.equal(fundingEditor.canConfirmTaxFunding, true);
+    const fundingEdit = {
+      period: fundingEditor.period, revision: fundingEditor.revision,
+      details: {
+        jkp: 'unknown', employment: { jkk: 0, jkm: 0, jht: 200_000, jp: 0 },
+        healthTotal: 0, healthShares: { employer: 0, employee: 0, additionalFamily: 0 },
+        employerPaidRetirement: { jht: 120_000, jp: 0 },
+      },
+    };
+    const fund = () => editBpjs(bpjsRequest(profileEmployee, 'loyalis', fundingEdit, true));
+    const fundingActor = adminDb.doc('users/' + identity.localId);
+    await fundingActor.update({ role: 'loyalis_admin' });
+    assert.equal((await fund()).status, 403, 'a profile editor cannot confirm tax funding');
+    await fundingActor.update({ role: 'super_admin' });
+    const fundingResult = await fund();
+    assert.equal(fundingResult.status, 200, JSON.stringify(await fundingResult.clone().json()));
+    const fundedDraft = (await profileSlip.get()).data()!;
+    assert.equal(fundedDraft.pph21Gross, 8_680_000);
+    assert.equal(fundedDraft.pph21BpjsPending, false);
+    assert.equal(fundedDraft.pph21BpjsEstimated, false);
+    assert.equal(fundedDraft.totalEarnings, 8_800_000);
+    assert.equal(fundedDraft.revision, withJht.data.revision + 1);
+    assert.equal((await fund()).status, 200);
+    assert.deepEqual((await profileSlip.get()).data(), fundedDraft, 'a retry cannot apply the exclusion twice');
 
     const beforeLock = (await terRef.get()).data()!;
     const { taxMethod, ptkpStatus, terCategory, terRate, ...legacyDraft } = beforeLock;
@@ -219,18 +274,11 @@ async function main() {
       attendanceStatus: 'closed',
       payrollRosterSeal: { schemaVersion: 1, employeeIds: [terEmployee, 'BC_Bpjs'] },
     });
-    const { GET: getBpjs, POST: editBpjs } = await import('../src/app/api/payroll/bpjs-contributions/route');
-    const bpjsRequest = (employeeId: string, collar: string, body?: object, profile = false, period = '2026-12') => new NextRequest(
-      'http://localhost/api/payroll/bpjs-contributions?' + new URLSearchParams({
-        ...(profile ? { view: 'employee-profile' } : { period }), employeeId, collar,
-      }),
-      body ? { headers, method: 'POST', body: JSON.stringify(body) } : { headers },
-    );
     const preview = await getBpjs(bpjsRequest(terEmployee, 'loyalis'));
     assert.equal(preview.status, 200);
     const currentBpjs = await preview.json();
     assert.equal(currentBpjs.details.employment.total, 306839);
-    const capturedBpjs = { ...currentBpjs.details, period: '2026-12' };
+    const capturedBpjs = { ...currentBpjs.details, period: '2027-01' };
     assert.equal(capturedBpjs.healthShares, null);
     assert.deepEqual((await terRef.get()).data()?.earnings, beforeLock.earnings);
     await terRef.update({ earnings: bundledEarnings });
@@ -238,11 +286,15 @@ async function main() {
     const locked = await call('ter-lock-0004', lock);
     assert.equal(locked.status, 201, JSON.stringify(locked.data));
     const finalized = (await terRef.get()).data()!;
-    assert.equal(finalized.totalTax, 86_000, 'an older draft cannot lock with missing TER');
-    assert.equal(finalized.lockedSnapshot.totalTax, 86_000);
-    assert.equal(finalized.lockedSnapshot.netSalary, 8_414_000);
+    assert.equal(finalized.totalTax, 83_771, 'an older draft cannot lock with missing TER');
+    assert.equal(finalized.lockedSnapshot.totalTax, 83_771);
+    assert.equal(finalized.lockedSnapshot.pph21Gross, 8_377_132);
+    assert.equal(finalized.lockedSnapshot.pph21BpjsEstimated, true);
+    assert.equal(locked.data.slip.pph21BpjsEstimated, true);
+    assert.equal(locked.data.slip.pph21Gross, finalized.lockedSnapshot.pph21Gross);
+    assert.equal(finalized.lockedSnapshot.netSalary, 8_316_229);
     assert.deepEqual(finalized.lockedSnapshot.bpjsContributions, capturedBpjs);
-    assert.deepEqual(finalized.lockedSnapshot.earnings.slice(1), laborRows);
+    assert.deepEqual(finalized.lockedSnapshot.earnings.slice(2), laborRows);
     assert.deepEqual(locked.data.slip.bpjsContributions, capturedBpjs);
     assert.equal(finalized.ptkpStatus, 'K/2');
     assert.deepEqual(locked.data.slip.taxes, finalized.lockedSnapshot.taxes, 'dashboard gets the sealed tax rows');
@@ -278,20 +330,57 @@ async function main() {
     assert.deepEqual((await terRef.get()).data(), finalized, 'editing employee data leaves a locked slip untouched');
     await adminDb.doc('users/' + identity.localId).update({ role: 'super_admin' });
     const nextDate = new Date(editor.period + '-01T00:00:00Z');
-    nextDate.setUTCMonth(nextDate.getUTCMonth() + 1);
+    nextDate.setUTCMonth(nextDate.getUTCMonth() + 2);
     const future = await (await getBpjs(bpjsRequest(terEmployee, 'loyalis', undefined, false, nextDate.toISOString().slice(0, 7)))).json();
     assert.deepEqual(future.details, changedBpjs);
     await terRef.update({ earnings: [{ label: 'Tunjangan', amount: 9_900_000 }], taxes: [] });
     const employeeSlip = await readEmployeeSlip(new NextRequest(
-      `http://localhost/api/employee/loyalis-payslip?period=2026-12&employeeId=${terEmployee}`, { headers },
+      `http://localhost/api/employee/loyalis-payslip?period=2027-01&employeeId=${terEmployee}`, { headers },
     ));
     assert.equal(employeeSlip.status, 200, JSON.stringify(await employeeSlip.clone().json()));
     const sealed = await employeeSlip.json();
     assert.deepEqual(sealed.earnings, finalized.lockedSnapshot.earnings);
     assert.deepEqual(sealed.deductions, finalized.lockedSnapshot.deductions);
     assert.deepEqual(sealed.taxes, finalized.lockedSnapshot.taxes);
+    assert.equal(sealed.pph21Gross, finalized.lockedSnapshot.pph21Gross);
     assert.deepEqual(sealed.bpjsContributions, capturedBpjs, 'a later source edit never alters the locked breakdown');
     console.log('PASS Loyalis TER: automatic draft creation, zero-rate drafts, profile-based refresh, final lock and retry');
+
+    const finalEmployee = 'Loyalis_Final';
+    const finalTarget = { employeeId: finalEmployee, period: '2026_12' };
+    const finalRef = adminDb.doc('PayrollSlipStates/2026_12_Loyalis_Final');
+    const finalPeriodRef = adminDb.doc('PayrollPeriods/2026-12');
+    await adminDb.doc('Employees_Loyalis/' + finalEmployee).set({ personal_info: { name: 'Uji PPh 21 Akhir', status: 'AKTIF' } });
+    const finalDraft = { ...finalTarget, earnings: [{ label: 'Tunjangan', amount: 8_000_000 }], deductions: [] };
+    const pendingFinal = await call('final-pph21-draft', { ...finalDraft, expectedRevision: null });
+    assert.equal(pendingFinal.status, 201);
+    assert.equal(pendingFinal.data.taxMethod, 'pph21_final');
+    assert.equal(pendingFinal.data.pph21Gross, 8_000_000);
+    assert.deepEqual(pendingFinal.data.taxes, []);
+    const finalSeal = { attendanceStatus: 'closed', payrollRosterSeal: { schemaVersion: 1, employeeIds: [finalEmployee] } };
+    await finalPeriodRef.set(finalSeal);
+    const lockFinal = { ...finalTarget, action: 'verify_and_lock', reason: 'Verifikasi payroll masa pajak terakhir' };
+    assert.equal((await call('final-pph21-lock-missing', lockFinal)).status, 409);
+    assert.equal((await adminDb.doc('PayrollKoperasiProgressions/2026_12_Loyalis_Final').get()).exists, false);
+    await finalPeriodRef.set({ attendanceStatus: 'open' });
+    const annualInputs = { ptkpStatus: 'TK/0', monthsWorked: 12, priorGross: 88_000_000,
+      retirementContributions: 1_200_000, eligibleZakat: 0, priorWithholding: 2_000_000 };
+    assert.equal((await call('final-pph21-invalid-input', {
+      ...finalDraft, finalPph21: { ...annualInputs, monthsWorked: 13 },
+    })).status, 400);
+    const readyFinal = await call('final-pph21-verified-input', { ...finalDraft, expectedRevision: pendingFinal.data.revision, finalPph21: annualInputs });
+    assert.equal(readyFinal.status, 201, JSON.stringify(readyFinal.data));
+    assert.equal(readyFinal.data.totalTax, -200_000);
+    assert.equal(readyFinal.data.netSalary, 8_200_000);
+    await finalPeriodRef.set(finalSeal);
+    const lockedFinal = await call('final-pph21-lock-ready', lockFinal);
+    assert.equal(lockedFinal.status, 201, JSON.stringify(lockedFinal.data));
+    assert.deepEqual(lockedFinal.data.slip.finalPph21, annualInputs);
+    assert.equal((await finalRef.get()).get('lockedSnapshot.totalTax'), -200_000);
+    const retryFinal = await call('final-pph21-lock-ready', lockFinal);
+    assert.equal(retryFinal.status, 200);
+    assert.deepEqual(retryFinal.data.slip, lockedFinal.data.slip);
+    console.log('PASS December PPh 21: pending draft, protected lock, verified reconciliation, refund and retry');
 
     const pekaryaId = 'BC_Bpjs';
     const pekarya = adminDb.doc('Employees_BlueCollar/' + pekaryaId);
@@ -338,25 +427,28 @@ async function main() {
       const pdf = generatePaySlipPdf({
         employeeName: 'Pegawai Uji', employeeNo: 1, period: 'Desember 2026', jobCategory: isLoyalis ? 'Loyalis' : 'PEKARYA',
         earnings: saved.lockedSnapshot.earnings, deductions: saved.lockedSnapshot.deductions,
+        taxes: saved.lockedSnapshot.taxes, pph21Gross: saved.lockedSnapshot.pph21Gross,
         bpjsContributions: saved.lockedSnapshot.bpjsContributions, isLoyalis,
       }, false).output();
       assert.doesNotMatch(pdf, /Rincian Iuran Jaminan Sosial/);
       assert.match(pdf, /Jaminan Hari Tua/i);
       assert.match(pdf, /Jaminan Pensiun/i);
+      if (isLoyalis) assert.match(pdf, /Dasar Pengenaan[\s\S]*8\.377\.132/);
       assert.ok(pdf.toUpperCase().indexOf('JAMINAN KECELAKAAN KERJA') < pdf.indexOf('JUMLAH PENERIMAAN'));
       if (!isLoyalis) assert.ok(/Jaminan Kesehatan/i.test(pdf) && /Pemberi Kerja/i.test(pdf), 'the health allowance label can wrap across lines');
       assert.doesNotMatch(pdf, /menanggung 100% iuran BPJS|Subsidi iuran 100%|\(JHT\)|\(JKM\)/);
     }
     console.log('PASS contribution details: imported drafts, profile edits, authorization, partial amounts, retry, historic lock snapshots and both PDFs');
 
-    const eventPeriod = '2027-01';
+    const eventPeriod = '2027-02';
+    const eventPeriodKey = eventPeriod.replace('-', '_');
     const eventEmployee = 'Loyalis_Vakasi_Ter';
     const eventRef = adminDb.doc('VakasiTambahan/ter-vakasi-fixture');
-    const eventSlipRef = adminDb.doc(`PayrollSlipStates/2027_01_${eventEmployee}`);
+    const eventSlipRef = adminDb.doc(`PayrollSlipStates/${eventPeriodKey}_${eventEmployee}`);
     await Promise.all([
       adminDb.doc(`Employees_Loyalis/${eventEmployee}`).set({ ptkp_status: 'K/2' }),
       eventSlipRef.set({
-        status: 'draft', period: '2027_01', employeeId: eventEmployee, revision: 1,
+        status: 'draft', period: eventPeriodKey, employeeId: eventEmployee, revision: 1,
         earnings: [{ label: 'Gaji Pokok', amount: 6_000_000 }],
         deductions: [{ label: 'Koperasi Rochmad', amount: 200_000 }],
         taxes: [], taxApplied: false,
