@@ -126,6 +126,32 @@ export default function SocialInteractionsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [message, setMessage] = useState<SnackbarMessage | null>(null);
+  const [connectingInstagram, setConnectingInstagram] = useState(false);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const status = url.searchParams.get('instagram');
+    if (status !== 'connected' && status !== 'failed') return;
+    const timer = window.setTimeout(() => {
+      url.searchParams.delete('instagram');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+      setMessage(status === 'connected'
+        ? { type: 'success', text: 'Akun Instagram berhasil dihubungkan.' }
+        : { type: 'error', text: 'Koneksi Instagram gagal. Silakan coba lagi.' });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const connectInstagram = async () => {
+    setConnectingInstagram(true);
+    try {
+      const result = await authenticatedJson<{ url: string }>('/api/social-interactions/instagram/connect', { method: 'POST' });
+      window.location.assign(result.url);
+    } catch (error) {
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Koneksi Instagram gagal dimulai.' });
+      setConnectingInstagram(false);
+    }
+  };
 
   const [tab, setTab] = useState<Tab>('rekap');
   const [requiredKinds, setRequiredKinds] = useState<InteractionKind[]>(['like', 'comment']);
@@ -370,6 +396,11 @@ export default function SocialInteractionsPage() {
             <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
               <h1 className="text-3xl font-bold tracking-tight">Interaksi Sosmed</h1>
               <div className="flex flex-wrap items-center gap-2">
+                {profile?.role === 'super_admin' && (
+                  <Button type="button" variant="outline" disabled={connectingInstagram} onClick={connectInstagram}>
+                    {connectingInstagram ? 'Menghubungkan…' : 'Hubungkan Instagram'}
+                  </Button>
+                )}
                 <div className="w-36">
                   <OptionSelect
                     aria-label="Bulan"

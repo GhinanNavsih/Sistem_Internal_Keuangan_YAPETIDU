@@ -40,6 +40,24 @@ env:
     value: "admin.bak@unipdu.ac.id"
   - variable: NEXT_PUBLIC_APP_URL
     value: "https://saku.unipdu.ac.id"
+  - variable: META_APP_ID
+    value: "1494715562872100"
+    availability: [RUNTIME]
+  - variable: META_INSTAGRAM_CONFIG_ID
+    value: "1142307088509361"
+    availability: [RUNTIME]
+  - variable: META_INSTAGRAM_BUSINESS_ID
+    value: "693176778171958"
+    availability: [RUNTIME]
+  - variable: META_INSTAGRAM_ACCOUNT_ID
+    value: "17841400719723428"
+    availability: [RUNTIME]
+  - variable: META_INSTAGRAM_TOKEN_SECRET
+    value: "projects/internal-bak/secrets/instagram-humas-access-token"
+    availability: [RUNTIME]
+  - variable: META_APP_SECRET
+    secret: meta-instagram-app-secret
+    availability: [RUNTIME]
   - variable: KOPERASI_PAYROLL_BRIDGE_URL
     value: "https://us-central1-koperasi-unipdu.cloudfunctions.net/payrollLoanBridge"
   - variable: KOPERASI_PAYROLL_HMAC_SECRET
