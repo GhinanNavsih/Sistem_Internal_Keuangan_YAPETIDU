@@ -796,6 +796,7 @@ export default function RekapPekaryaPage() {
                 ? normalizeSatpamUraianEntry(
                     entry as UraianEntry,
                     loadedKetuaShiftIds.has(String(entry.employeeId || '')),
+                    period,
                   )
                 : (entry as UraianEntry);
             const rawValues = { ...effectiveEntry.values };
@@ -913,6 +914,7 @@ export default function RekapPekaryaPage() {
             values: storedValues,
           },
           ketuaShiftIds.has(emp.employeeId),
+          period,
         ).values;
       }
       if (category === 'SATPAM' && (year > 2026 || (year === 2026 && month >= 7))) {
@@ -1048,6 +1050,7 @@ export default function RekapPekaryaPage() {
                     counts: mergedCounts,
                   },
                   ketuaShiftIds.has(employeeId),
+                  period,
                 )
               : null;
           const mergedCountsForEntry =
@@ -1232,6 +1235,7 @@ export default function RekapPekaryaPage() {
               values: tableData[emp.employeeId] ?? {},
             },
             ketuaShiftIds.has(emp.employeeId),
+            period,
           ).values
         : (tableData[emp.employeeId] ?? {});
       const fields = empCols.map(col => {
@@ -1281,6 +1285,7 @@ export default function RekapPekaryaPage() {
             values: computedValues,
           },
           ketuaShiftIds.has(emp.employeeId),
+          period,
         ).values;
       }
       if (category === 'SATPAM' && (year > 2026 || (year === 2026 && month >= 7))) {
@@ -1293,6 +1298,8 @@ export default function RekapPekaryaPage() {
         if (computedValues.tunjanganJabatan === undefined) {
           computedValues.tunjanganJabatan = getSatpamTunjanganJabatan(
             ketuaShiftIds.has(emp.employeeId),
+            emp.employeeId,
+            period,
           );
         }
         if (computedValues.bonusPresensiBulanan === undefined) {
@@ -1682,7 +1689,7 @@ export default function RekapPekaryaPage() {
                             : (isSatpamShift && tableData[emp.employeeId]?.[col.key] === undefined)
                               ? (getComputedSatpamShiftCount(emp.employeeId, col.key) || 0)
                               : (isTunjanganJabatan && tableData[emp.employeeId]?.[col.key] === undefined)
-                                ? getSatpamTunjanganJabatan(ketuaShiftIds.has(emp.employeeId))
+                                ? getSatpamTunjanganJabatan(ketuaShiftIds.has(emp.employeeId), emp.employeeId, period)
                                 : isSopirPiket
                                   ? (getComputedSopirPiketCount(emp.employeeId) || 0)
                                   : (isSopirHarianOrJumatLibur && tableData[emp.employeeId]?.[col.key] === undefined)

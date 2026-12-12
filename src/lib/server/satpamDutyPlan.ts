@@ -783,6 +783,7 @@ export async function syncSatpamDutyReconciliation(
             counts: existingCounts,
           } as UraianEntry,
           employee.employeeId === plan.ketuaShiftId,
+          period,
         );
         const values = { ...normalizedExisting.values };
         const counts = { ...(normalizedExisting.counts || {}) };
@@ -882,6 +883,7 @@ export async function syncSatpamDutyReconciliation(
           counts: existingCounts,
         } as UraianEntry,
         false,
+        period,
       );
       const values = { ...normalizedExisting.values };
       const counts = { ...(normalizedExisting.counts || {}) };

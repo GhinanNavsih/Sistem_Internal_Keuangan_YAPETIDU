@@ -7,6 +7,10 @@ export const SATPAM_PRESENCE_BONUS = 50_000;
 /** Existing role allowance for a Ketua Shift Satpam. */
 export const SATPAM_KETUA_SHIFT_ROLE_ALLOWANCE = 100_000;
 
+const KETUA_SATPAM_EMPLOYEE_ID = 'BC_010';
+const KETUA_SATPAM_START_PERIOD = '2026-12';
+const KETUA_SATPAM_TOTAL_ALLOWANCE = 225_000;
+
 export const SATPAM_LEGACY_BONUS_KEY = 'bonusMutlak';
 
 function finiteNumber(value: unknown): number | undefined {
@@ -21,7 +25,12 @@ function finiteNumber(value: unknown): number | undefined {
  */
 export function getSatpamTunjanganJabatan(
   isKetuaShift: boolean,
+  employeeId?: string,
+  period?: string,
 ): number {
+  if (employeeId === KETUA_SATPAM_EMPLOYEE_ID && period && period >= KETUA_SATPAM_START_PERIOD) {
+    return KETUA_SATPAM_TOTAL_ALLOWANCE;
+  }
   return (
     SATPAM_PRESENCE_BONUS +
     (isKetuaShift ? SATPAM_KETUA_SHIFT_ROLE_ALLOWANCE : 0)
@@ -103,6 +112,7 @@ export function mergeSatpamLegacyBonusIntoTunjangan(
 export function normalizeSatpamUraianEntry(
   entry: UraianEntry,
   isKetuaShift: boolean,
+  period?: string,
 ): UraianEntry {
   const values = { ...(entry.values || {}) };
   const counts = entry.counts ? { ...entry.counts } : undefined;
@@ -113,15 +123,19 @@ export function normalizeSatpamUraianEntry(
         Object.prototype.hasOwnProperty.call(counts, SATPAM_LEGACY_BONUS_KEY),
     );
   const storedAllowance = finiteNumber(values.tunjanganJabatan);
+  const defaultAllowance = getSatpamTunjanganJabatan(isKetuaShift, entry.employeeId, period);
 
   if (hasLegacyBonus) {
     const roleAllowance = storedAllowance ??
       (isKetuaShift ? SATPAM_KETUA_SHIFT_ROLE_ALLOWANCE : 0);
-    values.tunjanganJabatan = roleAllowance + SATPAM_PRESENCE_BONUS;
+    const migratedAllowance = roleAllowance + SATPAM_PRESENCE_BONUS;
+    values.tunjanganJabatan = defaultAllowance === KETUA_SATPAM_TOTAL_ALLOWANCE
+      ? Math.max(migratedAllowance, defaultAllowance)
+      : migratedAllowance;
   } else {
     values.tunjanganJabatan = Math.max(
       storedAllowance ?? 0,
-      getSatpamTunjanganJabatan(isKetuaShift),
+      defaultAllowance,
     );
   }
 

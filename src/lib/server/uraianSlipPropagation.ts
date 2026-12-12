@@ -135,7 +135,7 @@ async function collectPekaryaTargets(
     if (isAttendanceHeld(entry)) continue;
     const effectiveEntry =
       command.jobCategory === 'SATPAM'
-        ? normalizeSatpamUraianEntry(entry, ketuaShiftIds.has(employeeId))
+        ? normalizeSatpamUraianEntry(entry, ketuaShiftIds.has(employeeId), command.periodToken)
         : entry;
     targets.push({
       employeeId,

@@ -205,7 +205,7 @@ export function buildInitialEarnings(
     const jobCategory = emp.employment?.jobCategory || '';
     const effectiveUraian =
       jobCategory === 'SATPAM' && uraian
-        ? normalizeSatpamUraianEntry(uraian, false)
+        ? normalizeSatpamUraianEntry(uraian, false, period)
         : uraian;
     const allCols = resolveRekapColumnsForSlip(
       jobCategory,

@@ -175,6 +175,7 @@ async function loadCategoryAttendanceState(
           ? normalizeSatpamUraianEntry(
               entry,
               ketuaShiftIds.has(employeeId),
+              period,
             )
           : entry,
       ]),

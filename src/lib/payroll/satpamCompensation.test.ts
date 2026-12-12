@@ -8,6 +8,15 @@ import {
   normalizeSatpamUraianEntry,
 } from './satpamCompensation';
 
+test('Aifi Rohim receives the Ketua Satpam allowance from December 2026', () => {
+  assert.equal(getSatpamTunjanganJabatan(false, 'BC_010', '2026-11'), 50_000);
+  assert.equal(getSatpamTunjanganJabatan(false, 'BC_010', '2026-12'), 225_000);
+  assert.equal(getSatpamTunjanganJabatan(false, 'BC_010', '2027-01'), 225_000);
+  assert.equal(getSatpamTunjanganJabatan(true, 'another-employee', '2026-12'), 150_000);
+  const december = { ...entry({ tunjanganJabatan: 50_000 }), employeeId: 'BC_010' };
+  assert.equal(normalizeSatpamUraianEntry(december, false, '2026-12').values.tunjanganJabatan, 225_000);
+});
+
 const entry = (values: Record<string, number>, counts?: Record<string, number>) => ({
   employeeId: 'BC_001',
   name: 'Satpam',
