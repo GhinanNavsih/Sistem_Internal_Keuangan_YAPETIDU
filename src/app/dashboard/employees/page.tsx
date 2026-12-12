@@ -96,7 +96,7 @@ import {
   useSatpamShiftTeams,
 } from '@/lib/queries/hooks';
 import { referenceKeys } from '@/lib/queries/keys';
-import { authenticatedJson, createFinancialRequestId } from '@/lib/payroll/client';
+import { authenticatedFormData, authenticatedJson, createFinancialRequestId } from '@/lib/payroll/client';
 import { employeeLifecycleAudit, employeeIsActive } from '@/lib/employeeLifecycle';
 import { normalizeNipy } from '@/lib/payroll/attendance';
 import { getPayImpactLabels } from '@/lib/payroll/slipPropagation';
@@ -268,6 +268,22 @@ const toDateOnly = (value: unknown): string => {
   if (match) return match[1];
   const parsed = text ? new Date(text) : null;
   return parsed && Number.isFinite(parsed.getTime()) ? parsed.toISOString().slice(0, 10) : '';
+};
+
+// Keeps the KTP reference out of profile saves so an older form copy cannot overwrite a newer upload.
+const withoutKtpDocument = (info: object | undefined): Record<string, unknown> => {
+  const copy: Record<string, unknown> = { ...(info || {}) };
+  delete copy.ktp_document;
+  return copy;
+};
+
+const formatKtpUploadedAt = (value: unknown): string => {
+  const date = typeof (value as { toDate?: () => Date } | null)?.toDate === 'function'
+    ? (value as { toDate: () => Date }).toDate()
+    : typeof value === 'string' ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })
+    : '';
 };
 
 const formatDateOnly = (value: string): string =>
@@ -1044,6 +1060,65 @@ export default function EmployeesPage() {
 
   const [formData, setFormData] = useState<FormData>(resetForm('loyalis'));
 
+  const [ktpBusy, setKtpBusy] = useState(false);
+  const [ktpPreview, setKtpPreview] = useState<{ employeeId: string; url: string; type: string } | null>(null);
+  const ktpPreviewUrl = ktpPreview?.url;
+  const ktpDocument: { fileName?: string; uploadedAt?: unknown } | undefined = formData.personal_info?.ktp_document;
+  // Frees the scan's object URL when it is replaced or the page unmounts.
+  useEffect(() => () => { if (ktpPreviewUrl) URL.revokeObjectURL(ktpPreviewUrl); }, [ktpPreviewUrl]);
+
+  const uploadKtp = async (file: File) => {
+    const employeeId = editingEmployee?.id;
+    if (!employeeId) return;
+    setKtpBusy(true);
+    try {
+      const body = new window.FormData();
+      body.append('employeeId', employeeId);
+      body.append('file', file);
+      const result = await authenticatedFormData<{ fileName: string; contentType: string; size: number }>(
+        '/api/admin/loyalis-ktp', body,
+      );
+      setFormData((prev: FormData) => ({
+        ...prev,
+        personal_info: {
+          ...(prev.personal_info || {}),
+          ktp_document: {
+            fileName: result.fileName, contentType: result.contentType, size: result.size,
+            uploadedAt: new Date().toISOString(),
+          },
+        },
+      }));
+      setKtpPreview(null);
+      setMessage({ type: 'success', text: 'KTP berhasil diunggah.' });
+    } catch (error) {
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'KTP gagal diunggah.' });
+    } finally {
+      setKtpBusy(false);
+    }
+  };
+
+  const previewKtp = async () => {
+    const employeeId = editingEmployee?.id;
+    if (!employeeId || !user) return;
+    setKtpBusy(true);
+    try {
+      const params = new URLSearchParams({ employeeId });
+      const response = await fetch(`/api/admin/loyalis-ktp?${params}`, {
+        headers: { Authorization: `Bearer ${await user.getIdToken()}` },
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(payload?.error || 'KTP tidak dapat dibuka.');
+      }
+      const blob = await response.blob();
+      setKtpPreview({ employeeId, url: URL.createObjectURL(blob), type: blob.type });
+    } catch (error) {
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'KTP tidak dapat dibuka.' });
+    } finally {
+      setKtpBusy(false);
+    }
+  };
+
   const updateNestedField = (section: string, field: string, value: any) => {
     setFormData((prev: any) => ({
       ...prev,
@@ -1425,7 +1500,7 @@ export default function EmployeesPage() {
           loyalisType: normalizeLoyalisType(formData.loyalisType) || null,
           isDosen: normalizeIsDosen(formData.isDosen),
           personal_info: {
-            ...(formData.personal_info || {}),
+            ...withoutKtpDocument(formData.personal_info),
             name: formData.personal_info?.name || '',
             ...(hasEmployeeIdNiy ? { employee_id_niy: employeeIdNiy ?? null } : {}),
             nik: formData.personal_info?.nik || null,
@@ -3318,6 +3393,52 @@ export default function EmployeesPage() {
                     <div className="space-y-2"><Label>NPWP</Label><Input value={formData.personal_info?.tax_id_npwp || ''} onChange={e => updateNestedField('personal_info', 'tax_id_npwp', e.target.value)} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2"><Label>Nomor WhatsApp/HP</Label><Input value={formData.personal_info?.phone || ''} onChange={e => updateNestedField('personal_info', 'phone', e.target.value)} className="rounded-sm border-slate-200" placeholder="Contoh: 08123456789" /></div>
                     <div className="space-y-2"><Label>Alamat Email</Label><Input type="email" value={formData.personal_info?.email || ''} onChange={e => updateNestedField('personal_info', 'email', e.target.value)} className="rounded-sm border-slate-200" placeholder="Contoh: nama@domain.com" /></div>
+                    <div className="space-y-2">
+                      <Label>Alamat sesuai KTP</Label>
+                      <Input value={formData.personal_info?.address || ''} onChange={e => updateNestedField('personal_info', 'address', e.target.value)} disabled={saving} className="rounded-sm border-slate-200" placeholder="Contoh: JLN ANGGREK 63, DSN KALIJARING, RT 007/RW 001, KEL. KALIKEJAMBON, KEC. TEMBELANG, KAB. JOMBANG" />
+                    </div>
+                    <div className="space-y-2 rounded-md border border-slate-200 p-3">
+                      <Label>Dokumen KTP</Label>
+                      {editingEmployee?.id ? (
+                        <>
+                          <p className="text-xs text-slate-600">
+                            {ktpDocument?.fileName
+                              ? `${ktpDocument.fileName}${formatKtpUploadedAt(ktpDocument.uploadedAt) ? ` · diunggah ${formatKtpUploadedAt(ktpDocument.uploadedAt)}` : ''}`
+                              : 'Belum ada KTP yang diunggah.'}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {ktpDocument?.fileName && (
+                              <Button type="button" variant="outline" size="sm" onClick={() => void previewKtp()} disabled={ktpBusy || saving}>
+                                Lihat KTP
+                              </Button>
+                            )}
+                            <label className="inline-flex cursor-pointer items-center rounded-md border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                              {ktpDocument?.fileName ? 'Ganti berkas' : 'Unggah KTP'}
+                              <input
+                                type="file"
+                                accept="image/*,application/pdf"
+                                className="sr-only"
+                                disabled={ktpBusy || saving}
+                                onChange={(event) => {
+                                  const file = event.target.files?.[0];
+                                  event.target.value = '';
+                                  if (file) void uploadKtp(file);
+                                }}
+                              />
+                            </label>
+                          </div>
+                          {ktpPreview && ktpPreview.employeeId === editingEmployee?.id && (
+                            ktpPreview.type === 'application/pdf'
+                              ? <iframe src={ktpPreview.url} title="KTP" className="h-96 w-full rounded border border-slate-200" />
+                              // Blob URL from an authorized fetch, which next/image does not serve.
+                              // eslint-disable-next-line @next/next/no-img-element
+                              : <img src={ktpPreview.url} alt="KTP" className="max-h-96 rounded border border-slate-200" />
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-xs text-slate-500">Simpan data pegawai terlebih dahulu, lalu unggah KTP.</p>
+                      )}
+                    </div>
                   </div>
                   <div className="space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Pekerjaan</h3>

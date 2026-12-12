@@ -1,0 +1,126 @@
+import { NextRequest, NextResponse } from 'next/server';
+import admin, { adminDb, adminStorage } from '@/lib/firebase-admin';
+import { canEditEmployeeProfiles } from '@/lib/payroll/roles';
+import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
+import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
+import { assertValidProofFile, sanitizePathSegment } from '@/lib/server/storageUpload';
+
+const KTP_MAX_BYTES = 10 * 1024 * 1024;
+const EMPLOYEE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+interface KtpDocument {
+  storagePath: string;
+  fileName: string;
+  contentType: string;
+  size: number;
+}
+
+function readEmployeeId(value: string | null): string {
+  const employeeId = String(value || '').trim();
+  if (!EMPLOYEE_ID_PATTERN.test(employeeId)) {
+    throw new HttpError(400, 'ID pegawai tidak valid.');
+  }
+  return employeeId;
+}
+
+async function loyalisEmployee(employeeId: string) {
+  const ref = adminDb.collection('Employees_Loyalis').doc(employeeId);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) {
+    throw new HttpError(404, 'Data pegawai tidak ditemukan.');
+  }
+  return { ref, snapshot };
+}
+
+/**
+ * Stores one KTP scan per Loyalis employee. The file lives in a private path
+ * that Storage Rules deny to clients; admins read it only through GET below.
+ * The previous scan is kept in Storage so every replacement stays traceable.
+ */
+export async function POST(request: NextRequest) {
+  try {
+    const actor = await requireAuthenticatedProfile(request);
+    if (!canEditEmployeeProfiles(actor.role)) {
+      throw new HttpError(403, 'Anda tidak memiliki kewenangan untuk mengunggah KTP pegawai.');
+    }
+    const form = await request.formData();
+    const employeeId = readEmployeeId(String(form.get('employeeId') || ''));
+    const file = form.get('file');
+    assertValidProofFile(file, KTP_MAX_BYTES, { allowPdf: true });
+
+    const { ref } = await loyalisEmployee(employeeId);
+
+    const rawName = file.name || 'ktp';
+    const dotIndex = rawName.lastIndexOf('.');
+    const basePart = dotIndex > 0 ? rawName.slice(0, dotIndex) : rawName;
+    const extPart = dotIndex > 0 ? rawName.slice(dotIndex + 1) : '';
+    const safeBase = sanitizePathSegment(basePart, 80) || 'ktp';
+    const safeExt = sanitizePathSegment(extPart.toLowerCase(), 8);
+    const contentType = file.type ||
+      (safeExt === 'pdf' ? 'application/pdf' : 'application/octet-stream');
+    const storagePath = `employee_documents/ktp/${employeeId}/${Date.now()}_${safeBase}${safeExt ? `.${safeExt}` : ''}`;
+
+    const buffer = Buffer.from(await file.arrayBuffer());
+    await adminStorage.bucket().file(storagePath).save(buffer, {
+      resumable: false,
+      validation: 'crc32c',
+      metadata: { contentType, metadata: { uploadedBy: actor.uid } },
+    });
+
+    const document: KtpDocument & { uploadedBy: string; uploadedAt: unknown } = {
+      storagePath,
+      fileName: rawName.slice(0, 200),
+      contentType,
+      size: file.size,
+      uploadedBy: actor.uid,
+      uploadedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    await ref.update({ 'personal_info.ktp_document': document });
+
+    await newFinancialAuditRef().set(buildFinancialAuditRecord(actor, {
+      action: 'UPLOAD_LOYALIS_KTP',
+      entityType: 'Employees_Loyalis',
+      entityId: employeeId,
+      reason: 'Unggah KTP pegawai',
+      metadata: { contentType, size: file.size },
+    }));
+
+    return NextResponse.json({
+      ok: true,
+      fileName: document.fileName,
+      contentType,
+      size: file.size,
+    });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+/** Streams the employee's current KTP scan to an authorized admin. */
+export async function GET(request: NextRequest) {
+  try {
+    const actor = await requireAuthenticatedProfile(request);
+    if (!canEditEmployeeProfiles(actor.role)) {
+      throw new HttpError(403, 'Anda tidak memiliki kewenangan untuk membuka KTP pegawai.');
+    }
+    const employeeId = readEmployeeId(request.nextUrl.searchParams.get('employeeId'));
+    const { snapshot } = await loyalisEmployee(employeeId);
+    const document = snapshot.get('personal_info.ktp_document') as Partial<KtpDocument> | undefined;
+    if (!document?.storagePath) {
+      throw new HttpError(404, 'KTP belum diunggah.');
+    }
+
+    const [buffer] = await adminStorage.bucket().file(document.storagePath).download();
+    const safeName = (document.fileName || 'ktp').replace(/["\r\n]/g, '_');
+    return new Response(new Uint8Array(buffer), {
+      headers: {
+        'Content-Type': document.contentType || 'application/octet-stream',
+        'Content-Disposition': `inline; filename="${safeName}"`,
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
