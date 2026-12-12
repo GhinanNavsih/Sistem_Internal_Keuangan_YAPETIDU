@@ -151,8 +151,8 @@ const everyone: ReportLoyalis[] = [
 
 test('a Loyalis counts for a post only when they are in every required list', () => {
   const posts = [
-    post('p1', 'instagram', { like: list(['L1', 'L2']), comment: list(['L1']) }),
-    post('p2', 'instagram', { like: list(['L1', 'L2']), comment: list(['L1', 'L2']) }),
+    post('p1', 'tiktok', { like: list(['L1', 'L2']), comment: list(['L1']) }),
+    post('p2', 'tiktok', { like: list(['L1', 'L2']), comment: list(['L1', 'L2']) }),
   ];
   const likesOnly = buildInteractionReport({ posts, loyalis: everyone, requiredKinds: ['like'] });
   assert.deepEqual(likesOnly.rows.map((row) => [row.name, row.engaged, row.total]), [
@@ -171,6 +171,20 @@ test('a Loyalis counts for a post only when they are in every required list', ()
   assert.equal(both.rows[1].percent, 50);
 });
 
+test('Instagram posts count on comments alone, whatever the checkboxes say', () => {
+  const posts = [
+    post('p1', 'instagram', { comment: list(['L1']) }),
+    post('p2', 'instagram', { like: list(['L1', 'L2']), comment: list(['L1']) }),
+    post('p3', 'instagram', { like: list(['L1', 'L2']) }),
+  ];
+  const report = buildInteractionReport({ posts, loyalis: everyone, requiredKinds: ['like', 'comment'] });
+  assert.deepEqual(report.counted.map((item) => item.id), ['p1', 'p2']);
+  assert.deepEqual(report.incomplete.map((item) => [item.post.id, item.missing]), [['p3', ['comment']]]);
+  assert.equal(report.rows.find((row) => row.employeeId === 'L1')?.engaged, 2);
+  // Siti liked p2 but did not comment, so she takes part in neither counted post.
+  assert.equal(report.rows.find((row) => row.employeeId === 'L2')?.engaged, 0);
+});
+
 test('a post missing a required list is left out for everyone, not counted against them', () => {
   const posts = [
     post('p1', 'instagram', { like: list(['L1']), comment: list(['L1']) }),
@@ -184,7 +198,7 @@ test('a post missing a required list is left out for everyone, not counted again
 
 test('totals are split by platform', () => {
   const posts = [
-    post('p1', 'instagram', { like: list(['L1']) }),
+    post('p1', 'instagram', { comment: list(['L1']) }),
     post('p2', 'tiktok', { like: list(['L2']) }),
     post('p3', 'tiktok', { like: list(['L1']) }),
   ];

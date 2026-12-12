@@ -44,7 +44,7 @@ async function main() {
   ]) {
     await adminDb.doc(`Employees_Loyalis/${id}`).set({ personal_info: { name, status } });
   }
-  await adminDb.doc('LoyalisSocialHandles/L1').set({ instagram: '@Budi', tiktok: 'https://www.tiktok.com/@budi_tt' });
+  await adminDb.doc('LoyalisSocialHandles/L1').set({ instagram: '@Budi', instagramAdditional: ['budi_alt'], tiktok: 'https://www.tiktok.com/@budi_tt' });
   await adminDb.doc('LoyalisSocialHandles/L2').set({ instagram: 'https://www.instagram.com/siti/?hl=id' });
   await adminDb.doc('LoyalisSocialHandles/L3').set({ instagram: 'dua' });
   await adminDb.doc('LoyalisSocialHandles/L4').set({ instagram: 'Dua' });
@@ -113,6 +113,8 @@ async function main() {
   outcome = await response.json();
   assert.deepEqual(outcome.post.imported.like.employeeIds, ['L2'], 'replaced, not merged');
   assert.deepEqual(outcome.post.imported.comment.employeeIds, ['L1']);
+  outcome = await (await importList(head.authorization, post.id, { kind: 'comment', text: 'budi_alt' })).json();
+  assert.deepEqual(outcome.post.imported.comment.employeeIds, ['L1'], 'additional accounts match their owner');
 
   // ── A TikTok post is matched against TikTok handles ──
   response = await createPost(head.authorization, { platform: 'tiktok', label: 'Reel', postedOn: today });

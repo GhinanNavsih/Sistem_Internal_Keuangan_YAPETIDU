@@ -1,3 +1,4 @@
+import admin from '@/lib/firebase-admin';
 import type { firestore } from 'firebase-admin';
 import {
   buildHandleIndex,
@@ -13,6 +14,7 @@ import {
   validateSocialPostFields,
   type HandleRegistration,
   type ImportedInteraction,
+  type InteractionKind,
   type ImportOutcome,
   type ReportLoyalis,
   type SocialPlatform,
@@ -88,7 +90,7 @@ function asBadRequest<T>(rule: () => T): T {
   }
 }
 
-async function loadActiveLoyalis(db: Firestore): Promise<{ id: string; name: string }[]> {
+export async function loadActiveLoyalis(db: Firestore): Promise<{ id: string; name: string }[]> {
   const snapshot = await db.collection('Employees_Loyalis')
     .select('personal_info.name', 'personal_info.status')
     .get();
@@ -98,32 +100,33 @@ async function loadActiveLoyalis(db: Firestore): Promise<{ id: string; name: str
 }
 
 /** Each active Loyalis's registered handle text per platform, as the form delivered it. */
-async function loadRegisteredHandles(
+export async function loadRegisteredHandles(
   db: Firestore,
   activeIds: ReadonlySet<string>,
-): Promise<Map<string, Partial<Record<SocialPlatform, string>>>> {
+): Promise<Map<string, Partial<Record<SocialPlatform, string[]>>>> {
   const snapshot = await db.collection(SOCIAL_HANDLES_COLLECTION).get();
-  const handles = new Map<string, Partial<Record<SocialPlatform, string>>>();
+  const handles = new Map<string, Partial<Record<SocialPlatform, string[]>>>();
   for (const document of snapshot.docs) {
     if (!activeIds.has(document.id)) continue;
     const data = document.data();
-    const entry: Partial<Record<SocialPlatform, string>> = {};
+    const entry: Partial<Record<SocialPlatform, string[]>> = {};
     for (const platform of SOCIAL_PLATFORMS) {
-      if (typeof data[platform] === 'string' && data[platform].trim()) entry[platform] = data[platform];
+      const primary = typeof data[platform] === 'string' && data[platform].trim() ? [data[platform]] : [];
+      const additional = Array.isArray(data[`${platform}Additional`]) ? data[`${platform}Additional`].filter((value: unknown): value is string => typeof value === 'string' && !!value.trim()) : [];
+      if (primary.length || additional.length) entry[platform] = [...primary, ...additional];
     }
     handles.set(document.id, entry);
   }
   return handles;
 }
 
-function registrationsFor(
+export function registrationsFor(
   platform: SocialPlatform,
-  handles: ReadonlyMap<string, Partial<Record<SocialPlatform, string>>>,
+  handles: ReadonlyMap<string, Partial<Record<SocialPlatform, string[]>>>,
 ): HandleRegistration[] {
   const registrations: HandleRegistration[] = [];
   for (const [employeeId, entry] of handles) {
-    const handle = entry[platform];
-    if (handle) registrations.push({ employeeId, handle });
+    for (const handle of entry[platform] ?? []) registrations.push({ employeeId, handle });
   }
   return registrations;
 }
@@ -153,9 +156,9 @@ export async function loadInteractionOverview(
         id: person.id,
         name: person.name,
         registered: {
-          instagram: normalizeSocialHandle(entry.instagram) !== '',
-          tiktok: normalizeSocialHandle(entry.tiktok) !== '',
-          facebook: normalizeSocialHandle(entry.facebook) !== '',
+          instagram: (entry.instagram ?? []).some((handle) => normalizeSocialHandle(handle) !== ''),
+          tiktok: (entry.tiktok ?? []).some((handle) => normalizeSocialHandle(handle) !== ''),
+          facebook: (entry.facebook ?? []).some((handle) => normalizeSocialHandle(handle) !== ''),
         },
       };
     })
@@ -245,4 +248,27 @@ export async function importPostInteractions(
     unmatched: match.unmatched.slice(0, UNMATCHED_SHOWN),
     ambiguous: match.ambiguous,
   };
+}
+
+/**
+ * Removes one kind's imported list from a post and keeps the post and its other
+ * lists. Instagram comments are imported again by the next sync, so clearing
+ * them only lasts until the dashboard next loads.
+ */
+export async function clearPostInteractions(
+  db: Firestore,
+  id: string,
+  kind: InteractionKind,
+  now: Date = new Date(),
+): Promise<SocialPostView> {
+  const ref = db.collection(SOCIAL_POSTS_COLLECTION).doc(id);
+  return db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) throw new HttpError(404, NOT_FOUND);
+    transaction.update(ref, { [`imported.${kind}`]: admin.firestore.FieldValue.delete(), updatedAt: now });
+    const data = snapshot.data() ?? {};
+    const imported = { ...((data.imported ?? {}) as Record<string, unknown>) };
+    delete imported[kind];
+    return toPostView(id, { ...data, imported });
+  });
 }

@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Loader2, Plus, Share2, Trash2, Upload } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Download, Loader2, Plus, Share2, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { Card } from '@/components/ui/card';
@@ -54,6 +54,7 @@ const MONTH_NAMES = [
 ];
 const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
 const ALL_STATUSES = '__all';
+const ALL_PLATFORMS = '__all' as const;
 
 const STATUS_VIEW: Record<ConsistencyStatus, { tone: StatusTone; label: string }> = {
   consistent: { tone: 'success', label: 'Konsisten' },
@@ -114,6 +115,56 @@ type ImportDialog = {
   result: ImportOutcome | null;
 };
 
+/** Who was found in each kind's list for one post, split by interaction type. */
+function PostInteractionDetail({
+  post,
+  names,
+  onClear,
+}: {
+  post: SocialPostView;
+  names: ReadonlyMap<string, string>;
+  onClear: (kind: InteractionKind) => void;
+}) {
+  return (
+    <div className="grid gap-6 sm:grid-cols-3">
+      {INTERACTION_KINDS.map((kind) => {
+        const imported = post.imported[kind];
+        const people = (imported?.employeeIds ?? [])
+          .map((id) => ({ id, name: names.get(id) ?? `${id} (tidak aktif)` }))
+          .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+        return (
+          <section key={kind}>
+            <h3 className="mb-2 text-xs font-semibold text-slate-500">
+              {INTERACTION_KIND_LABELS[kind]}
+              {imported && <span className="ml-1 font-normal tabular-nums">({people.length})</span>}
+            </h3>
+            {imported && (
+              <button
+                type="button"
+                onClick={() => onClear(kind)}
+                className="mb-2 cursor-pointer text-xs font-semibold text-red-600 hover:underline"
+              >
+                Hapus daftar
+              </button>
+            )}
+            {!imported ? (
+              <p className="text-xs text-slate-400">Belum diimpor</p>
+            ) : people.length === 0 ? (
+              <p className="text-xs text-slate-400">Tidak ada Loyalis yang cocok</p>
+            ) : (
+              <ul className="space-y-1 text-sm text-slate-800">
+                {people.map(({ id, name }) => (
+                  <li key={id}>{name}</li>
+                ))}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function SocialInteractionsPage() {
   const { profile: rawProfile, activeProfile } = useAuth();
   const profile = activeProfile || rawProfile;
@@ -125,6 +176,7 @@ export default function SocialInteractionsPage() {
   const [loyalis, setLoyalis] = useState<ReportLoyalis[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [instagramSyncError, setInstagramSyncError] = useState('');
   const [message, setMessage] = useState<SnackbarMessage | null>(null);
   const [connectingInstagram, setConnectingInstagram] = useState(false);
 
@@ -158,7 +210,9 @@ export default function SocialInteractionsPage() {
   const [threshold, setThreshold] = useState('100');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState(ALL_STATUSES);
+  const [platformFilter, setPlatformFilter] = useState<SocialPlatform | typeof ALL_PLATFORMS>(ALL_PLATFORMS);
 
+  const [expandedPosts, setExpandedPosts] = useState<Set<string>>(() => new Set());
   const [postEditor, setPostEditor] = useState<PostEditor | null>(null);
   const [postError, setPostError] = useState('');
   const [savingPost, setSavingPost] = useState(false);
@@ -170,6 +224,8 @@ export default function SocialInteractionsPage() {
 
   const [deleteTarget, setDeleteTarget] = useState<SocialPostView | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [clearTarget, setClearTarget] = useState<{ post: SocialPostView; kind: InteractionKind } | null>(null);
+  const [clearing, setClearing] = useState(false);
 
   const loadRequest = useRef(0);
   const load = useCallback(async () => {
@@ -177,6 +233,12 @@ export default function SocialInteractionsPage() {
     const request = ++loadRequest.current;
     setLoading(true);
     try {
+      try {
+        const sync = await authenticatedJson<{ skipped: number }>('/api/social-interactions/instagram/sync', { method: 'POST', body: JSON.stringify({ period }) });
+        if (request === loadRequest.current) setInstagramSyncError(sync.skipped ? `${sync.skipped} postingan Instagram tidak diimpor karena daftar komentar tidak lengkap atau perlu ditinjau.` : '');
+      } catch {
+        if (request === loadRequest.current) setInstagramSyncError('Sinkronisasi Instagram gagal. Data yang ditampilkan mungkin belum terbaru.');
+      }
       const result = await authenticatedJson<{ posts: SocialPostView[]; loyalis: ReportLoyalis[] }>(
         `/api/social-interactions?period=${encodeURIComponent(period)}`,
       );
@@ -202,6 +264,11 @@ export default function SocialInteractionsPage() {
     [posts, loyalis, requiredKinds],
   );
 
+  const loyalisNames = useMemo(
+    () => new Map(loyalis.map((person) => [person.id, person.name] as const)),
+    [loyalis],
+  );
+
   const thresholdPercent = useMemo(() => {
     const value = Number(threshold.replace(',', '.'));
     return Number.isFinite(value) && value > 0 && value <= 100 ? value : 100;
@@ -216,6 +283,14 @@ export default function SocialInteractionsPage() {
         (statusFilter === ALL_STATUSES || status === statusFilter));
   }, [report.rows, search, statusFilter, thresholdPercent]);
 
+  const visiblePosts = useMemo(
+    () => (platformFilter === ALL_PLATFORMS ? posts : posts.filter((post) => post.platform === platformFilter)),
+    [posts, platformFilter],
+  );
+  const platformName = platformFilter === ALL_PLATFORMS ? 'semua platform' : SOCIAL_PLATFORM_LABELS[platformFilter];
+  // Instagram posts count on comments alone, so only the Komentar column applies there.
+  const postKinds: readonly InteractionKind[] = platformFilter === 'instagram' ? ['comment'] : INTERACTION_KINDS;
+
   const consistentCount = useMemo(
     () => report.rows.filter((row) => consistencyStatus(row, thresholdPercent) === 'consistent').length,
     [report.rows, thresholdPercent],
@@ -228,6 +303,14 @@ export default function SocialInteractionsPage() {
       return next.length === 0 ? current : INTERACTION_KINDS.filter((item) => next.includes(item));
     });
   };
+
+  const togglePostDetail = (id: string) =>
+    setExpandedPosts((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const replacePost = (post: SocialPostView) =>
     setPosts((current) => current.map((item) => (item.id === post.id ? post : item)));
@@ -336,6 +419,25 @@ export default function SocialInteractionsPage() {
     }
   };
 
+  // ── Clear one kind ────────────────────────────────────────────────────
+  const clearKind = async () => {
+    if (!clearTarget || clearing) return;
+    setClearing(true);
+    try {
+      const result = await authenticatedJson<{ post: SocialPostView }>(
+        `/api/social-interactions/posts/${clearTarget.post.id}/interactions?kind=${clearTarget.kind}`,
+        { method: 'DELETE' },
+      );
+      replacePost(result.post);
+      setClearTarget(null);
+      setMessage({ type: 'success', text: `Daftar ${INTERACTION_KIND_LABELS[clearTarget.kind]} dihapus.` });
+    } catch (error) {
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Daftar gagal dihapus.' });
+    } finally {
+      setClearing(false);
+    }
+  };
+
   // ── Export ────────────────────────────────────────────────────────────
   const downloadRecap = () => {
     const header = [
@@ -382,8 +484,6 @@ export default function SocialInteractionsPage() {
     { key: 'rekap', label: 'Rekap Loyalis', count: report.rows.length },
     { key: 'postingan', label: 'Postingan', count: posts.length },
   ];
-  const requiredLabel = requiredKinds.map((kind) => INTERACTION_KIND_LABELS[kind].toLowerCase()).join(' dan ');
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/80 to-slate-100 p-4 font-sans selection:bg-indigo-100 relative overflow-hidden text-slate-800 sm:p-8">
       <div className="absolute top-0 right-0 w-[600px] h-[600px] rounded-full bg-indigo-100/40 blur-[120px] pointer-events-none" />
@@ -393,6 +493,7 @@ export default function SocialInteractionsPage() {
       <div className="relative z-10">
         <Card className="bg-white rounded-md shadow-[0_8px_30px_rgb(0,0,0,0.04)] border-none overflow-hidden">
           <div className="p-5 pb-0 sm:p-8 sm:pb-0">
+            {instagramSyncError && <p role="alert" className="mb-4 text-sm text-amber-700">{instagramSyncError}</p>}
             <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
               <h1 className="text-3xl font-bold tracking-tight">Interaksi Sosmed</h1>
               <div className="flex flex-wrap items-center gap-2">
@@ -456,7 +557,7 @@ export default function SocialInteractionsPage() {
                 <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
                   <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <legend className="sr-only">Interaksi yang diwajibkan</legend>
-                    <span className="text-xs font-semibold text-slate-500">Wajib</span>
+                    <span className="text-xs font-semibold text-slate-500">Wajib (Instagram: Komentar)</span>
                     {INTERACTION_KINDS.map((kind) => (
                       <div key={kind} className="flex items-center gap-2">
                         <Checkbox
@@ -528,6 +629,29 @@ export default function SocialInteractionsPage() {
               </div>
             )}
 
+            {tab === 'postingan' && posts.length > 0 && (
+              <div className="mb-5 flex flex-wrap items-center gap-3">
+                <div className="w-full sm:w-52">
+                  <OptionSelect
+                    aria-label="Filter platform"
+                    size="sm"
+                    value={platformFilter}
+                    onValueChange={(value) => setPlatformFilter(value as SocialPlatform | typeof ALL_PLATFORMS)}
+                    options={[
+                      { value: ALL_PLATFORMS, label: 'Semua platform' },
+                      ...SOCIAL_PLATFORMS.map((platform) => ({
+                        value: platform,
+                        label: SOCIAL_PLATFORM_LABELS[platform],
+                      })),
+                    ]}
+                  />
+                </div>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {visiblePosts.length} dari {posts.length} postingan
+                </span>
+              </div>
+            )}
+
             {report.incomplete.length > 0 && tab === 'rekap' && (
               <div className="mb-5">
                 <Callout
@@ -538,7 +662,7 @@ export default function SocialInteractionsPage() {
                     </Button>
                   )}
                 >
-                  {report.incomplete.length} postingan belum punya daftar {requiredLabel} dan belum dihitung untuk siapa pun.
+                  {report.incomplete.length} postingan belum punya daftar yang diwajibkan dan belum dihitung untuk siapa pun.
                 </Callout>
               </div>
             )}
@@ -568,7 +692,7 @@ export default function SocialInteractionsPage() {
               ) : report.counted.length === 0 ? (
                 <div className="p-20 flex flex-col items-center justify-center text-center text-slate-400">
                   <Share2 className="w-12 h-12 mb-4 opacity-20" />
-                  <p>Belum ada postingan yang lengkap. Impor daftar {requiredLabel} pada tab Postingan.</p>
+                  <p>Belum ada postingan yang lengkap. Impor daftar yang diwajibkan pada tab Postingan.</p>
                 </div>
               ) : rows.length === 0 ? (
                 <div className="p-20 flex flex-col items-center justify-center text-center text-slate-400">
@@ -621,12 +745,16 @@ export default function SocialInteractionsPage() {
                 <Share2 className="w-12 h-12 mb-4 opacity-20" />
                 <p>Belum ada postingan di {periodLabel(period)}.</p>
               </div>
+            ) : visiblePosts.length === 0 ? (
+              <div className="p-20 flex flex-col items-center justify-center text-center text-slate-400">
+                <p>Tidak ada postingan {platformName} di {periodLabel(period)}.</p>
+              </div>
             ) : (
               <Table>
                 <TableHeader className="bg-slate-50/50">
                   <TableRow className="border-slate-100">
                     <TableHead className="font-medium text-slate-500 pl-5 sm:pl-8">Postingan</TableHead>
-                    {INTERACTION_KINDS.map((kind) => (
+                    {postKinds.map((kind) => (
                       <TableHead key={kind} className="font-medium text-slate-500">
                         {INTERACTION_KIND_LABELS[kind]}
                       </TableHead>
@@ -635,8 +763,9 @@ export default function SocialInteractionsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {posts.map((post) => (
-                    <TableRow key={post.id} className="border-slate-100 transition-colors hover:bg-slate-50/50">
+                  {visiblePosts.map((post) => (
+                    <Fragment key={post.id}>
+                    <TableRow className="border-slate-100 transition-colors hover:bg-slate-50/50">
                       <TableCell className="py-4 pl-5 sm:pl-8 whitespace-normal min-w-[220px] max-w-[360px]">
                         {post.url ? (
                           <a
@@ -654,7 +783,7 @@ export default function SocialInteractionsPage() {
                           {SOCIAL_PLATFORM_LABELS[post.platform]} · {formatPostDate(post.postedOn)}
                         </span>
                       </TableCell>
-                      {INTERACTION_KINDS.map((kind) => {
+                      {postKinds.map((kind) => {
                         const imported = post.imported[kind];
                         return (
                           <TableCell key={kind} className="py-4 text-xs tabular-nums whitespace-normal">
@@ -675,6 +804,16 @@ export default function SocialInteractionsPage() {
                       })}
                       <TableCell className="py-4 pr-5 text-right sm:pr-8">
                         <div className="flex items-center justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-expanded={expandedPosts.has(post.id)}
+                            onClick={() => togglePostDetail(post.id)}
+                          >
+                            {expandedPosts.has(post.id) ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+                            Lihat detail
+                          </Button>
                           <Button type="button" variant="outline" size="sm" onClick={() => openImport(post)}>
                             <Upload className="size-4" />
                             Impor daftar
@@ -693,6 +832,14 @@ export default function SocialInteractionsPage() {
                         </div>
                       </TableCell>
                     </TableRow>
+                    {expandedPosts.has(post.id) && (
+                      <TableRow className="border-slate-100 bg-slate-50/40 hover:bg-slate-50/40">
+                        <TableCell colSpan={postKinds.length + 2} className="whitespace-normal py-4 pl-5 pr-5 sm:pl-8 sm:pr-8">
+                          <PostInteractionDetail post={post} names={loyalisNames} onClear={(kind) => setClearTarget({ post, kind })} />
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    </Fragment>
                   ))}
                 </TableBody>
               </Table>
@@ -905,6 +1052,18 @@ export default function SocialInteractionsPage() {
         </DialogContent>
       </Dialog>
 
+      <ConfirmDialog
+        open={!!clearTarget}
+        onOpenChange={(open) => { if (!open && !clearing) setClearTarget(null); }}
+        title="Hapus daftar ini?"
+        description={clearTarget
+          ? `Daftar ${INTERACTION_KIND_LABELS[clearTarget.kind]} untuk “${clearTarget.post.label}” akan dihapus. Rekap ikut berubah. Daftar bisa diimpor ulang.`
+          : ''}
+        confirmLabel="Hapus daftar"
+        destructive
+        loading={clearing}
+        onConfirm={() => void clearKind()}
+      />
       <ConfirmDialog
         open={!!deleteTarget}
         onOpenChange={(open) => { if (!open && !deleting) setDeleteTarget(null); }}

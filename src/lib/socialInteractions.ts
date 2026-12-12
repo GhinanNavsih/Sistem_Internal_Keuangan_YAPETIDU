@@ -369,28 +369,43 @@ function emptyTallies(): Record<SocialPlatform, PlatformTally> {
 }
 
 /**
- * A Loyalis took part in a post when they appear in the list of every kind
- * HuMas requires. A post missing one of those lists is left out of everyone's
- * total rather than counted against them.
+ * The lists a post must have before it counts. Instagram likes cannot be
+ * imported automatically and the browser list is partial, so Instagram posts
+ * count on comments alone; other platforms use the kinds HuMas ticked.
+ */
+export function requiredKindsFor(
+  platform: SocialPlatform,
+  selected: readonly InteractionKind[],
+): InteractionKind[] {
+  if (platform === 'instagram') return ['comment'];
+  return INTERACTION_KINDS.filter((kind) => selected.includes(kind));
+}
+
+/**
+ * A Loyalis took part in a post when they appear in every list that post
+ * requires. A post missing one of those lists is left out of everyone's total
+ * rather than counted against them.
  */
 export function buildInteractionReport(input: {
   posts: readonly SocialPostView[];
   loyalis: readonly ReportLoyalis[];
   requiredKinds: readonly InteractionKind[];
 }): InteractionReport {
-  const required = INTERACTION_KINDS.filter((kind) => input.requiredKinds.includes(kind));
-  if (required.length === 0) throw new Error('Pilih minimal satu jenis interaksi.');
+  if (!INTERACTION_KINDS.some((kind) => input.requiredKinds.includes(kind))) {
+    throw new Error('Pilih minimal satu jenis interaksi.');
+  }
 
   const counted: SocialPostView[] = [];
   const incomplete: IncompletePost[] = [];
-  for (const post of input.posts) {
-    const missing = required.filter((kind) => !post.imported[kind]);
-    if (missing.length === 0) counted.push(post);
-    else incomplete.push({ post, missing });
-  }
-
   const participants = new Map<string, Set<string>>();
-  for (const post of counted) {
+  for (const post of input.posts) {
+    const required = requiredKindsFor(post.platform, input.requiredKinds);
+    const missing = required.filter((kind) => !post.imported[kind]);
+    if (missing.length > 0) {
+      incomplete.push({ post, missing });
+      continue;
+    }
+    counted.push(post);
     // In every required list: start from the first and keep who is in the rest.
     const [first, ...rest] = required;
     let engagedInPost = new Set<string>(post.imported[first]?.employeeIds ?? []);
