@@ -785,6 +785,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /SatpamQuarterlyBonuses/{period} {
+      allow read, write: if false;
+    }
+
     // Annual paid leave is server-owned end to end. Employees and reviewers
     // use authenticated APIs so balances, decisions, payroll posts, and the
     // immutable revision trail cannot be forged from a browser client.

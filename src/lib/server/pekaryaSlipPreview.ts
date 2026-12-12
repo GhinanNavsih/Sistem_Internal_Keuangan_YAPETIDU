@@ -44,6 +44,8 @@ import {
 import { categoryUsesAttendanceImport } from '@/utils/rekapConfig';
 import { autoLeaveStateRef } from './automaticLeavePosting';
 import { RekapColumn, SalaryMatrix, UraianEntry } from '@/types';
+import { SATPAM_QUARTERLY_BONUS_START, withSatpamQuarterlyBonus } from '@/lib/payroll/satpamQuarterlyBonus';
+import { satpamQuarterlyBonusAmount, satpamQuarterlyBonusRef } from './satpamQuarterlyBonus';
 
 /**
  * Loads everything `buildPekaryaSlipPreview` needs out of Firestore, once per
@@ -162,7 +164,10 @@ async function loadCategoryAttendanceState(
   // into Tunjangan Jabatan. Normalize it at the server boundary so current
   // and historical previews agree even before a one-time data cleanup runs.
   if (category === 'SATPAM') {
-    const teamSnapshot = await adminDb.collection('SatpamShiftTeams').get();
+    const [teamSnapshot, quarterly] = await Promise.all([
+      adminDb.collection('SatpamShiftTeams').get(),
+      period >= SATPAM_QUARTERLY_BONUS_START ? satpamQuarterlyBonusRef(period).get() : null,
+    ]);
     const ketuaShiftIds = new Set(
       teamSnapshot.docs
         .map((snapshot) => String(snapshot.data()?.ketuaShiftId || '').trim())
@@ -173,7 +178,7 @@ async function loadCategoryAttendanceState(
         employeeId,
         entry
           ? normalizeSatpamUraianEntry(
-              entry,
+              quarterly ? withSatpamQuarterlyBonus(entry, satpamQuarterlyBonusAmount(quarterly.data(), employeeId)) : entry,
               ketuaShiftIds.has(employeeId),
               period,
             )

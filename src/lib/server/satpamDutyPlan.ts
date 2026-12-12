@@ -41,6 +41,8 @@ import {
 } from '@/lib/payroll/satpamCompensation';
 import type { UraianEntry } from '@/types';
 import { ANNUAL_PAID_LEAVE_PAYROLL_POSTS_COLLECTION } from '@/lib/server/annualPaidLeave';
+import { SATPAM_QUARTERLY_BONUS_START, withSatpamQuarterlyBonus, type SatpamQuarterlyMonth } from '@/lib/payroll/satpamQuarterlyBonus';
+import { evaluateSatpamQuarterlyBonus, satpamQuarterlyBonusAmount, satpamQuarterlyBonusRef, writeSatpamQuarterlyBonus } from './satpamQuarterlyBonus';
 
 export const SATPAM_DUTY_PLANS_COLLECTION = 'SatpamDutyPlans';
 export const SATPAM_DUTY_PLAN_REVISIONS_COLLECTION =
@@ -93,6 +95,7 @@ export interface SatpamDutyReconciliationView {
   period: string;
   generatedAtIso: string;
   periodComplete: boolean;
+  quarterlyMonths: Record<string, SatpamQuarterlyMonth>;
   plans: Array<{
     planId: string;
     teamId: string;
@@ -352,6 +355,8 @@ export async function buildSatpamDutyReconciliation(
   const annualPaidLeaveEmployeeIds = new Set<string>();
   const gantiLiburCounts = new Map<string, number>();
   const conflictKeys = new Set<string>();
+  const quarterlyAssignedDates = new Map<string, Set<string>>();
+  const quarterlyWorkedShifts = new Map<string, Set<string>>();
 
   // Cuti counts as a worked shift for the monthly bonus, but only on a date
   // the plan really assigns the guard to a post; leave on a Libur date is not
@@ -365,6 +370,17 @@ export async function buildSatpamDutyReconciliation(
       ),
     ),
   );
+  if (period >= SATPAM_QUARTERLY_BONUS_START) {
+    for (const plan of plans) {
+      for (const day of plan.generatedDays) {
+        for (const { employeeId } of day.assignments) {
+          const dates = quarterlyAssignedDates.get(employeeId) ?? new Set<string>();
+          dates.add(day.dutyDate);
+          quarterlyAssignedDates.set(employeeId, dates);
+        }
+      }
+    }
+  }
 
   for (const paidLeaveDocument of annualPaidLeaveSnapshot.docs) {
     const paidLeave = paidLeaveDocument.data();
@@ -461,6 +477,11 @@ export async function buildSatpamDutyReconciliation(
         employeeId,
         Number(workedShiftCountsByEmployee.get(employeeId) || 0) + 1,
       );
+      if (report.payrollExcludedByApprovedLeave !== true && quarterlyAssignedDates.has(employeeId)) {
+        const shifts = quarterlyWorkedShifts.get(employeeId) ?? new Set<string>();
+        shifts.add(`${dutyDate}__${String(report.reportedShiftName || report.shiftName || report.sourceOccurrenceId || sourceIdentity).toLowerCase()}`);
+        quarterlyWorkedShifts.set(employeeId, shifts);
+      }
     }
     if (
       report.assignmentKind === 'primary' &&
@@ -680,6 +701,11 @@ export async function buildSatpamDutyReconciliation(
     period,
     generatedAtIso: now.toISOString(),
     periodComplete: allPeriodsComplete && plans.length > 0,
+    quarterlyMonths: Object.fromEntries([...quarterlyAssignedDates].map(([id, dates]) => [id, {
+      assigned: dates.size,
+      worked: quarterlyWorkedShifts.get(id)?.size ?? 0,
+      awarded: false,
+    }])),
     plans: planViews,
     pendingAbsenceCount,
     conflictCount: conflictKeys.size,
@@ -708,9 +734,14 @@ export async function syncSatpamDutyReconciliation(
     .doc(`${period.replace('-', '_')}_SATPAM`);
   const periodRef = adminDb.collection('PayrollPeriods').doc(period);
   await adminDb.runTransaction(async (transaction) => {
+    const quarterlyBefore = period >= SATPAM_QUARTERLY_BONUS_START
+      ? (await transaction.get(satpamQuarterlyBonusRef(period))).data()
+      : undefined;
+    if (quarterlyBefore?.generatedAtIso > view.generatedAtIso) return;
     const employeeIds = Array.from(new Set([
       ...view.plans.flatMap((plan) => plan.employees.map((employee) => employee.employeeId)),
       ...view.unassignedExternalEmployees.map((employee) => employee.employeeId),
+      ...Object.keys(quarterlyBefore?.employees ?? {}),
     ]));
     const autoLeaveStateRef = adminDb.doc(`PekaryaAutoLeaveStates/${period.replace('-', '_')}__SATPAM`);
     const [periodSnapshot, uraianSnapshot, autoLeaveState, ...slipSnapshots] = await Promise.all([
@@ -725,6 +756,18 @@ export async function syncSatpamDutyReconciliation(
         `Periode payroll ${period} sudah ditutup; rekonsiliasi tidak dapat mengubah data historis.`,
       );
     }
+    const canFinalizeQuarterly = period >= SATPAM_QUARTERLY_BONUS_START && view.periodComplete &&
+      view.blockers.length === 0 && (autoLeaveState.data()?.dirty !== true || options.autoLeaveRevision !== undefined);
+    const teams = canFinalizeQuarterly ? await transaction.get(adminDb.collection('SatpamShiftTeams')) : null;
+    const quarterly = period >= SATPAM_QUARTERLY_BONUS_START && uraianSnapshot.exists
+      ? await evaluateSatpamQuarterlyBonus(transaction, {
+        period,
+        employees: view.quarterlyMonths,
+        generatedAtIso: view.generatedAtIso,
+        ready: Boolean(teams?.size && view.plans.length === teams.size && teams.docs.every((team) => view.plans.some((plan) => plan.teamId === team.id))),
+      })
+      : null;
+    if (quarterly) writeSatpamQuarterlyBonus(transaction, quarterly, quarterlyBefore, slipSnapshots, actorUid);
     for (const plan of view.plans) {
       for (const employee of plan.employees) {
         const reconciliationId = `${period.replace('-', '')}__${plan.teamId}__${employee.employeeId}`;
@@ -939,6 +982,12 @@ export async function syncSatpamDutyReconciliation(
         },
       };
     }
+    if (quarterly) {
+      for (const [id, entry] of Object.entries(entries)) {
+        if (immutableEmployeeIds.has(id)) continue;
+        entries[id] = { ...withSatpamQuarterlyBonus(entry as unknown as UraianEntry, satpamQuarterlyBonusAmount(quarterly, id)) };
+      }
+    }
     transaction.set(uraianRef, {
       period,
       jobCategory: 'SATPAM',
@@ -946,6 +995,7 @@ export async function syncSatpamDutyReconciliation(
       satpamDutyReconciliation: {
         generatedAtIso: view.generatedAtIso,
         blockerCount: view.blockers.length,
+        ...(quarterly ? { quarterlyBonusReady: quarterly.ready } : {}),
       },
       updatedAt: now,
     }, { merge: true });

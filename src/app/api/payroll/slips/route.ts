@@ -4,6 +4,8 @@ import { emptyBpjsContributions } from '@/lib/payroll/bpjsContributionDetails';
 import { splitSocialAllowanceEarnings } from '@/lib/payroll/bpjsEarnings';
 import { loadPeriodBpjsContributions } from '@/lib/server/bpjsContributions';
 import { NextRequest } from 'next/server';
+import { matchesSatpamQuarterlyBonus, SATPAM_QUARTERLY_BONUS_START } from '@/lib/payroll/satpamQuarterlyBonus';
+import { satpamQuarterlyBonusAmount, satpamQuarterlyBonusRef } from '@/lib/server/satpamQuarterlyBonus';
 import { ensurePekaryaAutoLeave } from '@/lib/server/pekaryaAutoLeave';
 import { assertAutoLeaveReady, autoLeaveStateRef } from '@/lib/server/automaticLeavePosting';
 import admin, { adminDb } from '@/lib/firebase-admin';
@@ -711,6 +713,12 @@ export async function POST(request: NextRequest) {
           let earnings = isSatpam
             ? mergeSatpamLegacyBonusIntoTunjangan(validatedEarnings)
             : validatedEarnings;
+          if (isSatpam && autoPeriod >= SATPAM_QUARTERLY_BONUS_START) {
+            const quarterly = await transaction.get(satpamQuarterlyBonusRef(autoPeriod));
+            if (!matchesSatpamQuarterlyBonus(earnings, satpamQuarterlyBonusAmount(quarterly.data(), command.employeeId))) {
+              throw new HttpError(409, 'Bonus Presensi Triwulanan Satpam tidak cocok dengan hasil terbaru. Muat ulang draf.');
+            }
+          }
           const deductions = validateMoneyFields(effectiveCommand.deductions, 'deductions');
           assertReferralDeductions(deductions, referralRecoveries);
           assertReferralEarning(earnings, referralEarning);

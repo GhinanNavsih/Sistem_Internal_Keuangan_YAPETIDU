@@ -43,6 +43,7 @@
     "test:satpam-auto-plan:integration": "firebase emulators:exec --only firestore --project demo-satpam-auto-plan --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-satpam-auto-plan npx tsx scripts/testSatpamAutoPublishEmulator.ts'",
     "test:satpam-auto-plan-lifecycle:integration": "firebase emulators:exec --only firestore,auth --project demo-satpam-auto-plan-lifecycle --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-satpam-auto-plan-lifecycle npx tsx scripts/testSatpamAutoPlanLifecycleEmulator.ts'",
     "test:satpam-team-move:integration": "firebase emulators:exec --only firestore,auth --project demo-satpam-team-move --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-satpam-team-move npx tsx scripts/testSatpamTeamMoveEmulator.ts'",
+    "test:satpam-quarterly-bonus:integration": "firebase emulators:exec --only firestore --project demo-satpam-quarterly-bonus --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-satpam-quarterly-bonus tsx scripts/testSatpamQuarterlyBonusEmulator.ts'",
     "test:satpam-empty-post:integration": "firebase emulators:exec --only firestore,auth --project demo-satpam-empty-post --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-satpam-empty-post npx tsx scripts/testSatpamEmptyPostEmulator.ts'",
     "reconcile:satpam-flexible": "tsx scripts/reconcileSatpamFlexibleReports.ts",
     "recompute:driver-komponen-waktu": "tsx scripts/recomputeDriverKomponenWaktu.ts",

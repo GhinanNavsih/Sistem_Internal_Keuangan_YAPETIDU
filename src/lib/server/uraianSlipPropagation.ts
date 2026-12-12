@@ -34,6 +34,8 @@ import { employeeInPayrollPeriod } from '@/lib/employeeConversion';
 import { AUTO_ABSENCE_LEAVE_START_PERIOD } from '@/lib/payroll/autoAbsenceLeave';
 import { attendancePublicationMatchesPolicy, pekaryaSingleScanPolicy } from '@/lib/payroll/attendance';
 import { pekaryaPublicationId } from '@/lib/server/attendanceStore';
+import { SATPAM_QUARTERLY_BONUS_START, withSatpamQuarterlyBonus } from '@/lib/payroll/satpamQuarterlyBonus';
+import { satpamQuarterlyBonusAmount, satpamQuarterlyBonusRef } from './satpamQuarterlyBonus';
 
 /** Employees handled per transaction; keeps writes well under Firestore's 500. */
 const CHUNK_SIZE = 50;
@@ -96,8 +98,8 @@ export function uraianDocumentId(periodKey: string, jobCategory: string): string
 /** Blue-collar targets, built from the saved Uraian rekap entries. */
 async function collectPekaryaTargets(
   command: PropagationCommand,
-): Promise<{ targets: SlipTarget[]; uraianSnapshot: FirebaseFirestore.DocumentSnapshot }> {
-  const [uraianSnapshot, teamSnapshot] = await Promise.all([
+): Promise<{ targets: SlipTarget[]; uraianSnapshot: FirebaseFirestore.DocumentSnapshot; quarterlySnapshot: FirebaseFirestore.DocumentSnapshot | null }> {
+  const [uraianSnapshot, teamSnapshot, quarterlySnapshot] = await Promise.all([
     adminDb
       .collection('UraianGaji')
       .doc(uraianDocumentId(command.periodKey, command.jobCategory))
@@ -105,8 +107,11 @@ async function collectPekaryaTargets(
     command.jobCategory === 'SATPAM'
       ? adminDb.collection('SatpamShiftTeams').get()
       : Promise.resolve(null),
+    command.jobCategory === 'SATPAM' && command.periodToken >= SATPAM_QUARTERLY_BONUS_START
+      ? satpamQuarterlyBonusRef(command.periodToken).get()
+      : Promise.resolve(null),
   ]);
-  if (!uraianSnapshot.exists) return { targets: [], uraianSnapshot };
+  if (!uraianSnapshot.exists) return { targets: [], uraianSnapshot, quarterlySnapshot };
 
   const data = uraianSnapshot.data() || {};
   const entries = (data.entries || {}) as Record<string, UraianEntry | undefined>;
@@ -135,7 +140,11 @@ async function collectPekaryaTargets(
     if (isAttendanceHeld(entry)) continue;
     const effectiveEntry =
       command.jobCategory === 'SATPAM'
-        ? normalizeSatpamUraianEntry(entry, ketuaShiftIds.has(employeeId), command.periodToken)
+        ? normalizeSatpamUraianEntry(
+          quarterlySnapshot ? withSatpamQuarterlyBonus(entry, satpamQuarterlyBonusAmount(quarterlySnapshot.data(), employeeId)) : entry,
+          ketuaShiftIds.has(employeeId),
+          command.periodToken,
+        )
         : entry;
     targets.push({
       employeeId,
@@ -163,7 +172,7 @@ async function collectPekaryaTargets(
       freshDeductions: [],
     });
   }
-  return { targets, uraianSnapshot };
+  return { targets, uraianSnapshot, quarterlySnapshot };
 }
 
 /** Loyalis targets, built from the presence calculator's saved document. */
@@ -284,10 +293,12 @@ export async function propagateUraianToDraftSlips(
   }
 
   let uraianBefore: FirebaseFirestore.DocumentSnapshot | null = null;
+  let quarterlyBefore: FirebaseFirestore.DocumentSnapshot | null = null;
   let targets: SlipTarget[];
   if (command.scope === 'pekarya') {
     const collected = await collectPekaryaTargets(command);
     uraianBefore = collected.uraianSnapshot;
+    quarterlyBefore = collected.quarterlySnapshot;
     targets = collected.targets;
   } else {
     targets = await collectLoyalisTargets(command, actor, options);
@@ -312,6 +323,9 @@ export async function propagateUraianToDraftSlips(
           throw new HttpError(409, 'Cuti otomatis berubah; ulangi pembaruan slip.');
         }
         if (uraianBefore && !sameDocumentVersion(uraianBefore, uraianNow)) {
+          throw new UraianChangedDuringPropagation();
+        }
+        if (quarterlyBefore && !sameDocumentVersion(quarterlyBefore, await transaction.get(quarterlyBefore.ref))) {
           throw new UraianChangedDuringPropagation();
         }
       }

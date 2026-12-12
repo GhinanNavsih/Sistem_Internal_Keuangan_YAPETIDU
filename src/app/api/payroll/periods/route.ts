@@ -21,6 +21,9 @@ import {
   periodCalendarFromData,
 } from '@/lib/payroll/calendar';
 import { isSatpamDutyPlanRequired } from '@/lib/payroll/satpamDutyPlan';
+import { matchesSatpamQuarterlyBonus, SATPAM_QUARTERLY_BONUS_START } from '@/lib/payroll/satpamQuarterlyBonus';
+import { satpamQuarterlyBonusAmount, satpamQuarterlyBonusRef } from '@/lib/server/satpamQuarterlyBonus';
+import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import { validateMoneyFields } from '@/lib/payroll/domain';
 import { isLoyalisFinalPph21Period, readFinalPph21Inputs } from '@/lib/payroll/payrollTax';
 import {
@@ -613,6 +616,24 @@ async function handlePeriodPost(
             return [employeeId, data] as const;
           }),
         );
+        if (!isPeriodClosed(before) && period >= SATPAM_QUARTERLY_BONUS_START && isSatpamDutyPlanRequired(period, before)) {
+          const quarterly = (await transaction.get(satpamQuarterlyBonusRef(period))).data();
+          if (quarterly?.ready !== true) {
+            throw new HttpError(409, 'Bonus Presensi Triwulanan Satpam belum final. Periksa rekonsiliasi Satpam dan riwayat dua periode sebelumnya.');
+          }
+          const staleSatpamDrafts = blueEmployeesSnapshot.docs.filter((employee) => {
+            const slip = slipsByEmployeeId.get(employee.id);
+            return slip && jobCategoryForPayrollPeriod(employee.data(), period) === 'SATPAM' &&
+              !matchesSatpamQuarterlyBonus(slip.earnings, satpamQuarterlyBonusAmount(quarterly, employee.id));
+          });
+          if (staleSatpamDrafts.length) {
+            throw new HttpError(409, 'Draf Satpam belum memuat Bonus Presensi Triwulanan terbaru.', staleSatpamDrafts.map((employee) => ({
+              employeeId: employee.id,
+              name: String(employee.data().name || employee.id),
+              message: 'Muat ulang draf dari hasil Rekap Uraian terbaru.',
+            })));
+          }
+        }
         const missingEntries = missingPayrollRosterEntries(
           roster.entries,
           new Set(slipsByEmployeeId.keys()),

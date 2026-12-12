@@ -1,6 +1,7 @@
 "use client"
 
 import { presenceBonusColumnKey } from '@/lib/payroll/pekaryaPresenceBonus';
+import { SATPAM_QUARTERLY_BONUS_KEY, SATPAM_QUARTERLY_BONUS_START } from '@/lib/payroll/satpamQuarterlyBonus';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { FloatingSnackbar } from '@/components/ui/floating-snackbar';
 import { useSearchParams } from 'next/navigation';
@@ -156,6 +157,7 @@ export default function RekapPekaryaPage() {
   const [historicalSpjCorrectionMode, setHistoricalSpjCorrectionMode] = useState(false);
   const [historicalSpjCorrectionSaving, setHistoricalSpjCorrectionSaving] = useState(false);
   const [satpamDutyPlanRequired, setSatpamDutyPlanRequired] = useState(false);
+  const [satpamQuarterlyBonusReady, setSatpamQuarterlyBonusReady] = useState(false);
   const [satpamScheduledShiftData, setSatpamScheduledShiftData] = useState<SatpamScheduledShiftData | null>(null);
   const [satpamPendingLeaveCounts, setSatpamPendingLeaveCounts] = useState<Record<string, number>>({});
   // Counts finished Satpam rekap syncs; the saved rekap is read again on each.
@@ -722,6 +724,7 @@ export default function RekapPekaryaPage() {
 
     setMessage(null);
     setSaved(false);
+    setSatpamQuarterlyBonusReady(false);
     setHistoricalSpjCorrectionMode(false);
     setInitialSpjValues({});
     setActiveAttendanceImportRevisionId(null);
@@ -842,6 +845,7 @@ export default function RekapPekaryaPage() {
           setActiveAttendanceImportRevisionId(uploadedRevisionId);
         }
         setSatpamDutySources(loadedDutySources);
+        setSatpamQuarterlyBonusReady(uraianSnap.data()?.satpamDutyReconciliation?.quarterlyBonusReady === true);
         setInitialSpjValues(loadedSpjValues);
         setTableData(initialTable);
       } catch (err) {
@@ -862,6 +866,7 @@ export default function RekapPekaryaPage() {
       key === 'spj' &&
       allowsHistoricalPaperSpjEntry(category, period, employeeId);
     if (category === 'SOPIR' && key === 'piket') return;
+    if (category === 'SATPAM' && period >= SATPAM_QUARTERLY_BONUS_START && key === SATPAM_QUARTERLY_BONUS_KEY) return;
     if (
       satpamDutyPlanRequired &&
       category === 'SATPAM' &&
@@ -906,6 +911,7 @@ export default function RekapPekaryaPage() {
         ...rawValues,
         spj: getSpjValue(emp.employeeId),
       };
+      if (category === 'SATPAM' && period >= SATPAM_QUARTERLY_BONUS_START) delete storedValues[SATPAM_QUARTERLY_BONUS_KEY];
       if (category === 'SATPAM') {
         storedValues = normalizeSatpamUraianEntry(
           {
@@ -1608,6 +1614,9 @@ export default function RekapPekaryaPage() {
                                 (xRp{col.multiplier?.toLocaleString('id-ID')})
                               </span>
                             )}
+                            {category === 'SATPAM' && period >= SATPAM_QUARTERLY_BONUS_START && col.key === SATPAM_QUARTERLY_BONUS_KEY && !satpamQuarterlyBonusReady && (
+                              <span className="text-[10px] normal-case text-slate-600">Menunggu rekonsiliasi akhir</span>
+                            )}
                           </div>
                         </th>
                       );
@@ -1678,6 +1687,8 @@ export default function RekapPekaryaPage() {
                           const isManualSatpamBonus =
                             canEditSatpamMonthlyBonus &&
                             col.key === 'bonusPresensiBulanan';
+                          const isAutomaticQuarterlyBonus = category === 'SATPAM' &&
+                            period >= SATPAM_QUARTERLY_BONUS_START && col.key === SATPAM_QUARTERLY_BONUS_KEY;
                           const cellValue = isSpj
                             ? (manualSpjEnabled ||
                               allowsHistoricalPaperSpjEntry(category, period, emp.employeeId) ||
@@ -1720,6 +1731,7 @@ export default function RekapPekaryaPage() {
                                   (isSpj && !manualSpjEnabled && !canEditThisHistoricalSpj) ||
                                   isAttendanceDerived ||
                                   isDutyPlanDerived ||
+                                  isAutomaticQuarterlyBonus ||
                                   isSopirPiket
                                 }
                                 title={

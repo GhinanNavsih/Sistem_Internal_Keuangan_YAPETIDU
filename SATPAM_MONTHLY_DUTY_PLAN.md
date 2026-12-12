@@ -238,6 +238,12 @@ Rp100,000 bonus. The three extra dates do not replace any required duty.
 If he instead has 14 fulfilled duties and works five Libur dates, he does not
 qualify: the Libur work is extra and the required duty remains missed.
 
+## Bonus Presensi Triwulanan
+
+Starting with December 2026, a guard earns Rp300,000 on the third consecutive payroll month in which their approved worked shifts meet or exceed the number of dates assigned to them on the published duty plans. Approved overtime counts as work. Paid leave credits and the reduced monthly bonus targets do not enter this comparison. A qualifying month requires at least one assignment. An award starts a new streak the following month.
+
+December uses October and November duty reconciliations and verifies the recorded manual awards against the locked payslips. Later months use the two preceding closed results. Satpam reconciliation updates the quarterly column in Rekap Uraian and existing draft payslips. Period close checks that the result is final and the drafts match it.
+
 ## Editing and review rules
 
 - Future rotating assignments may be edited by the Ketua Shift until the

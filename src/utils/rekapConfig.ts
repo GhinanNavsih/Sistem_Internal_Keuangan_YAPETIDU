@@ -5,6 +5,7 @@ import {
   type SatpamRateTable,
 } from '@/lib/payroll/domain';
 import { SATPAM_MONTHLY_ATTENDANCE_BONUS } from '@/lib/payroll/satpamDutyPlan';
+import { SATPAM_QUARTERLY_BONUS_AMOUNT, SATPAM_QUARTERLY_BONUS_KEY, SATPAM_QUARTERLY_BONUS_LABEL } from '@/lib/payroll/satpamQuarterlyBonus';
 
 // ─── Hardcoded multiplier rates ─────────────────────────────────────────────
 // The non-Satpam day rates. They began equal to the Satpam ones but are set
@@ -14,7 +15,6 @@ export const RATE_JUMAT  = 25_000;
 export const RATE_BONUS_MUTLAK = 50_000;
 export const RATE_BONUS_BULANAN = 17_500;
 export const RATE_BONUS_PRESENSI_BULANAN = SATPAM_MONTHLY_ATTENDANCE_BONUS;
-export const RATE_BONUS_PRESENSI_TRIWULANAN = 300_000;
 export const RATE_PIKET = 15_000;
 
 // ─── Column configs per job category ────────────────────────────────────────
@@ -37,7 +37,7 @@ function satpamRekapColumns(rates: SatpamRateTable): RekapColumn[] {
       : []),
     { key: 'lemburCover',            label: 'Lembur Cover',               type: 'count',    multiplier: rates['Lembur Cover'],          slipLabel: 'Lembur Cover' },
     { key: 'bonusPresensiBulanan',   label: 'Bonus Presensi Bulanan',     type: 'count',    multiplier: RATE_BONUS_PRESENSI_BULANAN,    slipLabel: 'Bonus Presensi Bulanan' },
-    { key: 'bonusPresensiTriwulanan', label: 'Bonus Presensi Triwulanan',   type: 'count',    multiplier: RATE_BONUS_PRESENSI_TRIWULANAN,  slipLabel: 'Bonus Presensi Triwulanan' },
+    { key: SATPAM_QUARTERLY_BONUS_KEY, label: SATPAM_QUARTERLY_BONUS_LABEL, type: 'count', multiplier: SATPAM_QUARTERLY_BONUS_AMOUNT, slipLabel: SATPAM_QUARTERLY_BONUS_LABEL },
     { key: 'spj',                    label: 'SPJ',                        type: 'currency',                                             slipLabel: 'SPJ' },
     { key: 'tunjanganJabatan',       label: 'Tunjangan Jabatan',          type: 'currency',                                             slipLabel: 'Tunjangan Jabatan' },
     { key: 'bonusLainnya',           label: 'Bonus Lainnya',              type: 'count',    multiplier: RATE_BONUS_BULANAN,             slipLabel: 'Bonus Lainnya' },
