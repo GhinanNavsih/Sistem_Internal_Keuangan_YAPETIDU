@@ -41,6 +41,15 @@ test('the response sheet is read by its column titles and rows without a name ar
   assert.deepEqual(parseFormResponses([['Nama']]), { error: 'Kolom "timestamp" tidak ditemukan pada baris judul.' });
 });
 
+test('the latest form headers select the first account columns', () => {
+  const parsed = parseFormResponses([
+    ['Timestamp', 'Nama Lengkap', 'Satker', 'Akun Instagram 1', 'Link Profil Instagram 1', 'Nama Akun Facebook 1', 'Link Profil Facebook 1', 'Nama Akun Tiktok 1', 'Link Profil Tiktok 1', 'Akun Instagram 2'],
+    [1, 'Budi', 'SDM', 'first', '', '', '', '', '', 'second'],
+  ]);
+  assert.ok('responses' in parsed);
+  assert.equal(parsed.responses[0].instagramHandle, 'first');
+});
+
 test('a profile link wins over a typed Instagram handle and the disagreement is noted', () => {
   const resolved = resolveHandles(answer({
     instagramHandle: 'Alifahnuriyati17',
@@ -145,6 +154,17 @@ test('a typo-sized name match is held for confirmation, and --map settles it', (
     { 'Muhammad Iqbal Prasetya': null },
   );
   assert.equal(skipped.entries.length, 0);
+});
+
+test('confirmed spelling variants are grouped with the existing response', () => {
+  const plan = planHandleImport([
+    answer({ line: 2, name: 'Teguh Priyo Utomk', timestamp: 1, instagramHandle: 'older' }),
+    answer({ line: 3, name: 'Teguh Priyo Utomo', timestamp: 2, instagramHandle: 'newer' }),
+  ], [{ employeeId: 'L1', employeeName: 'Teguh Priyo Utomo, S.Kom.' }], { 'Teguh Priyo Utomk': 'L1' });
+  assert.equal(plan.entries.length, 1);
+  assert.deepEqual(plan.entries[0].lines, [2, 3]);
+  assert.equal(plan.entries[0].instagram, 'newer');
+  assert.equal(plan.unmatched.length, 0);
 });
 
 test('someone who answered twice is merged: the later answer wins, the earlier fills gaps', () => {

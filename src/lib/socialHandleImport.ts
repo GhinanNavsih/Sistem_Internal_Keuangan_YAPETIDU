@@ -50,7 +50,7 @@ const COLUMN_TITLES: Record<Exclude<keyof FormResponse, 'line' | 'timestamp'> | 
 export function parseFormResponses(
   grid: readonly (readonly unknown[])[],
 ): { responses: FormResponse[] } | { error: string } {
-  const header = (grid[0] ?? []).map((cell) => String(cell ?? '').trim().toLowerCase());
+  const header = (grid[0] ?? []).map((cell) => String(cell ?? '').trim().toLowerCase().replace(/ 1$/, '').replace(/^nama lengkap$/, 'nama'));
   const column = (title: string) => header.indexOf(title);
   for (const title of Object.values(COLUMN_TITLES)) {
     if (column(title) < 0) return { error: `Kolom "${title}" tidak ditemukan pada baris judul.` };
@@ -237,7 +237,9 @@ export function planHandleImport(
 ): HandleImportPlan {
   const groups = new Map<string, FormResponse[]>();
   for (const response of responses) {
-    const key = normalizeName(rosterSpelling(response.name));
+    const overrideId = overrides[response.name];
+    const confirmedName = overrideId ? roster.find((person) => person.employeeId === overrideId)?.employeeName : undefined;
+    const key = normalizeName(confirmedName ?? rosterSpelling(response.name));
     groups.set(key, [...(groups.get(key) ?? []), response]);
   }
   const people = [...groups.values()].map((group) =>
