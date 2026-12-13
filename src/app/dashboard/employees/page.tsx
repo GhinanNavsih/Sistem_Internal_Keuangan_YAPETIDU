@@ -2666,15 +2666,15 @@ export default function EmployeesPage() {
                 )}
                 {tableViewMode === 'constant' && (
                   activeTab === 'loyalis' ? (
-                    <TableRow className="border-slate-100">
+                    <TableRow className="border-slate-100 [&>th]:whitespace-normal [&>th]:py-2 [&>th]:leading-tight">
                       <TableHead onClick={() => handleSort('name')} className="w-[200px] font-semibold text-slate-900 pl-8 cursor-pointer hover:text-indigo-600 transition-colors">
                         <div className="flex items-center">Nama Lengkap <SortIcon active={sortConfig.key === 'name'} direction={sortConfig.direction} /></div>
                       </TableHead>
-                      <TableHead onClick={() => handleSort('t_bpjs_tk')} className="w-[130px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
-                        <div className="flex items-center justify-end">Tunjangan Ketenagakerjaan <SortIcon active={sortConfig.key === 't_bpjs_tk'} direction={sortConfig.direction} /></div>
+                      <TableHead onClick={() => handleSort('t_bpjs_tk')} className="w-[150px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
+                        <div className="flex items-center justify-end">T. Ketenagakerjaan <SortIcon active={sortConfig.key === 't_bpjs_tk'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('t_bpjs_kes')} className="w-[130px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
-                        <div className="flex items-center justify-end">Tunjangan Kesehatan <SortIcon active={sortConfig.key === 't_bpjs_kes'} direction={sortConfig.direction} /></div>
+                        <div className="flex items-center justify-end">T. Kesehatan <SortIcon active={sortConfig.key === 't_bpjs_kes'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('t_beras')} className="w-[110px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
                         <div className="flex items-center justify-end">T. Beras <SortIcon active={sortConfig.key === 't_beras'} direction={sortConfig.direction} /></div>
@@ -2693,7 +2693,7 @@ export default function EmployeesPage() {
                       <TableHead onClick={() => handleSort('t_developer')} className="w-[130px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
                         <div className="flex items-center justify-end">{DEVELOPER_ALLOWANCE_LABEL} <SortIcon active={sortConfig.key === 't_developer'} direction={sortConfig.direction} /></div>
                       </TableHead>
-                      <TableHead onClick={() => handleSort('pot_bpjs')} className="w-[120px] font-semibold text-rose-800 bg-rose-50/40 text-right cursor-pointer hover:text-rose-900 transition-colors">
+                      <TableHead onClick={() => handleSort('pot_bpjs')} className="w-[140px] font-semibold text-rose-800 bg-rose-50/40 text-right cursor-pointer hover:text-rose-900 transition-colors">
                         <div className="flex items-center justify-end">Potongan Jaminan Sosial <SortIcon active={sortConfig.key === 'pot_bpjs'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('pot_tabungan')} className="w-[140px] font-semibold text-rose-800 bg-rose-50/40 text-right cursor-pointer hover:text-rose-900 transition-colors">
@@ -2711,17 +2711,17 @@ export default function EmployeesPage() {
                       {canEditEmployees && <TableHead className="w-[120px] font-semibold text-slate-900 text-right pr-8 select-none">Aksi</TableHead>}
                     </TableRow>
                   ) : (
-                    <TableRow className="border-slate-100">
+                    <TableRow className="border-slate-100 [&>th]:whitespace-normal [&>th]:py-2 [&>th]:leading-tight">
                       <TableHead onClick={() => handleSort('name')} className="w-[250px] font-semibold text-slate-900 pl-8 cursor-pointer hover:text-indigo-600 transition-colors">
                         <div className="flex items-center">Nama Lengkap <SortIcon active={sortConfig.key === 'name'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('bpjs_pekarya')} className="w-[160px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
-                        <div className="flex items-center justify-end">Tunjangan Jaminan Sosial <SortIcon active={sortConfig.key === 'bpjs_pekarya'} direction={sortConfig.direction} /></div>
+                        <div className="flex items-center justify-end">T. Jaminan Sosial <SortIcon active={sortConfig.key === 'bpjs_pekarya'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       <TableHead onClick={() => handleSort('t_beras')} className="w-[120px] font-semibold text-emerald-800 bg-emerald-50/40 text-right cursor-pointer hover:text-indigo-800 transition-colors">
                         <div className="flex items-center justify-end">T. Beras <SortIcon active={sortConfig.key === 't_beras'} direction={sortConfig.direction} /></div>
                       </TableHead>
-                      <TableHead onClick={() => handleSort('pot_bpjs')} className="w-[130px] font-semibold text-rose-800 bg-rose-50/40 text-right cursor-pointer hover:text-rose-900 transition-colors">
+                      <TableHead onClick={() => handleSort('pot_bpjs')} className="w-[140px] font-semibold text-rose-800 bg-rose-50/40 text-right cursor-pointer hover:text-rose-900 transition-colors">
                         <div className="flex items-center justify-end">Potongan Jaminan Sosial <SortIcon active={sortConfig.key === 'pot_bpjs'} direction={sortConfig.direction} /></div>
                       </TableHead>
                       {canEditEmployees && <TableHead className="w-[120px] font-semibold text-slate-900 text-right pr-8 select-none">Aksi</TableHead>}
