@@ -7,7 +7,6 @@ import { Label } from '@/components/ui/label';
 import { authenticatedJson } from '@/lib/payroll/client';
 import { bpjsContributionUrl } from '@/lib/payroll/bpjsContributionClient';
 import {
-  bpjsPeriodLabel,
   EMPTY_EMPLOYMENT_AMOUNTS,
   EMPTY_HEALTH_SHARES,
   EMPLOYMENT_CONTRIBUTION_FIELDS,
@@ -125,13 +124,9 @@ export default function EmployeeBpjsEditor({ employeeId, collar }: BpjsContribut
     (Object.keys(values) as AmountKey[]).some((key) => values[key] !== original[key]));
 
   return (
-    <section className="mt-6 space-y-3 rounded-md border border-slate-200 p-4" aria-label={SOCIAL_CONTRIBUTION_TITLE}>
-      <h3 className="font-semibold text-slate-900">{SOCIAL_CONTRIBUTION_TITLE}</h3>
+    <section className="space-y-3 rounded-md border border-slate-200 p-4" aria-label={SOCIAL_CONTRIBUTION_TITLE}>
       {profile && values && (
         <>
-          <p className="text-sm text-slate-600">
-            Berlaku mulai {bpjsPeriodLabel(profile.period)}. Isi 0 jika tidak ada iuran dan kosongkan jika nominal belum tersedia.
-          </p>
           <fieldset disabled={saving} className="grid gap-5 sm:grid-cols-2">
             <div className="space-y-3">
               <h4 className="text-sm font-semibold text-slate-800">Jaminan Sosial Ketenagakerjaan</h4>
@@ -139,7 +134,6 @@ export default function EmployeeBpjsEditor({ employeeId, collar }: BpjsContribut
               {profile.canConfirmTaxFunding && (
                 <fieldset className="space-y-3">
                   <legend className="text-sm font-medium">Iuran pemberi kerja untuk PPh 21</legend>
-                  <p className="text-sm text-slate-600">Isi nominal terverifikasi jika tersedia. Kolom kosong memakai estimasi porsi standar BPJS jika rincian iuran cocok dengan slip.</p>
                   {renderAmount('employerPaidJht', 'Porsi pemberi kerja JHT terverifikasi')}
                   {renderAmount('employerPaidJp', 'Porsi pemberi kerja JP terverifikasi')}
                 </fieldset>

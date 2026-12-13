@@ -4,6 +4,7 @@ import { canEditEmployeeProfiles, canVerifyPayroll } from '@/lib/payroll/roles';
 import { bankDetailsDiffer, sakuBankDetails, type KoperasiEmployeeCollection } from '@/lib/koperasiMembers';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Tabs } from '@base-ui/react/tabs';
 import { FloatingSnackbar } from '@/components/ui/floating-snackbar';
 import EmployeeBpjsEditor from '@/components/EmployeeBpjsEditor';
 import GlobalHeader from '@/components/GlobalHeader';
@@ -145,6 +146,36 @@ const COLLAR_TABS = [
   { key: 'blue', label: 'Pekarya', collection: 'Employees_BlueCollar', prefix: 'BC' },
   { key: 'loyalis', label: 'Loyalis', collection: 'Employees_Loyalis', prefix: 'Loyalis' },
 ];
+
+const EMPLOYEE_FORM_TABS = [
+  { value: 'identitas', label: 'Identitas' },
+  { value: 'kepegawaian', label: 'Kepegawaian' },
+  { value: 'tanggungan', label: 'Tanggungan' },
+  { value: 'gaji', label: 'Gaji & Rekening' },
+  { value: 'bpjs', label: 'BPJS' },
+] as const;
+
+type EmployeeFormTab = (typeof EMPLOYEE_FORM_TABS)[number]['value'];
+
+function EmployeeFormPanel({ value, tabbed, className = 'space-y-6', children }: {
+  value: EmployeeFormTab;
+  tabbed: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  if (!tabbed) return <div className={className}>{children}</div>;
+
+  return (
+    <Tabs.Panel
+      value={value}
+      keepMounted
+      className={`${className} inert:hidden rounded-sm focus-visible:outline-2 focus-visible:outline-indigo-500`}
+      data-employee-panel={value}
+    >
+      {children}
+    </Tabs.Panel>
+  );
+}
 
 const FALLBACK_DEPARTMENTS = [
   'FAK. AGAMA ISLAM',
@@ -857,6 +888,8 @@ export default function EmployeesPage() {
   };
 
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [employeeFormTab, setEmployeeFormTab] = useState<EmployeeFormTab>('identitas');
+  const employeeFormBody = useRef<HTMLDivElement>(null);
   const [hasUnsavedBirthDate, setHasUnsavedBirthDate] = useState(false);
   const [isGraduationDialogOpen, setIsGraduationDialogOpen] = useState(false);
   const [focusChildId, setFocusChildId] = useState<string | null>(null);
@@ -1298,6 +1331,13 @@ export default function EmployeesPage() {
     }
   };
 
+  const selectEmployeeFormTab = (value: Tabs.Tab.Value | undefined) => {
+    const tab = EMPLOYEE_FORM_TABS.find(tab => tab.value === value);
+    if (!tab || tab.value === employeeFormTab) return;
+    setEmployeeFormTab(tab.value);
+    if (employeeFormBody.current) employeeFormBody.current.scrollTop = 0;
+  };
+
   const handleOpenAdd = () => {
     setEditingEmployee(null);
     setFocusChildId(null);
@@ -1318,7 +1358,10 @@ export default function EmployeesPage() {
     return '';
   };
 
-  const handleOpenEdit = (emp: any, childId?: string) => {
+  const handleOpenEdit = (emp: any, { tab = 'identitas', childId }: {
+    tab?: EmployeeFormTab;
+    childId?: string;
+  } = {}) => {
     const convertedTo = activeTab === 'blue' ? readConversionToLink(emp) : null;
     if (convertedTo) {
       // Reactivating or editing the closed Pekarya record would put the same
@@ -1330,6 +1373,7 @@ export default function EmployeesPage() {
       return;
     }
     setEditingEmployee(emp);
+    selectEmployeeFormTab(tab);
     setCategoryEffectiveFrom(currentMonthFirstInJakarta());
     setReplacementEmployeeId('');
     categoryTransferRequestIdRef.current = null;
@@ -1399,9 +1443,21 @@ export default function EmployeesPage() {
     setIsDialogOpen(true);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isSavingRef.current || hasUnsavedBirthDate) return;
+    if (editingEmployee) {
+      // Validate the entire employee form, then reveal the field before asking
+      // the browser to show its error. BPJS details have their own save action.
+      const invalidField = e.currentTarget.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+        '[data-employee-panel]:not([data-employee-panel="bpjs"]) :is(input, select, textarea):invalid',
+      );
+      if (invalidField) {
+        selectEmployeeFormTab(invalidField.closest<HTMLElement>('[data-employee-panel]')?.dataset.employeePanel);
+        requestAnimationFrame(() => invalidField.reportValidity());
+        return;
+      }
+    }
     try {
       isSavingRef.current = true;
       setSaving(true);
@@ -2317,6 +2373,10 @@ export default function EmployeesPage() {
 
   const showFamilyAllowanceReview =
     activeTab === 'loyalis' && canEditEmployees;
+  const isEditingEmployee = Boolean(editingEmployee);
+  const employeeFormTabs = EMPLOYEE_FORM_TABS.filter(({ value }) =>
+    (value !== 'tanggungan' || activeTab === 'loyalis') && (value !== 'bpjs' || canEditEmployees),
+  );
 
   const activeEmployeeCount = employees.filter(getEmpIsActive).length;
   const statsCards: Array<{
@@ -2523,7 +2583,7 @@ export default function EmployeesPage() {
               retryRoster={() => { void loyalisRosterQuery.refetch(); }}
               onEditType={id => {
                 const employee = pageEmployeesLoyalis.find(row => (row.id || getEmpId(row)) === id);
-                if (employee) window.setTimeout(() => handleOpenEdit(employee), 0);
+                if (employee) window.setTimeout(() => handleOpenEdit(employee, { tab: 'kepegawaian' }), 0);
               }}
             />
           )}
@@ -3313,7 +3373,7 @@ export default function EmployeesPage() {
                 </div>
                 <Button type="button" variant="outline" size="sm" className="rounded-sm" onClick={() => {
                   setIsGraduationDialogOpen(false);
-                  window.setTimeout(() => handleOpenEdit(child.employee, child.id), 0);
+                  window.setTimeout(() => handleOpenEdit(child.employee, { tab: 'tanggungan', childId: child.id }), 0);
                 }}>
                   Edit data karyawan
                 </Button>
@@ -3325,8 +3385,13 @@ export default function EmployeesPage() {
 
       {/* CRUD Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="!max-w-5xl w-[90vw] rounded-md border-none shadow-2xl p-0 overflow-hidden bg-white">
-          <form onSubmit={handleSubmit} className="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col">
+        <DialogContent className="!max-w-5xl w-[90vw] min-w-0 rounded-md border-none shadow-2xl p-0 overflow-hidden bg-white">
+          <Tabs.Root
+            value={employeeFormTab}
+            onValueChange={selectEmployeeFormTab}
+            render={<form onSubmit={handleSubmit} noValidate={isEditingEmployee} />}
+            className={`flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col ${isEditingEmployee ? 'h-[46rem]' : ''}`}
+          >
             <DialogHeader className="shrink-0 p-4 pr-12 sm:p-6 sm:pr-12 bg-slate-50/50 border-b border-slate-100">
               <DialogTitle className="text-xl font-bold flex items-center gap-2">
                 {editingEmployee ? <Pencil className="w-5 h-5 text-indigo-500" /> : <UserPlus className="w-5 h-5 text-indigo-500" />}
@@ -3337,11 +3402,23 @@ export default function EmployeesPage() {
               </DialogTitle>
             </DialogHeader>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-8">
+            {isEditingEmployee && (
+              <Tabs.List aria-label="Kategori data karyawan" activateOnFocus
+                className="flex shrink-0 flex-wrap gap-1 border-b border-slate-100 bg-slate-50/50 px-4 py-2 sm:px-6">
+                {employeeFormTabs.map(({ value, label }) => (
+                  <Tabs.Tab key={value} value={value} type="button"
+                    className="rounded-md px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-indigo-600 data-[active]:bg-indigo-100 data-[active]:text-indigo-800">
+                    {label}
+                  </Tabs.Tab>
+                ))}
+              </Tabs.List>
+            )}
+            <div ref={employeeFormBody} className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
               {activeTab === 'loyalis' ? (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  <div className="space-y-4">
-                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Identitas</h3>
+                <>
+                <EmployeeFormPanel value="identitas" tabbed={isEditingEmployee}>
+                  {!isEditingEmployee && <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Identitas</h3>}
+                  <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-2"><Label>Nama</Label><Input value={formData.personal_info?.name || ''} onChange={e => updateNestedField('personal_info', 'name', e.target.value)} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2">
                       <Label>NIPY / NIY Presensi</Label>
@@ -3440,7 +3517,9 @@ export default function EmployeesPage() {
                       )}
                     </div>
                   </div>
-                  <div className="space-y-4">
+                </EmployeeFormPanel>
+                <EmployeeFormPanel value="kepegawaian" tabbed={isEditingEmployee} className="grid gap-x-8 gap-y-6 md:grid-cols-2">
+                  <div className="min-w-0 space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Pekerjaan</h3>
                     <div className="space-y-2">
                       <Label>Jabatan</Label>
@@ -3554,9 +3633,15 @@ export default function EmployeesPage() {
                         onUnsavedChange={setHasUnsavedBirthDate}
                       />
                     )}
+                    <div className="p-4 bg-slate-50 rounded-md border border-slate-100 flex items-center justify-between">
+                      <div><h4 className="font-semibold text-slate-800 text-sm">Status Kepegawaian</h4><p className="text-xs text-slate-500 mt-0.5">Aktif atau sudah keluar?</p></div>
+                      <Badge onClick={() => updateNestedField('personal_info', 'status', formData.personal_info?.status === 'AKTIF' ? 'KELUAR' : 'AKTIF')} className={`cursor-pointer px-4 py-1.5 rounded-sm border-none transition-all ${formData.personal_info?.status === 'AKTIF' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100' : 'bg-slate-200 text-slate-600'}`}>
+                        {formData.personal_info?.status === 'AKTIF' ? 'Aktif' : 'Non-Aktif / Keluar'}
+                      </Badge>
+                    </div>
                   </div>
-                  <div className="space-y-4">
-                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Akademik &amp; Finansial</h3>
+                  <div className="min-w-0 space-y-4">
+                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Akademik &amp; KJM</h3>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="col-span-2 space-y-2">
                         <Label>Pendidikan</Label>
@@ -3721,15 +3806,22 @@ export default function EmployeesPage() {
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="space-y-2"><Label>Nama Bank</Label><Input className="rounded-sm" value={formData.banking_info?.bank_name || ''} onChange={e => updateNestedField('banking_info', 'bank_name', e.target.value)} /></div>
-                    <div className="space-y-2"><Label>Nomor Rekening</Label><Input className="rounded-sm" value={formData.banking_info?.account_number || ''} onChange={e => updateNestedField('banking_info', 'account_number', e.target.value)} /></div>
                   </div>
-                  <div className="md:col-span-3 pt-2 border-t border-slate-100 space-y-4">
-                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Tanggungan Keluarga (Untuk Tunjangan)</h3>
-                    <FamilyAllowanceFields value={formData.family_allowance_metrics} focusChildId={focusChildId}
-                      onChange={family_allowance_metrics => setFormData((prev: FormData) => ({ ...prev, family_allowance_metrics }))} />
+                </EmployeeFormPanel>
+                <EmployeeFormPanel value="tanggungan" tabbed={isEditingEmployee}>
+                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Tanggungan Keluarga (Untuk Tunjangan)</h3>
+                  <FamilyAllowanceFields value={formData.family_allowance_metrics} focusChildId={focusChildId}
+                    onChange={family_allowance_metrics => setFormData((prev: FormData) => ({ ...prev, family_allowance_metrics }))} />
+                </EmployeeFormPanel>
+                <EmployeeFormPanel value="gaji" tabbed={isEditingEmployee}>
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Rekening Bank</h3>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="space-y-2"><Label>Nama Bank</Label><Input className="rounded-sm" value={formData.banking_info?.bank_name || ''} onChange={e => updateNestedField('banking_info', 'bank_name', e.target.value)} /></div>
+                      <div className="space-y-2"><Label>Nomor Rekening</Label><Input className="rounded-sm" value={formData.banking_info?.account_number || ''} onChange={e => updateNestedField('banking_info', 'account_number', e.target.value)} /></div>
+                    </div>
                   </div>
-                  <div className="md:col-span-3 pt-4 border-t border-slate-100 space-y-4">
+                  <div className="border-t border-slate-100 pt-4 space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                       <Coins className="w-4 h-4 text-indigo-500" />
                       Nilai Konstanta Gaji &amp; Potongan
@@ -3738,9 +3830,9 @@ export default function EmployeesPage() {
                     {/* Tunjangan / Earnings */}
                     <div className="p-4 bg-emerald-50/70 rounded-md border border-emerald-100 space-y-3">
                       <h4 className="text-xs font-bold text-emerald-800 uppercase tracking-wider">Tunjangan Tetap (Earning)</h4>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Tunjangan Jaminan Sosial Ketenagakerjaan (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Tunjangan Jaminan Sosial Ketenagakerjaan</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3753,7 +3845,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Tunjangan Jaminan Kesehatan (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Tunjangan Jaminan Kesehatan</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3766,7 +3858,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">T. Beras (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">T. Beras</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3780,7 +3872,7 @@ export default function EmployeesPage() {
                         </div>
 
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">T. Instruksional (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">T. Instruksional</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3793,7 +3885,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label htmlFor="loyalis-developer-allowance" className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">{DEVELOPER_ALLOWANCE_LABEL} (Rp)</Label>
+                          <Label htmlFor="loyalis-developer-allowance" className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">{DEVELOPER_ALLOWANCE_LABEL}</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none" aria-hidden="true">Rp</span>
                             <input
@@ -3815,7 +3907,7 @@ export default function EmployeesPage() {
                       <h4 className="text-xs font-bold text-rose-800 uppercase tracking-wider">Potongan Tetap (Deduction)</h4>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Koperasi Rochmad (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Koperasi Rochmad</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3828,7 +3920,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Jaminan Sosial (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Jaminan Sosial</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3841,7 +3933,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Tabungan (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Tabungan</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3854,7 +3946,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Zakat Infaq (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Zakat Infaq</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3867,7 +3959,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">BNI Simponi / THT (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">BNI Simponi / THT</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3880,7 +3972,7 @@ export default function EmployeesPage() {
                           </div>
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Pinlu (Rp)</Label>
+                          <Label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Potongan Pinlu</Label>
                           <div className="flex items-center h-8 rounded-sm bg-white border border-slate-200 px-2.5 focus-within:border-red-400 focus-within:ring-1 focus-within:ring-red-200 transition-all">
                             <span className="text-xs font-semibold text-slate-400 mr-1 select-none">Rp</span>
                             <input
@@ -3895,16 +3987,8 @@ export default function EmployeesPage() {
                       </div>
                     </div>
                   </div>
-                  <div className="md:col-span-3">
-                    <div className="p-4 bg-slate-50 rounded-md border border-slate-100 flex items-center justify-between">
-                      <div><h4 className="font-semibold text-slate-800 text-sm">Status Kepegawaian</h4><p className="text-xs text-slate-500 mt-0.5">Aktif atau sudah keluar?</p></div>
-                      <Badge onClick={() => updateNestedField('personal_info', 'status', formData.personal_info?.status === 'AKTIF' ? 'KELUAR' : 'AKTIF')} className={`cursor-pointer px-4 py-1.5 rounded-sm border-none transition-all ${formData.personal_info?.status === 'AKTIF' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100' : 'bg-slate-200 text-slate-600'}`}>
-                        {formData.personal_info?.status === 'AKTIF' ? 'Aktif' : 'Non-Aktif / Keluar'}
-                      </Badge>
-                    </div>
-                  </div>
 
-                  <div className="md:col-span-3 pt-4 border-t border-slate-100 space-y-4">
+                  <div className="border-t border-slate-100 pt-4 space-y-4">
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                       <Building2 className="w-4 h-4 text-indigo-500" />
                       Tunjangan Jabatan Struktural Tambahan
@@ -4084,10 +4168,12 @@ export default function EmployeesPage() {
                     </div>
                     )}
                   </div>
-                </div>
+                </EmployeeFormPanel>
+                </>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+                <>
+                <EmployeeFormPanel value="identitas" tabbed={isEditingEmployee}>
+                  <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-2"><Label htmlFor="name">Nama Lengkap</Label><Input id="name" required value={formData.name || ''} onChange={e => setFormData({ ...formData, name: e.target.value })} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2">
                       <Label htmlFor="nipy">NIPY Presensi</Label>
@@ -4181,8 +4267,9 @@ export default function EmployeesPage() {
                     <div className="space-y-2"><Label htmlFor="phoneNumber">Nomor WhatsApp/HP</Label><Input id="phoneNumber" value={formData.phoneNumber || ''} onChange={e => setFormData({ ...formData, phoneNumber: e.target.value })} className="rounded-sm border-slate-200" placeholder="Contoh: 08123456789" /></div>
                     <div className="space-y-2"><Label htmlFor="email">Alamat Email</Label><Input id="email" type="email" value={formData.email || ''} onChange={e => setFormData({ ...formData, email: e.target.value })} className="rounded-sm border-slate-200" placeholder="Contoh: nama@domain.com" /></div>
                   </div>
-                  <div className="space-y-4">
-                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Pekerjaan</h3>
+                </EmployeeFormPanel>
+                <EmployeeFormPanel value="kepegawaian" tabbed={isEditingEmployee}>
+                  <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-2">
                       <Label>Kategori</Label>
                       <Select value={formData.employment?.jobCategory} onValueChange={val => setFormData((prev: any) => ({ ...prev, employment: { ...(prev.employment || { status: 'active', startDate: '', endDate: null }), jobCategory: val } as any }))}>
@@ -4305,8 +4392,15 @@ export default function EmployeesPage() {
                       </div>
                     )}
                   </div>
-                  <div className="space-y-4">
-                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Finansial</h3>
+                  <div className="p-4 bg-slate-50 rounded-md border border-slate-100 flex items-center justify-between">
+                    <div><h4 className="font-semibold text-slate-800 text-sm">Status Kepegawaian</h4><p className="text-xs text-slate-500 mt-0.5">Aktif atau sudah keluar?</p></div>
+                    <Badge onClick={() => setFormData((prev: any) => ({ ...prev, flags: { ...prev.flags!, isActive: !prev.flags?.isActive, isPayrollEligible: !prev.flags?.isActive } }))} className={`cursor-pointer px-4 py-1.5 rounded-sm border-none transition-all ${formData.flags?.isActive ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100' : 'bg-slate-200 text-slate-600'}`}>
+                      {formData.flags?.isActive ? 'Aktif' : 'Non-Aktif'}
+                    </Badge>
+                  </div>
+                </EmployeeFormPanel>
+                <EmployeeFormPanel value="gaji" tabbed={isEditingEmployee}>
+                  <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-2"><Label>Nama Bank</Label><Input value={formData.bankAccount?.bankName || ''} onChange={e => setFormData({ ...formData, bankAccount: { ...formData.bankAccount!, bankName: e.target.value } })} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2"><Label>Nomor Rekening</Label><Input value={formData.bankAccount?.accountNumber || ''} onChange={e => setFormData({ ...formData, bankAccount: { ...formData.bankAccount!, accountNumber: e.target.value } })} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2"><Label>Kode Koperasi Rochmad</Label><Input type="number" value={formData.deductions?.koperasiRochmad ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, deductions: { ...(prev.deductions || {}), koperasiRochmad: Number(e.target.value) } as any }))} className="rounded-sm border-slate-200" /></div>
@@ -4314,34 +4408,34 @@ export default function EmployeesPage() {
                     <div className="space-y-2"><Label>T. Beras (Rp)</Label><Input type="number" value={formData.salaryProfile?.tunjanganBeras ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, salaryProfile: { ...(prev.salaryProfile || {}), tunjanganBeras: e.target.value !== '' ? Number(e.target.value) : 0 } }))} className="rounded-sm border-slate-200" /></div>
                     <div className="space-y-2"><Label>Potongan Jaminan Sosial (Rp)</Label><Input type="number" value={formData.bpjs?.deductionAmount ?? 0} onChange={e => setFormData((prev: any) => ({ ...prev, bpjs: { ...(prev.bpjs || {}), deductionAmount: e.target.value !== '' ? Number(e.target.value) : 0 } }))} className="rounded-sm border-slate-200" /></div>
                   </div>
-                  <div className="space-y-4">
-                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Status</h3>
-                    <div className="p-4 bg-slate-50 rounded-md border border-slate-100 flex items-center justify-between">
-                      <div><h4 className="font-semibold text-slate-800 text-sm">Status Kepegawaian</h4><p className="text-xs text-slate-500 mt-0.5">Aktif atau sudah keluar?</p></div>
-                      <Badge onClick={() => setFormData((prev: any) => ({ ...prev, flags: { ...prev.flags!, isActive: !prev.flags?.isActive, isPayrollEligible: !prev.flags?.isActive } }))} className={`cursor-pointer px-4 py-1.5 rounded-sm border-none transition-all ${formData.flags?.isActive ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100' : 'bg-slate-200 text-slate-600'}`}>
-                        {formData.flags?.isActive ? 'Aktif' : 'Non-Aktif'}
-                      </Badge>
-                    </div>
-                  </div>
-                </div>
+                </EmployeeFormPanel>
+                </>
               )}
               {isDialogOpen && editingEmployee && canEditEmployees && (
-                <EmployeeBpjsEditor
-                  key={activeTab + ':' + (editingEmployee.id || getEmpId(editingEmployee))}
-                  employeeId={editingEmployee.id || getEmpId(editingEmployee)}
-                  collar={activeTab === 'loyalis' ? 'loyalis' : 'pekarya'}
-                />
+                <EmployeeFormPanel value="bpjs" tabbed>
+                  <EmployeeBpjsEditor
+                    key={activeTab + ':' + (editingEmployee.id || getEmpId(editingEmployee))}
+                    employeeId={editingEmployee.id || getEmpId(editingEmployee)}
+                    collar={activeTab === 'loyalis' ? 'loyalis' : 'pekarya'}
+                  />
+                </EmployeeFormPanel>
               )}
             </div>
 
-            <DialogFooter className="shrink-0 rounded-b-md p-4 sm:p-6 bg-slate-50/50 border-t border-slate-100">
+            <DialogFooter className="mx-0 mb-0 shrink-0 flex-row flex-wrap items-center justify-end rounded-b-md border-t border-slate-100 bg-slate-50/50 px-4 py-3 sm:px-6">
+              {hasUnsavedBirthDate && (
+                <Button type="button" variant="link" className="mr-auto whitespace-normal px-0 text-amber-800"
+                  onClick={() => selectEmployeeFormTab('kepegawaian')}>
+                  Selesaikan perubahan tanggal lahir
+                </Button>
+              )}
               <Button type="button" variant="ghost" onClick={() => setIsDialogOpen(false)} className="rounded-sm">Batal</Button>
               <Button type="submit" disabled={saving || hasUnsavedBirthDate} className="rounded-sm bg-indigo-600 hover:bg-indigo-700 text-white px-8">
                 {saving ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}
                 Simpan Data
               </Button>
             </DialogFooter>
-          </form>
+          </Tabs.Root>
         </DialogContent>
       </Dialog>
 
