@@ -24,7 +24,7 @@ const React = require('react');
 const { act } = React;
 const { createRoot } = require('react-dom/client');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'satker-finance-page-'));
-const T = globalThis.__satkerPageTest = { writes: [], prints: [], role: 'satker_head_loyalis' };
+const T = globalThis.__satkerPageTest = { writes: [], prints: [], receiptPrints: [], role: 'satker_head_loyalis' };
 let Page, core, app;
 const stub = contents => ({ contents, loader: 'js', resolveDir: rootDir });
 before(async () => {
@@ -54,7 +54,7 @@ before(async () => {
         '@/components/ui/dialog': `const React=require('react');exports.Dialog=({open,children})=>open?React.createElement('section',null,children):null;
           for(const n of ['DialogContent','DialogFooter','DialogHeader'])exports[n]=({children})=>React.createElement('div',null,children);
           exports.DialogTitle=({children})=>React.createElement('h2',null,children);exports.DialogDescription=({children})=>React.createElement('p',null,children);`,
-        '@/utils/generateSatkerCashFlowPdf': `exports.generateCashFlowReportPdf=async options=>{globalThis.__satkerPageTest.prints.push(options);return {missing:0,pdf:{save:name=>globalThis.__satkerPageTest.savedPdf=name}}};`,
+        '@/utils/generateSatkerCashFlowPdf': `exports.generateCashFlowStatementPdf=async options=>{globalThis.__satkerPageTest.prints.push(options);return {save:name=>globalThis.__satkerPageTest.savedPdf=name}};exports.generateCashFlowReceiptsPdf=async options=>{globalThis.__satkerPageTest.receiptPrints.push(options);return {missing:0,pdf:{save:name=>globalThis.__satkerPageTest.savedPdf=name}}};`,
         '@/utils/satkerReceiptImages': 'exports.receiptPageImages=async()=>[];',
       };
       b.onResolve({ filter: /.*/ }, args => mocks[args.path] ? { path: args.path, namespace: 'test' } : undefined);
@@ -87,7 +87,7 @@ function response(params) {
   };
 }
 async function mount(role = 'satker_head_loyalis') {
-  T.role = role; T.writes = []; T.prints = []; T.signatures = null;
+  T.role = role; T.writes = []; T.prints = []; T.receiptPrints = []; T.signatures = null;
   globalThis.fetch = async (url, options = {}) => {
     if (options.method === 'POST') { const body = JSON.parse(options.body); T.writes.push(body); if (body.action === 'SAVE_CASH_FLOW_SIGNATURES') T.signatures = body.signatures; return { ok: true, json: async () => ({ ok: true }) }; }
     return { ok: true, json: async () => response(new URL(url, 'http://localhost').searchParams) };
@@ -181,8 +181,10 @@ test('past periods expose journal and opening actions without report status or c
 test('Arus Kas PDF uses the current books without digital approval', async () => {
   try {
     await mount(); await select('satker-period-label', '9'); await click('Arus Kas');
-    await click('Unduh PDF Arus Kas + bukti');
+    await click('Unduh PDF Arus Kas');
     assert.equal(T.prints.length, 1);
+    assert.equal(T.receiptPrints.length, 0, 'the Arus Kas PDF no longer carries receipts');
+    assert.ok([...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Unduh PDF bukti'), 'bukti has its own button');
     assert.equal(T.prints[0].unitName, 'Test SatKer');
     assert.equal(T.prints[0].openingCash, 1000);
     assert.equal(T.prints[0].signatures.ketuaSatker.name, 'Kepala Unit');
@@ -216,7 +218,7 @@ test('Arus Kas shows all accounts with non-zero debit or credit balance in page 
     assert.match(document.body.textContent, /404\.533/);
     assert.match(document.body.textContent, /8\.849\.800/);
     assert.match(document.body.textContent, /3\.716\.650/);
-    await click('Unduh PDF Arus Kas + bukti');
+    await click('Unduh PDF Arus Kas');
     assert.equal(T.prints.length, 1);
     const codes = T.prints[0].cashAccounts.map(a => a.code).sort();
     assert.deepEqual(codes, ['10000', '11002', '11003']);
@@ -283,7 +285,7 @@ test('Loyalis selection updates both signer fields, persists per SatKer, and rea
     assert.equal(document.querySelector('[role="listbox"][aria-label="Loyalis Ketua SatKer"]'), null);
     assert.equal(document.querySelector('input[aria-label="Nama penandatangan Ketua SatKer"]').value, 'Ketua Pilihan');
     assert.equal(document.querySelector('input[aria-label="Jabatan penandatangan Ketua SatKer"]').value, 'Ketua SatKer Pilihan');
-    await click('Unduh PDF Arus Kas + bukti');
+    await click('Unduh PDF Arus Kas');
     assert.equal(T.prints.at(-1).signatures.ketuaSatker.employeeId, 'different-head');
     assert.equal(T.prints.at(-1).signatures.warku.employeeId, 'warku');
     await click('Simpan konfigurasi tanda tangan');
@@ -293,7 +295,7 @@ test('Loyalis selection updates both signer fields, persists per SatKer, and rea
     await select('satker-period-label', '10');
     assert.equal(document.querySelector('input[aria-label="Nama penandatangan Ketua SatKer"]').value, 'Ketua Pilihan');
     await click('Kosongkan WarKu');
-    await click('Unduh PDF Arus Kas + bukti');
+    await click('Unduh PDF Arus Kas');
     assert.equal(T.prints.at(-1).signatures.warku.name, '');
     assert.equal(T.prints.at(-1).signatures.warku.title, 'Wakil Rektor Bid. Keuangan, SDM dan Umum');
   } finally { await unmount(); }
@@ -303,7 +305,7 @@ test('financial reviewers can print saved signers but cannot change configuratio
     await mount('rector_finance'); await select('satker-period-label', '9'); await click('Arus Kas');
     assert.equal(document.querySelector('input[aria-label="Nama penandatangan Ketua SatKer"]').disabled, true);
     assert.equal([...document.querySelectorAll('button')].some(button => button.textContent.includes('Simpan konfigurasi')), false);
-    await click('Unduh PDF Arus Kas + bukti');
+    await click('Unduh PDF Arus Kas');
     assert.equal(T.writes.length, 0);
   } finally { await unmount(); }
 });

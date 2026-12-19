@@ -105,28 +105,41 @@ function addReceiptPages(pdf: jsPDF, input: { unitName: string; period: string; 
   });
 }
 
-/**
- * The printable monthly Laporan Arus Kas with the receipts attached to the month's journals on the pages after it.
- * `missing` counts receipts that could not be fetched or drawn; each still gets a page that says so.
- */
-export async function generateCashFlowReportPdf(input: CashFlowPageInput & { receipts: CashFlowReceiptSource[]; onProgress?: (loaded: number, total: number) => void }) {
+/** The printable monthly Laporan Arus Kas on its own. */
+export async function generateCashFlowStatementPdf(input: CashFlowPageInput) {
   const { jsPDF } = await import('jspdf');
-  const loaded: (ReceiptPageImage[] | null)[] = new Array(input.receipts.length).fill(null);
-  let next = 0;
-  let done = 0;
-  await Promise.all(Array.from({ length: Math.min(LOAD_CONCURRENCY, input.receipts.length) }, async () => {
-    while (next < input.receipts.length) {
-      const at = next++;
-      try { loaded[at] = await input.receipts[at].load(); } catch { loaded[at] = null; }
-      input.onProgress?.(++done, input.receipts.length);
-    }
-  }));
-
   const pdf = new jsPDF();
   // This printout lists only the accounts that moved that month; a cash account stays while it holds a balance, so the detail still adds up.
   addCashFlowPage(pdf, { ...input, sections: movedCashFlowSections(input.sections), cashAccounts: input.cashAccounts.filter((account) => account.balance !== 0) });
   // addCashFlowPage starts on a new page, so the document's own first page is left empty.
   pdf.deletePage(1);
+  return pdf;
+}
+
+async function loadReceiptPages(receipts: CashFlowReceiptSource[], onProgress?: (loaded: number, total: number) => void) {
+  const loaded: (ReceiptPageImage[] | null)[] = new Array(receipts.length).fill(null);
+  let next = 0;
+  let done = 0;
+  await Promise.all(Array.from({ length: Math.min(LOAD_CONCURRENCY, receipts.length) }, async () => {
+    while (next < receipts.length) {
+      const at = next++;
+      try { loaded[at] = await receipts[at].load(); } catch { loaded[at] = null; }
+      onProgress?.(++done, receipts.length);
+    }
+  }));
+  return loaded;
+}
+
+/**
+ * The month's journal receipts on their own, one or more pages each, for printing beside the Laporan Arus Kas.
+ * `missing` counts receipts that could not be fetched or drawn; each still gets a page that says so.
+ */
+export async function generateCashFlowReceiptsPdf(input: { unitName: string; period: string; receipts: CashFlowReceiptSource[]; onProgress?: (loaded: number, total: number) => void }) {
+  const { jsPDF } = await import('jspdf');
+  const loaded = await loadReceiptPages(input.receipts, input.onProgress);
+  const pdf = new jsPDF();
   addReceiptPages(pdf, { unitName: input.unitName, period: input.period, receipts: input.receipts.map((receipt, at) => ({ ...receipt, pages: loaded[at] })) });
+  // addReceiptPages starts each receipt on a new page, so the document's own first page is left empty.
+  pdf.deletePage(1);
   return { pdf, missing: loaded.filter((pages) => !pages?.length).length };
 }

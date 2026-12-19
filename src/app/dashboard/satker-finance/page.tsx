@@ -389,22 +389,37 @@ export default function SatkerFinancePage() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Bukti tidak dapat dibuka.'); }
   };
 
-  // The month's Laporan Arus Kas followed by the receipts of its cash journals, ready to print.
-  const downloadCashFlowReport = async () => {
+  // The month's Laporan Arus Kas alone, ready to print.
+  const downloadCashFlowStatement = async () => {
     const current = data?.statements;
-    if (!user || !data?.unit || data.unit.id !== unitId || !current || month === 'ANNUAL' || loading) return;
-    setCashFlowPrint({ loaded: 0, total: cashFlowReceipts.length }); setError(''); setSuccess('');
+    if (!data?.unit || data.unit.id !== unitId || !current || month === 'ANNUAL' || loading) return;
+    setError(''); setSuccess('');
     try {
-      const [{ generateCashFlowReportPdf }, { receiptPageImages }] = await Promise.all([import('@/utils/generateSatkerCashFlowPdf'), import('@/utils/satkerReceiptImages')]);
+      const { generateCashFlowStatementPdf } = await import('@/utils/generateSatkerCashFlowPdf');
       const cashMonth = months.find((item) => item.monthIndex === month);
-      const period = `${monthNames[month - 1]} ${cashMonth?.year}`;
-      const { pdf, missing } = await generateCashFlowReportPdf({
+      const pdf = await generateCashFlowStatementPdf({
         unitName: data.unit.name,
-        period,
+        period: `${monthNames[month - 1]} ${cashMonth?.year}`,
         sections: cashFlowStatementSections({ entries: data.entries || [], accounts: data.accounts, academicYear, monthIndex: month }),
         openingCash: current.cashFlow.openingCash,
         cashAccounts: current.rows.filter((row) => isCashAccount(row.account) && (row.endingDebit !== 0 || row.endingCredit !== 0)).map((row) => ({ code: row.account.code, name: row.account.name, balance: row.endingDebit - row.endingCredit })),
         signatures: cashFlowSignatures,
+      });
+      pdf.save(`Lap Arus Kas - ${satkerInitials(data.unit.name)} - ${monthNames[month - 1].slice(0, 3)}${String(cashMonth?.year).slice(-2)}.pdf`);
+      setSuccess('PDF Arus Kas berhasil dibuat.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'PDF Arus Kas gagal dibuat.'); }
+  };
+
+  // The receipts of the month's cash journals, one page each, ready to print.
+  const downloadCashFlowReceipts = async () => {
+    if (!user || !data?.unit || data.unit.id !== unitId || month === 'ANNUAL' || loading || !cashFlowReceipts.length) return;
+    setCashFlowPrint({ loaded: 0, total: cashFlowReceipts.length }); setError(''); setSuccess('');
+    try {
+      const [{ generateCashFlowReceiptsPdf }, { receiptPageImages }] = await Promise.all([import('@/utils/generateSatkerCashFlowPdf'), import('@/utils/satkerReceiptImages')]);
+      const cashMonth = months.find((item) => item.monthIndex === month);
+      const { pdf, missing } = await generateCashFlowReceiptsPdf({
+        unitName: data.unit.name,
+        period: `${monthNames[month - 1]} ${cashMonth?.year}`,
         receipts: cashFlowReceipts.map((ref) => ({ ...ref, load: async () => {
           const params = new URLSearchParams({ unitId, academicYear, entryId: ref.entryId, index: String(ref.index) });
           const response = await fetch(`/api/satker-finance/receipt?${params}`, { headers: { Authorization: `Bearer ${await user.getIdToken()}` } });
@@ -413,10 +428,10 @@ export default function SatkerFinancePage() {
         } })),
         onProgress: (loaded, total) => setCashFlowPrint({ loaded, total }),
       });
-      pdf.save(`Lap Arus Kas - ${satkerInitials(data.unit.name)} - ${monthNames[month - 1].slice(0, 3)}${String(cashMonth?.year).slice(-2)}.pdf`);
+      pdf.save(`Bukti Arus Kas - ${satkerInitials(data.unit.name)} - ${monthNames[month - 1].slice(0, 3)}${String(cashMonth?.year).slice(-2)}.pdf`);
       if (missing) setError(`${missing} bukti tidak dapat dimuat; halamannya di PDF diberi catatan. Buka bukti tersebut dari tab Jurnal.`);
-      else setSuccess('PDF Arus Kas dan bukti berhasil dibuat.');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'PDF Arus Kas gagal dibuat.'); }
+      else setSuccess('PDF bukti berhasil dibuat.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'PDF bukti gagal dibuat.'); }
     finally { setCashFlowPrint(null); }
   };
 
@@ -612,7 +627,8 @@ export default function SatkerFinancePage() {
         {tab === 'laba_rugi' && statement && <Section title={`Laba Rugi ${month === 'ANNUAL' ? 'Tahunan' : monthNames[month - 1]}`}><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={leftCell}>Akun</th><th className={cell}>Penerimaan</th><th className={cell}>Pengeluaran</th></tr></thead><tbody>{statement.incomeStatement.rows.map((row) => <tr key={row.account.code}><td className={leftCell}>{row.account.code} · {row.account.name}</td><td className={cell}>{row.account.type === 'TERIMA' ? money(row.creditMovement - row.debitMovement) : '—'}</td><td className={cell}>{row.account.type === 'KELUAR' ? money(row.debitMovement - row.creditMovement) : '—'}</td></tr>)}</tbody><tfoot><tr className="bg-slate-50 font-semibold"><td className={leftCell}>Jumlah</td><td className={cell}>{money(statement.incomeStatement.income)}</td><td className={cell}>{money(statement.incomeStatement.expense)}</td></tr><tr className="font-semibold"><td className={leftCell}>Surplus / Defisit</td><td colSpan={2} className={cell}>{money(statement.incomeStatement.surplus)}</td></tr></tfoot></table></div></Section>}
         {tab === 'arus_kas' && statement && <Section title="Laporan Arus Kas">
           {unitId !== 'ALL' && month !== 'ANNUAL' && <div className="mb-5 flex flex-wrap items-center gap-3">
-            <button type="button" className={button} disabled={!!cashFlowPrint || loading || busy || data.unit?.id !== unitId} onClick={() => void downloadCashFlowReport()}>{cashFlowPrint ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{cashFlowPrint ? `Menyiapkan bukti ${cashFlowPrint.loaded}/${cashFlowPrint.total}…` : 'Unduh PDF Arus Kas + bukti'}</button>
+            <button type="button" className={button} disabled={!!cashFlowPrint || loading || busy || data.unit?.id !== unitId} onClick={() => void downloadCashFlowStatement()}><Download className="h-4 w-4" />Unduh PDF Arus Kas</button>
+            <button type="button" className={lightButton} disabled={!!cashFlowPrint || loading || busy || data.unit?.id !== unitId || cashFlowReceipts.length === 0} onClick={() => void downloadCashFlowReceipts()}>{cashFlowPrint ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{cashFlowPrint ? `Menyiapkan bukti ${cashFlowPrint.loaded}/${cashFlowPrint.total}…` : 'Unduh PDF bukti'}</button>
             <span className="text-xs text-slate-500">Laporan {monthNames[month - 1]} diikuti {cashFlowReceipts.length} bukti yang diunggah pada jurnal bulan ini (tab Jurnal).</span>
           </div>}
           <div className={`grid gap-6 ${unitId !== 'ALL' && month !== 'ANNUAL' ? 'lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]' : ''}`}>
