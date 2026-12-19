@@ -44,7 +44,8 @@ export function addCashFlowPage(pdf: jsPDF, input: CashFlowPageInput) {
 
   pdf.addPage();
   const ruleY = addReportHeader(pdf, { title: `Laporan Arus Kas ${input.unitName}`, subtitle: `Periode ${input.period}` });
-  autoTable(pdf, { startY: ruleY + 5, body: rows, theme: 'grid', margin: { left: 14, right: 14 }, styles: { fontSize: 9, textColor: [40, 40, 40], lineColor: [190, 190, 190], lineWidth: 0.1 },
+  // Rows are kept tight: 0.5 mm above and below the text (autoTable's default is about 1.8 mm).
+  autoTable(pdf, { startY: ruleY + 5, body: rows, theme: 'grid', margin: { left: 14, right: 14 }, styles: { fontSize: 9, cellPadding: { top: 0.5, bottom: 0.5, left: 1.8, right: 1.8 }, textColor: [40, 40, 40], lineColor: [190, 190, 190], lineWidth: 0.1 },
     columnStyles: { 0: { cellWidth: 22 }, 1: { cellWidth: 'auto' }, 2: { cellWidth: 35, halign: 'right' }, 3: { cellWidth: 35, halign: 'right' } } });
 
   // Exactly two signature places: the selected Ketua SatKer and WarKu.
