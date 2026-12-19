@@ -5,6 +5,7 @@ import type { CashFlowSection } from '@/lib/satker-finance/core';
 import { movedCashFlowSections, type CashFlowSectionLines } from '@/lib/satker-finance/cashFlowStatement';
 import type { ReceiptPageImage } from '@/utils/satkerReceiptImages';
 import { addReportHeader, addSignatureBlock } from './satkerReportLayout';
+import { RECEIPT_LAYOUT, planReceiptPages } from './satkerReceiptLayout';
 
 export type CashFlowPageInput = {
   unitName: string;
@@ -68,42 +69,71 @@ export type CashFlowReceiptSource = {
 
 const LOAD_CONCURRENCY = 4;
 
-/** One page per receipt page: a caption naming the journal, then the receipt scaled to fit the sheet. */
+/** Cuts `text` to fit `maxWidth` on the current font, ending with "..." when it is shortened. */
+function fitText(pdf: jsPDF, text: string, maxWidth: number) {
+  if (pdf.getTextWidth(text) <= maxWidth) return text;
+  let shown = text;
+  while (shown.length > 1 && pdf.getTextWidth(`${shown}...`) > maxWidth) shown = shown.slice(0, -1);
+  return `${shown.trimEnd()}...`;
+}
+
+/**
+ * Receipts several to a sheet, as they were glued in the paper era. Each receipt carries a caption naming its
+ * journal and is never printed below half the size it would have on a sheet of its own (see `planReceiptPages`).
+ */
 function addReceiptPages(pdf: jsPDF, input: { unitName: string; period: string; receipts: (CashFlowReceiptSource & { pages: ReceiptPageImage[] | null })[] }) {
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
   const margin = 14;
-  const boxTop = 46;
+  const contentTop = 22;
+  const bottomMargin = 12;
   const money = (value: number) => new Intl.NumberFormat('id-ID').format(Math.abs(value));
   const date = (value: string) => value.split('-').reverse().join('/');
 
-  input.receipts.forEach((receipt, receiptIndex) => {
+  // One entry per receipt page; a receipt that could not be loaded keeps a single entry without an image.
+  const entries = input.receipts.flatMap((receipt, receiptIndex) => {
     const pages = receipt.pages?.length ? receipt.pages : [null];
-    pages.forEach((image, pageIndex) => {
-      pdf.addPage();
-      pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(110);
-      pdf.text(`Lampiran Laporan Arus Kas ${input.period} - ${input.unitName}`, margin, 14);
-      pdf.setFont('helvetica', 'bold'); pdf.setFontSize(12); pdf.setTextColor(0);
-      const pageLabel = pages.length > 1 ? ` - halaman ${pageIndex + 1} dari ${pages.length}` : '';
-      const amountLabel = receipt.cashChange ? `${receipt.cashChange < 0 ? 'Pengeluaran' : 'Penerimaan'} Rp ${money(receipt.cashChange)}` : `Jurnal tanpa kas, Rp ${money(receipt.totalAmount)}`;
-      const journalLabel = receipt.count > 1 ? ` (bukti ${receipt.index + 1} dari ${receipt.count} jurnal ini)` : '';
-      pdf.text(`Bukti ${receiptIndex + 1} dari ${input.receipts.length}${pageLabel}`, margin, 22);
-      pdf.setFont('helvetica', 'normal'); pdf.setFontSize(9);
-      pdf.text(`${date(receipt.date)} | ${amountLabel}${journalLabel}`, margin, 29);
-      pdf.text(receipt.description, margin, 35, { maxWidth: pageWidth - margin * 2 });
-      if (!image) {
-        pdf.setFontSize(10); pdf.setTextColor(150, 0, 0);
-        pdf.text('Bukti ini tidak dapat ditampilkan pada cetakan. Buka dari tab Jurnal.', margin, boxTop + 8);
-        pdf.setTextColor(0);
-        return;
-      }
-      const boxWidth = pageWidth - margin * 2;
-      const boxHeight = pageHeight - boxTop - margin;
-      const scale = Math.min(boxWidth / image.width, boxHeight / image.height);
-      const width = image.width * scale;
-      pdf.addImage(image.dataUrl, 'JPEG', margin + (boxWidth - width) / 2, boxTop, width, image.height * scale);
-    });
+    return pages.map((image, pageIndex) => ({
+      receipt,
+      receiptIndex,
+      pageLabel: pages.length > 1 ? ` (hal. ${pageIndex + 1}/${pages.length})` : '',
+      image,
+    }));
   });
+  const geometry = { ...RECEIPT_LAYOUT, width: pageWidth - margin * 2, height: pageHeight - contentTop - bottomMargin };
+  for (const sheet of planReceiptPages(entries.map((entry) => entry.image), geometry, { fixedGrid: { columns: 3, rows: 3 } })) {
+    pdf.addPage();
+    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(110);
+    pdf.text(`Lampiran Laporan Arus Kas ${input.period} - ${input.unitName}`, margin, 14);
+    for (const cell of sheet.cells) {
+      const entry = entries[cell.item];
+      const { receipt } = entry;
+      const x = margin + cell.x;
+      const y = contentTop + cell.y;
+      const amountLabel = receipt.cashChange ? `${receipt.cashChange < 0 ? 'Pengeluaran' : 'Penerimaan'} Rp ${money(receipt.cashChange)}` : `Jurnal tanpa kas, Rp ${money(receipt.totalAmount)}`;
+      const journalLabel = receipt.count > 1 ? ` (bukti ${receipt.index + 1}/${receipt.count} jurnal)` : '';
+      const captionLines: { text: string; bold: boolean }[] = [
+        { text: `Bukti ${entry.receiptIndex + 1} dari ${input.receipts.length}${entry.pageLabel} · ${date(receipt.date)}`, bold: true },
+        { text: `${amountLabel}${journalLabel}`, bold: false },
+        { text: receipt.description, bold: false },
+      ];
+      captionLines.forEach((line, row) => {
+        pdf.setFont('helvetica', line.bold ? 'bold' : 'normal'); pdf.setFontSize(line.bold ? 8 : 7.5); pdf.setTextColor(0);
+        pdf.text(fitText(pdf, line.text, cell.width), x, y + 3.2 + row * 3.2);
+      });
+      if (!cell.image || !entry.image) {
+        pdf.setFont('helvetica', 'normal'); pdf.setFontSize(9); pdf.setTextColor(150, 0, 0);
+        pdf.text(pdf.splitTextToSize('Bukti ini tidak dapat ditampilkan pada cetakan. Buka dari tab Jurnal.', cell.width), x, y + RECEIPT_LAYOUT.caption + 4);
+        pdf.setTextColor(0);
+        continue;
+      }
+      const imageX = margin + cell.image.x;
+      const imageY = contentTop + cell.image.y;
+      pdf.addImage(entry.image.dataUrl, 'JPEG', imageX, imageY, cell.image.width, cell.image.height);
+      pdf.setDrawColor(170); pdf.setLineWidth(0.2);
+      pdf.rect(imageX, imageY, cell.image.width, cell.image.height);
+    }
+  }
 }
 
 /** The printable monthly Laporan Arus Kas on its own. */
