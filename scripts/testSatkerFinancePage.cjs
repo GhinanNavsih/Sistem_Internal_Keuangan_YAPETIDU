@@ -24,7 +24,7 @@ const React = require('react');
 const { act } = React;
 const { createRoot } = require('react-dom/client');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'satker-finance-page-'));
-const T = globalThis.__satkerPageTest = { writes: [], prints: [], receiptPrints: [], role: 'satker_head_loyalis' };
+const T = globalThis.__satkerPageTest = { writes: [], prints: [], receiptPrints: [], ledgerPrints: [], role: 'satker_head_loyalis' };
 let Page, core, app;
 const stub = contents => ({ contents, loader: 'js', resolveDir: rootDir });
 before(async () => {
@@ -55,6 +55,7 @@ before(async () => {
           for(const n of ['DialogContent','DialogFooter','DialogHeader'])exports[n]=({children})=>React.createElement('div',null,children);
           exports.DialogTitle=({children})=>React.createElement('h2',null,children);exports.DialogDescription=({children})=>React.createElement('p',null,children);`,
         '@/utils/generateSatkerCashFlowPdf': `exports.generateCashFlowStatementPdf=async options=>{globalThis.__satkerPageTest.prints.push(options);return {save:name=>globalThis.__satkerPageTest.savedPdf=name}};exports.generateCashFlowReceiptsPdf=async options=>{globalThis.__satkerPageTest.receiptPrints.push(options);return {missing:0,pdf:{save:name=>globalThis.__satkerPageTest.savedPdf=name}}};`,
+        '@/utils/generateSatkerLedgerPdf': `exports.generateLedgerReportPdf=async options=>{globalThis.__satkerPageTest.ledgerPrints.push(options);return {missing:0,pdf:{save:name=>globalThis.__satkerPageTest.savedPdf=name}}};`,
         '@/utils/satkerReceiptImages': 'exports.receiptPageImages=async()=>[];',
       };
       b.onResolve({ filter: /.*/ }, args => mocks[args.path] ? { path: args.path, namespace: 'test' } : undefined);
@@ -66,19 +67,20 @@ after(() => { fs.rmSync(directory, { recursive: true, force: true }); dom.window
 function response(params) {
   const academicYear = params.get('academicYear');
   const monthIndex = params.get('month') === 'ANNUAL' ? 'ANNUAL' : Number(params.get('month'));
-  const unit = { id: 'test-unit', name: 'Test SatKer', headName: 'Kepala Unit', adminName: '', editorUids: ['head'], revision: 1 };
+  const unit = { id: 'test-unit', name: T.unitName || 'Test SatKer', headName: 'Kepala Unit', adminName: '', editorUids: ['head'], revision: 1, ...(T.ledgerReceiptCategoryDigits ? { ledgerReceiptCategoryDigits: T.ledgerReceiptCategoryDigits } : {}) };
   const accounts = T.accounts || core.DEFAULT_ACCOUNTS;
   const unitId = params.get('unitId');
   if (!unitId) return { units: [unit], accounts, academicYear, unit: T.role === 'super_admin' ? { ...unit, id: '' } : undefined };
   const fiscalMonth = core.fiscalMonths(academicYear).find(m => m.monthIndex === (monthIndex === 'ANNUAL' ? 9 : monthIndex));
   const entry = { ...core.buildVoucher({ kind: 'EXPENSE', date: `${fiscalMonth.year}-${String(fiscalMonth.monthIndex).padStart(2, '0')}-02`, description: 'Biaya kantor', accountCode: '52101', paymentAccountCode: '10000', amount: 100 }, accounts),
-    id: 'test-journal', satkerId: unit.id, academicYear, monthIndex: fiscalMonth.monthIndex, revision: 2, isBalanced: true, createdBy: 'head' };
+    id: 'test-journal', satkerId: unit.id, academicYear, monthIndex: fiscalMonth.monthIndex, revision: 2, isBalanced: true, createdBy: 'head', receiptCount: 1 };
+  const entries = T.extraEntries ? [entry, ...T.extraEntries(fiscalMonth, accounts)] : [entry];
   const openingBalances = T.openingBalances || { '10000': { debit: 1000, credit: 0 }, '30000': { debit: 0, credit: 1000 } };
-  const statements = core.buildFinancialStatements({ accounts, opening: openingBalances, entries: [entry], academicYear, monthIndex });
+  const statements = core.buildFinancialStatements({ accounts, opening: openingBalances, entries, academicYear, monthIndex });
   const signatureEmployees = [{ id: 'different-head', name: 'Ketua Pilihan', role: 'Ketua SatKer Pilihan' }, { id: 'warku', name: 'WarKu Test', role: 'Wakil Rektor Bid. Keuangan, SDM dan Umum' }];
   const cashFlowSignatures = T.signatures || { ketuaSatker: { name: 'Kepala Unit', title: 'Ketua SatKer' }, warku: { employeeId: 'warku', name: 'WarKu Test', title: signatureEmployees[1].role } };
   return { cashFlowSignatures, signatureEmployees, units: [unit], unit: params.get('unitId') === 'ALL' ? { ...unit, id: 'ALL' } : unit, accounts, academicYear,
-    entries: [entry], statements, annualStatements: statements,
+    entries, statements, annualStatements: statements,
     // Feed legacy state too: the page must ignore it if an older response is cached.
     year: { status: 'CLOSED', revision: 4, openingSource: 'CARRIED_FORWARD', openingBalances },
     reports: [{ id: '09', monthIndex: 9, status: 'SUBMITTED', revision: 1 }],
@@ -87,7 +89,7 @@ function response(params) {
   };
 }
 async function mount(role = 'satker_head_loyalis') {
-  T.role = role; T.writes = []; T.prints = []; T.receiptPrints = []; T.signatures = null;
+  T.role = role; T.writes = []; T.prints = []; T.receiptPrints = []; T.ledgerPrints = []; T.signatures = null;
   globalThis.fetch = async (url, options = {}) => {
     if (options.method === 'POST') { const body = JSON.parse(options.body); T.writes.push(body); if (body.action === 'SAVE_CASH_FLOW_SIGNATURES') T.signatures = body.signatures; return { ok: true, json: async () => ({ ok: true }) }; }
     return { ok: true, json: async () => response(new URL(url, 'http://localhost').searchParams) };
@@ -308,4 +310,85 @@ test('financial reviewers can print saved signers but cannot change configuratio
     await click('Unduh PDF Arus Kas');
     assert.equal(T.writes.length, 0);
   } finally { await unmount(); }
+});
+
+test('creating a unit account infers and locks its category from first digits 1-5', async () => {
+  try {
+    await mount(); await click('Akun'); await click('Buat akun baru');
+    const code = document.querySelector('input[placeholder="contoh: 52199 atau 52199.1"]');
+    const name = [...document.querySelectorAll('label')].find(label => label.textContent.startsWith('Nama akun')).querySelector('input');
+    const typeSelect = document.querySelector('select[aria-labelledby="unit-account-type-label"]');
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    await act(async () => {
+      setValue.call(name, 'Beban uji'); name.dispatchEvent(new window.Event('input', { bubbles: true }));
+      setValue.call(code, '52199'); code.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    await settle();
+    assert.equal(typeSelect.value, 'KELUAR');
+    assert.equal(typeSelect.disabled, true);
+    await act(async () => { setValue.call(code, '20009'); code.dispatchEvent(new window.Event('input', { bubbles: true })); });
+    await settle();
+    assert.equal(typeSelect.value, 'HUTANG');
+    assert.equal(typeSelect.disabled, true);
+    await click('Buat akun');
+    assert.equal(T.writes.at(-1).code, '20009');
+    assert.equal(T.writes.at(-1).type, 'HUTANG');
+  } finally { await unmount(); }
+});
+
+test('Buku Besar PDF requests receipts only for categories 2, 4, and 5 and skips accounts with no transactions', async () => {
+  T.openingBalances = { '10000': { debit: 1000, credit: 0 }, '11001': { debit: 500, credit: 0 }, '30000': { debit: 0, credit: 1500 } };
+  T.extraEntries = (fiscalMonth, accounts) => {
+    const date = `${fiscalMonth.year}-${String(fiscalMonth.monthIndex).padStart(2, '0')}-03`;
+    return [
+      { ...core.buildVoucher({ kind: 'INFLOW', date, description: 'Modal masuk', accountCode: '30000', paymentAccountCode: '10000', amount: 200 }, accounts),
+        id: 'cap-journal', satkerId: 'test-unit', academicYear: '2026-2027', monthIndex: fiscalMonth.monthIndex, receiptCount: 1 },
+      { ...core.buildVoucher({ kind: 'INFLOW', date, description: 'Pendapatan jasa', accountCode: '41000', paymentAccountCode: '10000', amount: 300 }, accounts),
+        id: 'rev-journal', satkerId: 'test-unit', academicYear: '2026-2027', monthIndex: fiscalMonth.monthIndex, receiptCount: 1 },
+      { ...core.buildVoucher({ kind: 'ADVANCED', date, description: 'Akrual hutang', lines: [{ accountCode: '52101', debit: 50, credit: 0 }, { accountCode: '20001', debit: 0, credit: 50 }] }, accounts),
+        id: 'liab-journal', satkerId: 'test-unit', academicYear: '2026-2027', monthIndex: fiscalMonth.monthIndex, receiptCount: 1 },
+    ];
+  };
+  try {
+    await mount(); await select('satker-period-label', '9'); await click('Buku Besar');
+    await click('Unduh PDF semua akun');
+    assert.equal(T.ledgerPrints.length, 1);
+    const ledgers = T.ledgerPrints[0].ledgers;
+    const byCode = new Map(ledgers.map(item => [item.code, item]));
+    assert.equal(byCode.has('11001'), false, 'account with opening balance but no transactions is omitted');
+    assert.equal(byCode.get('10000').receipts, undefined);
+    assert.equal(byCode.get('30000').receipts, undefined);
+    assert.deepEqual(byCode.get('20001').receipts.map(ref => ref.entryId), ['liab-journal']);
+    assert.deepEqual(byCode.get('41000').receipts.map(ref => ref.entryId), ['rev-journal']);
+    assert.deepEqual(byCode.get('52101').receipts.map(ref => ref.entryId), ['test-journal', 'liab-journal']);
+    assert.equal(typeof T.ledgerPrints[0].loadReceipt, 'function');
+  } finally {
+    T.openingBalances = null;
+    T.extraEntries = null;
+    await unmount();
+  }
+});
+
+test('Buku Besar PDF includes category 1 receipts for PMB and when configured per SatKer', async () => {
+  T.unitName = 'Penerimaan Mahasiswa Baru';
+  try {
+    await mount(); await select('satker-period-label', '9'); await click('Buku Besar');
+    await click('Unduh PDF semua akun');
+    const pmbPrint = T.ledgerPrints.at(-1);
+    assert.deepEqual(pmbPrint.receiptCategoryDigits, ['1', '2', '4', '5']);
+    assert.deepEqual(pmbPrint.ledgers.find(item => item.code === '10000').receipts.map(ref => ref.entryId), ['test-journal']);
+    await unmount();
+
+    T.unitName = 'Test SatKer';
+    T.ledgerReceiptCategoryDigits = ['1', '2', '4', '5'];
+    await mount(); await select('satker-period-label', '9'); await click('Buku Besar');
+    await click('Unduh PDF semua akun');
+    const configuredPrint = T.ledgerPrints.at(-1);
+    assert.deepEqual(configuredPrint.receiptCategoryDigits, ['1', '2', '4', '5']);
+    assert.deepEqual(configuredPrint.ledgers.find(item => item.code === '10000').receipts.map(ref => ref.entryId), ['test-journal']);
+  } finally {
+    T.unitName = null;
+    T.ledgerReceiptCategoryDigits = null;
+    await unmount();
+  }
 });

@@ -25,7 +25,8 @@ import {
   satkerHeadPagesFor,
   type SatkerHeadRole,
 } from '@/lib/satkerHeadPages';
-import type { RegistrationStep } from '@/lib/satkerMaster';
+import { ACCOUNT_CATEGORIES, type AccountCategoryDigit } from '@/lib/satker-finance/core';
+import { resolveLedgerReceiptCategories, type RegistrationStep } from '@/lib/satkerMaster';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -98,6 +99,7 @@ export interface MasterSatker {
   memberUids: string[];
   financeUnitId: string | null;
   financeUnitName: string | null;
+  ledgerReceiptCategoryDigits?: AccountCategoryDigit[];
   revision: number;
 }
 
@@ -312,6 +314,7 @@ function SatkerDialogBody({
 }: SatkerDialogProps) {
   const [name, setName] = useState(() => satker?.name ?? '');
   const [initials, setInitials] = useState(() => satker?.initials ?? '');
+  const [receiptCategories, setReceiptCategories] = useState<AccountCategoryDigit[]>(() => resolveLedgerReceiptCategories(satker));
   // Only pages changed here; the rest show each member's saved pages.
   const [pages, setPages] = useState<Record<string, string[]>>({});
   const [saving, setSaving] = useState(false);
@@ -393,6 +396,7 @@ function SatkerDialogBody({
           ...(satker ? { id: satker.id, expectedRevision: satker.revision } : {}),
           name,
           initials,
+          ledgerReceiptCategoryDigits: receiptCategories,
           pages: Object.fromEntries(members.map((head) => [head.uid, pagesOf(head)])),
         }),
       });
@@ -516,6 +520,44 @@ function SatkerDialogBody({
                   />
                 </div>
                 <SatkerInitialsField id="satker-initials" value={initials} onChange={setInitials} takenBy={initialsTakenBy} />
+              </div>
+            </div>
+
+            {/* Bukti transaksi pada PDF Buku Besar */}
+            <div className={SECTION_CARD}>
+              <span className={SECTION_LABEL}>
+                <Landmark className="w-3.5 h-3.5 text-indigo-500" />
+                Bukti Transaksi Buku Besar PDF
+              </span>
+              <p className="text-[11px] text-slate-500 leading-relaxed -mt-2">
+                Pilih kategori akun (digit pertama nomor akun) yang menampilkan tempelan bukti transaksi di bawah tabelnya saat mengunduh PDF Buku Besar.
+              </p>
+              <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {(Object.keys(ACCOUNT_CATEGORIES) as AccountCategoryDigit[]).map((digit) => {
+                  const category = ACCOUNT_CATEGORIES[digit];
+                  const id = `satker-ledger-receipt-cat-${digit}`;
+                  const checked = receiptCategories.includes(digit);
+                  return (
+                    <div key={digit} className="flex items-start space-x-2.5">
+                      <Checkbox
+                        id={id}
+                        checked={checked}
+                        onCheckedChange={(nextChecked) => {
+                          setReceiptCategories((current) => {
+                            const next = new Set(current);
+                            if (nextChecked) next.add(digit);
+                            else next.delete(digit);
+                            return (Object.keys(ACCOUNT_CATEGORIES) as AccountCategoryDigit[]).filter((item) => next.has(item));
+                          });
+                        }}
+                        className="rounded border-slate-300 data-[state=checked]:bg-indigo-600 mt-px"
+                      />
+                      <Label htmlFor={id} className="text-xs font-bold text-slate-700 cursor-pointer select-none block leading-snug">
+                        {category.digit} · {category.label}
+                      </Label>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

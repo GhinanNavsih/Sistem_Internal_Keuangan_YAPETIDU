@@ -1,4 +1,4 @@
-import { accountId as financialAccountId, defaultCashFlowSection, groupNormalBalance, groupReportTarget, type AccountType, type FinancialAccount } from './core';
+import { accountCategoryFromCode, accountId as financialAccountId, defaultCashFlowSection, groupNormalBalance, groupReportTarget, type AccountType, type FinancialAccount } from './core';
 
 /** One account of a workbook's Akun sheet. `contra` marks the side opposite its group's normal balance. */
 export type BookImportAccount = { code: string; name: string; type: AccountType; contra: boolean };
@@ -86,6 +86,10 @@ export function planBookAccounts(accounts: BookImportAccount[], unitId: string, 
     seen.add(input.code);
     const shared = catalogByCode.get(input.code);
     if (shared && shared.type !== input.type) throw new Error(`Kelompok akun ${input.code} tidak sesuai katalog umum.`);
+    const category = accountCategoryFromCode(input.code);
+    if (category && category.type !== input.type) {
+      throw new Error(`Nomor akun ${input.code} berawalan ${category.digit} harus masuk kategori ${category.digit} · ${category.label}.`);
+    }
     const type = input.type;
     const cashEquivalent = type === 'AKTIVA' && (input.code === '10000' || input.code.startsWith('11'));
     const normalBalance = groupNormalBalance(type, input.contra);

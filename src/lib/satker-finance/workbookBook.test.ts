@@ -67,10 +67,13 @@ test('reads named accounts and defaults missing classifications to their group',
   });
 });
 
-test('reports an account whose report line does not match its group', () => {
+test('reports an account whose report line or first-digit category does not match its group', () => {
   const read = readAkunSheet(sheetOf({ 'D5': { v: 'POS SALDO' }, 'E5': { v: 'POS LAPORAN' }, ...akunRow(8, 'TERIMA', 41000, 'DROPING', 'KREDIT', 'NERACA') }), 'Akun Uji');
   assert.equal(read.accounts.length, 0);
   assert.match(read.problems[0], /pos laporan akun 41000 harus LABA RUGI/);
+  const mismatch = readAkunSheet(sheetOf({ 'D5': { v: 'POS SALDO' }, 'E5': { v: 'POS LAPORAN' }, ...akunRow(8, 'AKTIVA', 52100, 'BEBAN', 'DEBET', 'NERACA') }), 'Akun Uji');
+  assert.equal(mismatch.accounts.length, 0);
+  assert.match(mismatch.problems[0], /berawalan 5 harus masuk kategori 5 · Beban\/Biaya/);
 });
 
 test('groups consecutive lines that balance into one voucher, with formulas evaluated', () => {

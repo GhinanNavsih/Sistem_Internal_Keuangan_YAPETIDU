@@ -4,11 +4,11 @@ import admin, { adminDb, adminStorage } from '@/lib/firebase-admin';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireRole, requireSatkerHeadPage } from '@/lib/server/auth';
 import {
   ACCOUNT_COLLECTION, CATALOG_META_REF, assertUnitEdit, audit, canReadAll, ensureOwnUnit, ensureUnassignedHeadUnits, fixedAssetCollection, fixedAssetFrom, getUnit,
-  type FinancialUnitListItem, activeHeadInitialsByUid, inactiveHeadUids, isInactiveHeadBook, listUnits, loadAccounts, loadFixedAssets, loadSignatureEmployees, unitAccountCatalogSource, openingFrom, publicYear, UNIT_COLLECTION, unitAccountCatalogMetaRef,
+  type FinancialUnitListItem, activeHeadInitialsByUid, inactiveHeadUids, isInactiveHeadBook, listUnits, loadAccounts, loadFixedAssets, loadSignatureEmployees, resolveUnitLedgerReceiptCategories, unitAccountCatalogSource, openingFrom, publicYear, UNIT_COLLECTION, unitAccountCatalogMetaRef,
   unitAccountCollection, YEAR_COLLECTION, yearRef,
 } from '@/lib/server/satkerFinance';
 import {
-  accountId as financialAccountId, academicYearFor, buildFinancialStatements, buildVoucher, CASH_FLOW_SECTIONS,
+  accountCategoryFromCode, accountId as financialAccountId, academicYearFor, buildFinancialStatements, buildVoucher, CASH_FLOW_SECTIONS,
   calendarYearOf, DEFAULT_ACCOUNTS, defaultCashFlowSection, entryReceiptPaths, MAX_ENTRY_RECEIPTS, MAX_ENTRY_RECEIPT_BYTES, emptyCashFlows, groupNormalBalance, entryCashFlows, fiscalMonths, FinancialAccount, JournalEntry, lastDateOfMonth,
   OpeningBalances, type AccountType, type CashFlowAmounts, validateEntryDate, validateOpeningBalances,
 } from '@/lib/satker-finance/core';
@@ -196,12 +196,12 @@ export async function GET(request: NextRequest) {
     accounts = await loadAccounts(unitId);
     base.accounts = accounts;
     base.accountCatalogSource = unitAccountCatalogSource(unitId);
-    const [unitCatalog, state, fixedAssets, signatureEmployees] = await Promise.all([
-      unitAccountCatalogMetaRef(unitId).get(), loadYear(unitId, academicYear, true), loadFixedAssets(unitId), loadSignatureEmployees(),
+    const [unitCatalog, state, fixedAssets, signatureEmployees, ledgerReceiptCategoryDigits] = await Promise.all([
+      unitAccountCatalogMetaRef(unitId).get(), loadYear(unitId, academicYear, true), loadFixedAssets(unitId), loadSignatureEmployees(), resolveUnitLedgerReceiptCategories(unit),
     ]);
     const statements = buildFinancialStatements({ accounts, opening: state.year.openingBalances, entries: state.entries, academicYear, monthIndex });
     const annualStatements = monthIndex === 'ANNUAL' ? statements : buildFinancialStatements({ accounts, opening: state.year.openingBalances, entries: state.entries, academicYear, monthIndex: 'ANNUAL' });
-    return Response.json({ ...base, accountCatalogRevision: Number(unitCatalog.data()?.revision || 0), unit, year: state.year, statements, annualStatements, monthlyTrial: monthlyTrial(accounts, state.year.openingBalances, state.entries, academicYear),
+    return Response.json({ ...base, accountCatalogRevision: Number(unitCatalog.data()?.revision || 0), unit: { ...unit, ledgerReceiptCategoryDigits }, year: state.year, statements, annualStatements, monthlyTrial: monthlyTrial(accounts, state.year.openingBalances, state.entries, academicYear),
       entries: state.entries.map((entry) => {
         const receiptCount = entryReceiptPaths(entry).length;
         const result = { ...entry, hasReceipt: receiptCount > 0, receiptCount };
@@ -309,6 +309,10 @@ export async function POST(request: NextRequest) {
       let accountData: Record<string, unknown>;
       if (sourceAccount) {
         const type = sourceAccount.type;
+        const inferredCategory = accountCategoryFromCode(code);
+        if (code !== sourceAccount.code && inferredCategory && inferredCategory.type !== type) {
+          throw new HttpError(400, `Nomor akun berawalan ${inferredCategory.digit} harus masuk kategori ${inferredCategory.digit} · ${inferredCategory.label}.`);
+        }
         const isCashBank = (type === 'AKTIVA' && (code.startsWith('10') || code.startsWith('11')))
           || raw.cashEquivalent === true
           || sourceAccount.cashEquivalent;
@@ -319,6 +323,10 @@ export async function POST(request: NextRequest) {
         const cashFlowSection = cashEquivalent ? null : (chosenCashFlowSection ?? sourceAccount.cashFlowSection ?? defaultCashFlowSection(type, code));
         accountData = { baseCode: sourceCode, code, name, normalBalance, reportTarget, cashEquivalent, cashFlowSection, postable: true };
       } else if (current) {
+        const inferredCategory = accountCategoryFromCode(code);
+        if (code !== current.code && inferredCategory && inferredCategory.type !== current.type) {
+          throw new HttpError(400, `Nomor akun berawalan ${inferredCategory.digit} harus masuk kategori ${inferredCategory.digit} · ${inferredCategory.label}.`);
+        }
         // The unit's own accounts may also change their contra flag and cash-flow classification; journals keep the split they were posted with.
         accountData = { ...current, code, name,
           ...(typeof raw.contra === 'boolean' && !current.cashEquivalent ? { normalBalance: groupNormalBalance(current.type, raw.contra) } : {}),
@@ -328,6 +336,10 @@ export async function POST(request: NextRequest) {
       } else {
         const type = raw.type as AccountType;
         if (!['AKTIVA', 'HUTANG', 'MODAL', 'TERIMA', 'KELUAR'].includes(type)) throw new HttpError(400, 'Kelompok akun tidak valid.');
+        const inferredCategory = accountCategoryFromCode(code);
+        if (inferredCategory && inferredCategory.type !== type) {
+          throw new HttpError(400, `Nomor akun berawalan ${inferredCategory.digit} harus masuk kategori ${inferredCategory.digit} · ${inferredCategory.label}.`);
+        }
         const isCashBank = (type === 'AKTIVA' && (code.startsWith('10') || code.startsWith('11'))) || raw.cashEquivalent === true;
         const cashEquivalent = isCashBank;
         if (cashEquivalent && (type !== 'AKTIVA' || (!code.startsWith('10') && !code.startsWith('11')))) {

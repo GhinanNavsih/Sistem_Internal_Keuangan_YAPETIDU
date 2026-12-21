@@ -122,7 +122,12 @@ export async function POST(request: NextRequest) {
         ? raw.pages as Record<string, unknown>
         : undefined;
       const result = await saveSatker(actor, {
-        id, name: raw.name, initials: raw.initials, expectedRevision: raw.expectedRevision, pages,
+        id,
+        name: raw.name,
+        initials: raw.initials,
+        expectedRevision: raw.expectedRevision,
+        ledgerReceiptCategoryDigits: raw.ledgerReceiptCategoryDigits,
+        pages,
       });
       return Response.json({ ok: true, id: result.id }, { headers: noStore });
     }

@@ -7,15 +7,16 @@ import { canDeleteSatkerAccount, canEditAllSatkerFinance, canReadAllSatkerFinanc
 import { useConfirmLogout } from '@/components/LogoutConfirmProvider';
 import AccountSwitcher from '@/components/AccountSwitcher';
 import {
-  accountId as financialAccountId, academicYearFor, buildFinancialStatements, cashFlowAllocation, CASH_FLOW_SECTIONS, defaultCashFlowSection,
+  ACCOUNT_CATEGORIES, accountCategory, accountCategoryFromCode, accountId as financialAccountId, academicYearFor, buildFinancialStatements, cashFlowAllocation, CASH_FLOW_SECTIONS, defaultCashFlowSection,
   fiscalMonths, FinancialAccount, groupNormalBalance, hasAbnormalBalance, isCashAccount, JournalEntry, MAX_ENTRY_RECEIPT_BYTES, MAX_ENTRY_RECEIPTS, OpeningBalances, validateOpeningBalances, type AccountType, type CashFlowSection,
 } from '@/lib/satker-finance/core';
 import { entryChangeBlocker, reversedEntryIds } from '@/lib/satker-finance/entryEditing';
 import { findNegativeCash } from '@/lib/satker-finance/negativeCash';
-import { buildLedger, printableLedgers } from '@/lib/satker-finance/ledger';
+import { buildLedger, ledgerIncludesReceipts, printableLedgers, type LedgerReceiptRef } from '@/lib/satker-finance/ledger';
 import { journalReceiptRefs, cashFlowStatementSections } from '@/lib/satker-finance/cashFlowStatement';
 import { cashFlowSignaturesFrom, defaultCashFlowSignatures, type CashFlowSignatures, type SignatureEmployee } from '@/lib/satker-finance/signatures';
 import { satkerInitials } from '@/lib/satker-finance/fileName';
+import { resolveLedgerReceiptCategories } from '@/lib/satkerMaster';
 import type { FixedAsset } from '@/lib/satker-finance/depreciation';
 import type { BankReconciliation } from '@/lib/satker-finance/bankReconciliation';
 import type { FinancialUnit, FinancialUnitListItem } from '@/lib/server/satkerFinance';
@@ -75,7 +76,9 @@ const dateText = (value: unknown) => {
 };
 const normalBalanceItems = { DEBIT: 'Debet', CREDIT: 'Kredit' };
 const reportTargetItems = { BALANCE_SHEET: 'Neraca', INCOME_STATEMENT: 'Laba Rugi' };
-const accountTypeItems: Record<AccountType, string> = { AKTIVA: 'Aktiva', HUTANG: 'Hutang', MODAL: 'Modal', TERIMA: 'Penerimaan', KELUAR: 'Pengeluaran' };
+const accountTypeItems = Object.fromEntries(
+  Object.values(ACCOUNT_CATEGORIES).map((category) => [category.type, `${category.digit} · ${category.label}`]),
+) as Record<AccountType, string>;
 const emptyLine = (): DraftLine => ({ accountCode: '', description: '', debit: '', credit: '' });
 // Journal lines are tinted by side so Debet and Kredit read apart at a glance.
 const debitRow = 'bg-sky-50';
@@ -100,7 +103,7 @@ export default function SatkerFinancePage() {
   // Receipts loaded so far while the Arus Kas PDF is being built.
   const [cashFlowSignatures, setCashFlowSignatures] = useState<CashFlowSignatures>(() => defaultCashFlowSignatures());
   const [cashFlowPrint, setCashFlowPrint] = useState<{ loaded: number; total: number } | null>(null);
-  const [ledgerPrint, setLedgerPrint] = useState(false);
+  const [ledgerPrint, setLedgerPrint] = useState<{ scope: 'ACCOUNT' | 'ALL'; loaded: number; total: number } | null>(null);
   const [error, setError] = useState('');
   const [dismissedErrors, setDismissedErrors] = useState('');
   const [success, setSuccess] = useState('');
@@ -439,30 +442,56 @@ export default function SatkerFinancePage() {
   // A specific month shows only its own column in the monthly trial; ANNUAL keeps all twelve.
   const shownTrial = data?.monthlyTrial?.filter((item) => month === 'ANNUAL' || item.monthIndex === month) || [];
   const selectedLedger = postable.find((account) => financialAccountId(account) === ledgerCode);
+  const receiptCategoryDigits = useMemo(() => resolveLedgerReceiptCategories(data?.unit), [data?.unit]);
   const ledger = useMemo(
     () => buildLedger({ entries: data?.entries || [], opening: data?.year?.openingBalances || {}, accountCode: ledgerCode, months, month }),
     [data?.entries, data?.year?.openingBalances, ledgerCode, month, months],
   );
   // The printable Buku Besar of the chosen period: this account alone, or every account that has a balance or a line.
+  // Accounts in categories 2, 4, and 5 include pasted transaction receipts under their table.
   const downloadLedgerReport = async (scope: 'ACCOUNT' | 'ALL') => {
     if (!data?.unit || data.unit.id !== unitId || loading) return;
-    setLedgerPrint(true); setError(''); setSuccess('');
+    setError(''); setSuccess('');
     try {
-      const { generateLedgerReportPdf } = await import('@/utils/generateSatkerLedgerPdf');
       const monthInfo = month === 'ANNUAL' ? months[months.length - 1] : months.find((item) => item.monthIndex === month);
       const monthLabel = `${monthNames[(monthInfo?.monthIndex || 1) - 1]} ${monthInfo?.year}`;
       const accounts = scope === 'ACCOUNT' ? postable.filter((account) => financialAccountId(account) === ledgerCode) : postable;
-      const ledgers = printableLedgers({ accounts, entries: data.entries || [], opening: data.year?.openingBalances || {}, months, month, includeEmpty: scope === 'ACCOUNT' });
-      const pdf = await generateLedgerReportPdf({
+      const ledgers = printableLedgers({
+        accounts,
+        entries: data.entries || [],
+        opening: data.year?.openingBalances || {},
+        months,
+        month,
+        includeEmpty: scope === 'ACCOUNT',
+        requireTransactions: scope === 'ALL',
+        receiptCategoryDigits,
+      });
+      const uniqueReceiptCount = new Set(ledgers.flatMap((item) => (item.receipts ?? []).map((receipt) => `${receipt.entryId}:${receipt.index}`))).size;
+      setLedgerPrint({ scope, loaded: 0, total: uniqueReceiptCount });
+      const [{ generateLedgerReportPdf }, imagesModule] = await Promise.all([
+        import('@/utils/generateSatkerLedgerPdf'),
+        user && uniqueReceiptCount > 0 ? import('@/utils/satkerReceiptImages') : Promise.resolve(null),
+      ]);
+      const loadReceipt = user && imagesModule ? async (ref: LedgerReceiptRef) => {
+        const params = new URLSearchParams({ unitId, academicYear, entryId: ref.entryId, index: String(ref.index) });
+        const response = await fetch(`/api/satker-finance/receipt?${params}`, { headers: { Authorization: `Bearer ${await user.getIdToken()}` } });
+        if (!response.ok) throw new Error('Bukti tidak dapat dibuka.');
+        return imagesModule.receiptPageImages(await response.blob());
+      } : undefined;
+      const { pdf, missing } = await generateLedgerReportPdf({
         unitName: data.unit.name,
         period: month === 'ANNUAL' ? `Tahun Akademik ${academicYear.replace('-', '/')}` : monthLabel,
         ledgers,
+        receiptCategoryDigits,
+        loadReceipt,
+        onReceiptProgress: (loaded, total) => setLedgerPrint({ scope, loaded, total }),
       });
       const when = month === 'ANNUAL' ? academicYear : `${monthNames[month - 1].slice(0, 3)}${String(monthInfo?.year).slice(-2)}`;
       pdf.save(`Buku Besar${scope === 'ACCOUNT' ? ` ${selectedLedger?.code}` : ''} - ${satkerInitials(data.unit.name)} - ${when}.pdf`);
-      setSuccess(scope === 'ACCOUNT' ? 'PDF Buku Besar akun berhasil dibuat.' : `PDF Buku Besar ${ledgers.length} akun berhasil dibuat.`);
+      if (missing) setError(`${missing} bukti tidak dapat dimuat; bagiannya di PDF diberi catatan. Buka bukti tersebut dari tab Jurnal.`);
+      else setSuccess(scope === 'ACCOUNT' ? 'PDF Buku Besar akun berhasil dibuat.' : `PDF Buku Besar ${ledgers.length} akun berhasil dibuat.`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'PDF Buku Besar gagal dibuat.'); }
-    finally { setLedgerPrint(false); }
+    finally { setLedgerPrint(null); }
   };
   // The ledger keeps debit minus credit; it is shown in the account's normal direction, so a liability's balance reads positive.
   const ledgerShown = (signed: number) => (selectedLedger?.normalBalance === 'CREDIT' && signed ? -signed : signed);
@@ -472,11 +501,19 @@ export default function SatkerFinancePage() {
   let openingError = '';
   try { validateOpeningBalances(openingDraft, data?.accounts || []); }
   catch (cause) { openingError = cause instanceof Error ? cause.message : 'Saldo awal tidak valid.'; }
-  const duplicateAccount = (creatingUnitAccount || !!unitAccountId) && !!unitAccountDraft.code.trim() &&
-    !!data?.accounts.some((account) => account.code === unitAccountDraft.code.trim() && account.localAccountId !== unitAccountId);
+  const draftCode = unitAccountDraft.code.trim();
+  const draftCodeCategory = accountCategoryFromCode(draftCode);
+  const editingUnitAccount = !creatingUnitAccount && unitAccountId
+    ? data?.accounts.find((account) => (account.localAccountId || financialAccountId(account)) === unitAccountId)
+    : undefined;
+  const categoryMismatch = (creatingUnitAccount || (!!editingUnitAccount && draftCode !== editingUnitAccount.code))
+    && !!draftCodeCategory && draftCodeCategory.type !== unitAccountDraft.type;
+  const duplicateAccount = (creatingUnitAccount || !!unitAccountId) && !!draftCode &&
+    !!data?.accounts.some((account) => account.code === draftCode && account.localAccountId !== unitAccountId);
   const visibleErrors = [
     error,
     tab === 'akun' && duplicateAccount ? 'Nomor akun sudah digunakan di SatKer ini.' : '',
+    tab === 'akun' && categoryMismatch && draftCodeCategory ? `Nomor akun berawalan ${draftCodeCategory.digit} harus masuk kategori ${draftCodeCategory.digit} · ${draftCodeCategory.label}.` : '',
     tab === 'akun' && !openingDisabled ? openingError : '',
     tab === 'jurnal' && canPost ? draftCashFlows.error : '',
     ...(tab === 'akun' && bookCheck ? bookCheck.problems.slice(0, 50) : []),
@@ -619,10 +656,10 @@ export default function SatkerFinancePage() {
           })}{user && expandedReceipts.has(entry.id) && (entry.receiptCount ?? 0) > 0 && <tr className="bg-slate-50"><td colSpan={6} className="border-b border-slate-100 px-3 pb-4"><EntryReceipts user={user} unitId={unitId} academicYear={academicYear} entryId={entry.id} count={entry.receiptCount ?? 0} /></td></tr>}</tbody>; })}</table>{!data.entries?.length && !canPost && <p className="p-4 text-sm text-slate-500">Belum ada transaksi.</p>}</div></Section>
         </div>}
         {tab === 'buku_besar' && unitId && unitId !== 'ALL' && <Section title="Buku Besar"><div className="mb-4 max-w-lg text-xs font-medium text-slate-500"><span id="ledger-account-label">Akun</span><Select items={accountItems} value={ledgerCode} onValueChange={(value) => value && setLedgerCode(value)}><SelectTrigger aria-labelledby="ledger-account-label" className={selectTrigger}><SelectValue /></SelectTrigger><SelectContent className={selectContent}>{postable.map((account) => <SelectItem className={selectItem} key={financialAccountId(account)} value={financialAccountId(account)}>{account.code} · {account.name}</SelectItem>)}</SelectContent></Select></div><div className="mb-4 flex flex-wrap items-center gap-3">
-          <button type="button" className={button} disabled={ledgerPrint || loading || busy || data.unit?.id !== unitId || !selectedLedger} onClick={() => void downloadLedgerReport('ACCOUNT')}>{ledgerPrint ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}Unduh PDF akun ini</button>
-          <button type="button" className={lightButton} disabled={ledgerPrint || loading || busy || data.unit?.id !== unitId} onClick={() => void downloadLedgerReport('ALL')}><Download className="h-4 w-4" />Unduh PDF semua akun</button>
-          <span className="text-xs text-slate-500">Periode {month === 'ANNUAL' ? 'tahunan' : monthNames[month - 1]}.</span>
-        </div><p className="mb-3 text-sm text-slate-600">Saldo awal periode {selectedLedger?.name}: {money(ledgerShown(ledger.beginning))} · Pos saldo {selectedLedger?.normalBalance === 'CREDIT' ? 'Kredit' : 'Debet'}: saldo positif berarti saldo normal, minus berarti saldo di sisi sebaliknya.</p><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={leftCell}>Tanggal</th><th className={leftCell}>Uraian</th><th className={cell}>Debet</th><th className={cell}>Kredit</th><th className={cell}>Saldo ({selectedLedger?.normalBalance === 'CREDIT' ? 'K' : 'D'})</th></tr></thead><tbody>{ledger.rows.map((row, index) => <tr key={`${row.id}-${index}`}><td className={leftCell}>{row.date}</td><td className={leftCell}>{row.description}</td><td className={cell}>{money(row.debit)}</td><td className={cell}>{money(row.credit)}</td><td className={`${cell} ${ledgerShown(row.balance) < 0 ? 'text-amber-700' : ''}`}>{money(ledgerShown(row.balance))}</td></tr>)}</tbody></table></div><p className="mt-3 text-sm font-semibold">Saldo akhir: {money(ledgerShown(ledger.ending))} · {ledger.ending === ((statement?.rows.find((row) => financialAccountId(row.account) === ledgerCode)?.endingDebit || 0) - (statement?.rows.find((row) => financialAccountId(row.account) === ledgerCode)?.endingCredit || 0)) ? 'Alhamdulillah · sesuai neraca saldo' : 'Selisih dengan neraca saldo'}</p></Section>}
+          <button type="button" className={button} disabled={!!ledgerPrint || loading || busy || data.unit?.id !== unitId || !selectedLedger} onClick={() => void downloadLedgerReport('ACCOUNT')}>{ledgerPrint?.scope === 'ACCOUNT' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{ledgerPrint?.scope === 'ACCOUNT' ? (ledgerPrint.total > 0 ? `Menyiapkan bukti ${ledgerPrint.loaded}/${ledgerPrint.total}…` : 'Menyiapkan PDF…') : 'Unduh PDF akun ini'}</button>
+          <button type="button" className={lightButton} disabled={!!ledgerPrint || loading || busy || data.unit?.id !== unitId} onClick={() => void downloadLedgerReport('ALL')}>{ledgerPrint?.scope === 'ALL' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{ledgerPrint?.scope === 'ALL' ? (ledgerPrint.total > 0 ? `Menyiapkan bukti ${ledgerPrint.loaded}/${ledgerPrint.total}…` : 'Menyiapkan PDF…') : 'Unduh PDF semua akun'}</button>
+          <span className="text-xs text-slate-500">Periode {month === 'ANNUAL' ? 'tahunan' : monthNames[month - 1]}.{receiptCategoryDigits.length ? ` PDF menyertakan bukti transaksi di bawah tabel untuk kategori ${receiptCategoryDigits.join(', ')}.` : ''}</span>
+        </div><p className="mb-3 text-sm text-slate-600">Saldo awal periode {selectedLedger?.name}: {money(ledgerShown(ledger.beginning))}{selectedLedger ? ` · Kategori ${accountCategory(selectedLedger)?.digit} (${accountCategory(selectedLedger)?.label})${ledgerIncludesReceipts(selectedLedger, receiptCategoryDigits) ? ' · bukti disertakan di PDF' : ''}` : ''} · Pos saldo {selectedLedger?.normalBalance === 'CREDIT' ? 'Kredit' : 'Debet'}: saldo positif berarti saldo normal, minus berarti saldo di sisi sebaliknya.</p><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={leftCell}>Tanggal</th><th className={leftCell}>Uraian</th><th className={cell}>Debet</th><th className={cell}>Kredit</th><th className={cell}>Saldo ({selectedLedger?.normalBalance === 'CREDIT' ? 'K' : 'D'})</th></tr></thead><tbody>{ledger.rows.map((row, index) => <tr key={`${row.id}-${index}`}><td className={leftCell}>{row.date}</td><td className={leftCell}>{row.description}</td><td className={cell}>{money(row.debit)}</td><td className={cell}>{money(row.credit)}</td><td className={`${cell} ${ledgerShown(row.balance) < 0 ? 'text-amber-700' : ''}`}>{money(ledgerShown(row.balance))}</td></tr>)}</tbody></table></div><p className="mt-3 text-sm font-semibold">Saldo akhir: {money(ledgerShown(ledger.ending))} · {ledger.ending === ((statement?.rows.find((row) => financialAccountId(row.account) === ledgerCode)?.endingDebit || 0) - (statement?.rows.find((row) => financialAccountId(row.account) === ledgerCode)?.endingCredit || 0)) ? 'Alhamdulillah · sesuai neraca saldo' : 'Selisih dengan neraca saldo'}</p></Section>}
         {tab === 'neraca_saldo' && statement && <div className="space-y-5"><Section title="Neraca Saldo"><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={leftCell}>Kode</th><th className={leftCell}>Akun</th><th className={cell}>Saldo Debet</th><th className={cell}>Saldo Kredit</th></tr></thead><tbody>{statement.rows.map((row) => { const abnormal = hasAbnormalBalance(row.account, row.endingDebit, row.endingCredit); return <tr key={row.account.code} className={abnormal ? 'bg-amber-50' : ''}><td className={leftCell}>{row.account.code}</td><td className={leftCell}>{row.account.name}{abnormal && <span className="ml-2 text-xs text-amber-700">saldo tidak normal (pos {row.account.normalBalance === 'DEBIT' ? 'Debet' : 'Kredit'})</span>}</td><td className={cell}>{money(row.endingDebit)}</td><td className={cell}>{money(row.endingCredit)}</td></tr>; })}</tbody><tfoot><tr className="bg-slate-50 font-semibold"><td colSpan={2} className={leftCell}>Total · Selisih {money(statement.trialBalance.difference)}</td><td className={cell}>{money(statement.trialBalance.debit)}</td><td className={cell}>{money(statement.trialBalance.credit)}</td></tr></tfoot></table></div></Section><Section title="Neraca Lajur Bulanan · Saldo Kumulatif"><div className="overflow-x-auto"><table className={`w-full text-xs ${month === 'ANNUAL' ? 'min-w-[1600px]' : ''}`}><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={leftCell} rowSpan={2}>Akun</th>{shownTrial.map((item) => <th className="border-b px-2 py-2 text-center" key={item.period} colSpan={2}>{monthNames[item.monthIndex - 1].slice(0, 3)} {item.year}</th>)}</tr><tr>{shownTrial.map((item) => <FragmentPair key={item.period} />)}</tr></thead><tbody>{postable.map((account) => <tr key={account.code}><td className={leftCell}>{account.code} · {account.name}</td>{shownTrial.map((item) => { const row = item.rows.find((value) => value.id === financialAccountId(account)); return <FragmentAmounts key={item.period} debit={row?.debit || 0} credit={row?.credit || 0} />; })}</tr>)}</tbody></table></div></Section></div>}
         {tab === 'laba_rugi' && statement && <Section title={`Laba Rugi ${month === 'ANNUAL' ? 'Tahunan' : monthNames[month - 1]}`}><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-xs text-slate-500 [&_th]:font-medium"><th className={leftCell}>Akun</th><th className={cell}>Penerimaan</th><th className={cell}>Pengeluaran</th></tr></thead><tbody>{statement.incomeStatement.rows.map((row) => <tr key={row.account.code}><td className={leftCell}>{row.account.code} · {row.account.name}</td><td className={cell}>{row.account.type === 'TERIMA' ? money(row.creditMovement - row.debitMovement) : '—'}</td><td className={cell}>{row.account.type === 'KELUAR' ? money(row.debitMovement - row.creditMovement) : '—'}</td></tr>)}</tbody><tfoot><tr className="bg-slate-50 font-semibold"><td className={leftCell}>Jumlah</td><td className={cell}>{money(statement.incomeStatement.income)}</td><td className={cell}>{money(statement.incomeStatement.expense)}</td></tr><tr className="font-semibold"><td className={leftCell}>Surplus / Defisit</td><td colSpan={2} className={cell}>{money(statement.incomeStatement.surplus)}</td></tr></tfoot></table></div></Section>}
         {tab === 'arus_kas' && statement && <Section title="Laporan Arus Kas">
@@ -752,18 +789,28 @@ export default function SatkerFinancePage() {
                 const parts = sanitized.split('.');
                 const code = (parts.length > 1 ? `${parts[0]}.${parts.slice(1).join('')}` : parts[0]).slice(0, 20);
                 setDismissedErrors('');
-                setUnitAccountDraft((current) => ({ ...current, code }));
+                const inferred = accountCategoryFromCode(code);
+                setUnitAccountDraft((current) => {
+                  if (!creatingUnitAccount || !inferred || inferred.type === current.type) return { ...current, code };
+                  return {
+                    ...current,
+                    code,
+                    type: inferred.type,
+                    cashEquivalent: inferred.type === 'AKTIVA' ? current.cashEquivalent : false,
+                    cashFlowSection: defaultCashFlowSection(inferred.type, code),
+                  };
+                });
               }} placeholder="contoh: 52199 atau 52199.1" /></label>
               <label className="text-xs font-medium text-slate-500">Nama akun<input className={`${field} mt-1`} maxLength={150} value={unitAccountDraft.name} onChange={(event) => setUnitAccountDraft((current) => ({ ...current, name: event.target.value }))} /></label>
-              {creatingUnitAccount && <div className="text-xs font-medium text-slate-500"><span id="unit-account-type-label">Kelompok akun</span><Select items={Object.entries(accountTypeItems).map(([value, label]) => ({ value, label }))} value={unitAccountDraft.type} onValueChange={(value) => value && setUnitAccountDraft((current) => ({ ...current, type: value as AccountType, cashEquivalent: value === 'AKTIVA' ? current.cashEquivalent : false, cashFlowSection: defaultCashFlowSection(value as AccountType, current.code) }))}><SelectTrigger aria-labelledby="unit-account-type-label" className={selectTrigger}><SelectValue /></SelectTrigger><SelectContent className={selectContent}>{Object.entries(accountTypeItems).map(([value, label]) => <SelectItem className={selectItem} key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select></div>}
+              {creatingUnitAccount && <div className="text-xs font-medium text-slate-500"><span id="unit-account-type-label">Kelompok akun</span><Select items={Object.entries(accountTypeItems).map(([value, label]) => ({ value, label }))} value={unitAccountDraft.type} disabled={!!draftCodeCategory} onValueChange={(value) => value && setUnitAccountDraft((current) => ({ ...current, type: value as AccountType, cashEquivalent: value === 'AKTIVA' ? current.cashEquivalent : false, cashFlowSection: defaultCashFlowSection(value as AccountType, current.code) }))}><SelectTrigger aria-labelledby="unit-account-type-label" className={selectTrigger}><SelectValue /></SelectTrigger><SelectContent className={selectContent}>{Object.entries(accountTypeItems).map(([value, label]) => <SelectItem className={selectItem} key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select></div>}
               {unitAccountDraft.type === 'AKTIVA' && <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" checked={isCashAccount(unitAccountDraft)} onChange={(event) => setUnitAccountDraft((current) => ({ ...current, cashEquivalent: event.target.checked, contra: event.target.checked ? false : current.contra }))} />Akun kas atau bank</label>}
               {!isCashAccount(unitAccountDraft) && <>
                 <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" checked={unitAccountDraft.contra} onChange={(event) => setUnitAccountDraft((current) => ({ ...current, contra: event.target.checked }))} />Akun pengurang (kontra), pos saldo {groupNormalBalance(unitAccountDraft.type, unitAccountDraft.contra) === 'CREDIT' ? 'Kredit' : 'Debet'}</label>
                 <div className="text-xs font-medium text-slate-500"><span id="unit-account-cashflow-label">Klasifikasi arus kas</span><Select items={cashFlowItems} value={unitAccountDraft.cashFlowSection} onValueChange={(value) => value && setUnitAccountDraft((current) => ({ ...current, cashFlowSection: value as CashFlowSection }))}><SelectTrigger aria-labelledby="unit-account-cashflow-label" className={selectTrigger}><SelectValue /></SelectTrigger><SelectContent className={selectContent}>{CASH_FLOW_SECTIONS.map((section) => <SelectItem className={selectItem} key={section} value={section}>{cashFlowItems[section]}</SelectItem>)}</SelectContent></Select></div>
               </>}
             </div>
-            <p className="mt-3 text-xs text-slate-500">Nomor akun dapat berupa angka atau desimal (misalnya 52199 atau 52199.1). Kelompok akun ditetapkan saat akun baru dibuat. Akun pengurang mengurangi kelompoknya, misalnya akumulasi penyusutan (Aktiva bersaldo Kredit). Klasifikasi arus kas menentukan ke bagian mana kas yang dibayar atau diterima lewat akun ini dicatat; perubahannya hanya berlaku untuk jurnal berikutnya.</p>
-            <div className="mt-4 flex gap-2"><button type="button" className={button} disabled={busy || duplicateAccount || !/^\d+(\.\d+)?$/.test(unitAccountDraft.code.trim()) || !unitAccountDraft.name.trim()} onClick={() => void saveUnitAccount()}>{creatingUnitAccount ? 'Buat akun' : 'Simpan perubahan'}</button><button type="button" className={lightButton} onClick={() => { setUnitAccountId(''); setCreatingUnitAccount(false); }}>Batal</button></div>
+            <p className="mt-3 text-xs text-slate-500">Digit pertama nomor akun menentukan kategori: 1 Aset, 2 Liabilitas/Utang, 3 Ekuitas/Modal, 4 Pendapatan, 5 Beban/Biaya. Nomor akun dapat berupa angka atau desimal (misalnya 52199 atau 52199.1). Kategori akun ditetapkan saat akun baru dibuat. Akun pengurang mengurangi kelompoknya, misalnya akumulasi penyusutan (Aset bersaldo Kredit). Klasifikasi arus kas menentukan ke bagian mana kas yang dibayar atau diterima lewat akun ini dicatat; perubahannya hanya berlaku untuk jurnal berikutnya.</p>
+            <div className="mt-4 flex gap-2"><button type="button" className={button} disabled={busy || duplicateAccount || categoryMismatch || !/^\d+(\.\d+)?$/.test(draftCode) || !unitAccountDraft.name.trim()} onClick={() => void saveUnitAccount()}>{creatingUnitAccount ? 'Buat akun' : 'Simpan perubahan'}</button><button type="button" className={lightButton} onClick={() => { setUnitAccountId(''); setCreatingUnitAccount(false); }}>Batal</button></div>
           </div>}
           <div className="mb-4 space-y-3 border-y border-slate-200 py-4">
             <h3 className="text-sm font-semibold text-slate-900">Saldo awal · 1 September {yearStart}</h3>
@@ -783,7 +830,7 @@ export default function SatkerFinancePage() {
             {(['debit', 'credit'] as const).map((side) => <td key={side} className={cell}>{account.postable && account.reportTarget === 'BALANCE_SHEET'
               ? <div className="ml-auto min-w-40 max-w-48"><CurrencyInput className={`${field} text-right`} aria-label={`Saldo awal ${side === 'debit' ? 'Debet' : 'Kredit'} ${account.code} ${account.name}`} disabled={openingDisabled} value={openingDraft[financialAccountId(account)]?.[side] || 0} onValue={(value) => changeOpening(account, side, value)} /></div>
               : <span className="text-slate-400" title={account.postable ? 'Akun penerimaan dan pengeluaran dimulai dari nol.' : 'Beri nama akun sebelum digunakan.'}>—</span>}</td>)}
-            <td className={leftCell}>{accountTypeItems[account.type]}</td>
+            <td className={leftCell}>{(() => { const category = accountCategory(account); return category ? `${category.digit} · ${category.label}` : accountTypeItems[account.type]; })()}</td>
             <td className={leftCell}>{account.normalBalance ? normalBalanceItems[account.normalBalance] : '—'}{account.normalBalance && account.normalBalance !== groupNormalBalance(account.type) && <span className="text-xs text-slate-500"> (pengurang)</span>}</td>
             <td className={leftCell}>{isCashAccount(account) ? 'Kas/bank' : account.cashFlowSection ? cashFlowItems[account.cashFlowSection] : '—'}</td>
             <td className={leftCell}><button type="button" className={lightButton} onClick={() => { setUnitAccountId(account.localAccountId || financialAccountId(account)); setCreatingUnitAccount(false); setUnitAccountDraft({ code: account.code, name: account.name, type: account.type, cashEquivalent: isCashAccount(account), contra: !!account.normalBalance && account.normalBalance !== groupNormalBalance(account.type), cashFlowSection: account.cashFlowSection || defaultCashFlowSection(account.type, account.code) }); }}>Ubah</button>{canDeleteAccounts && account.localAccountId && <button type="button" className={`${dangerGhostButton} ml-2`} disabled={busy} onClick={() => void deleteUnitAccount(account)}>Hapus</button>}</td></tr>)}</tbody></table></div>

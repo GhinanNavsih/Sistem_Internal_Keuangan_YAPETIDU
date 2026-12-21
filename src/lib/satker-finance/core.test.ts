@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  academicYearFor, buildFinancialStatements, buildVoucher, cashFlowAllocation, DEFAULT_ACCOUNTS, defaultCashFlowSection,
+  ACCOUNT_CATEGORIES, accountCategory, accountCategoryForType, accountCategoryFromCode, academicYearFor, buildFinancialStatements, buildVoucher, cashFlowAllocation, DEFAULT_ACCOUNTS, defaultCashFlowSection,
   entryCashFlows, entryReceiptPaths, fiscalMonths, groupNormalBalance, hasAbnormalBalance, isCashAccount, JournalEntry, lastDateOfMonth,
   validateEntryDate, validateOpeningBalances, type FinancialAccount,
 } from './core';
@@ -269,4 +269,30 @@ test('accounts with decimal/float codes can be used in vouchers and statements',
   assert.equal(statements.trialBalance.difference, 0);
   assert.equal(statements.rows.find((r) => r.account.code === '11000.1')?.endingDebit, 750_000);
   assert.equal(statements.rows.find((r) => r.account.code === '52199.1')?.endingDebit, 250_000);
+});
+
+test('first digit 1-5 maps to the five major account categories across the catalog and helpers', () => {
+  assert.deepEqual(
+    Object.values(ACCOUNT_CATEGORIES).map((category) => [category.digit, category.type, category.label, category.labelEn]),
+    [
+      ['1', 'AKTIVA', 'Aset', 'Assets'],
+      ['2', 'HUTANG', 'Liabilitas/Utang', 'Liabilities'],
+      ['3', 'MODAL', 'Ekuitas/Modal', 'Equity'],
+      ['4', 'TERIMA', 'Pendapatan', 'Revenue'],
+      ['5', 'KELUAR', 'Beban/Biaya', 'Expenses'],
+    ],
+  );
+  assert.equal(accountCategoryFromCode('10000')?.type, 'AKTIVA');
+  assert.equal(accountCategoryFromCode('20001.1')?.type, 'HUTANG');
+  assert.equal(accountCategoryFromCode('30000')?.type, 'MODAL');
+  assert.equal(accountCategoryFromCode('41000')?.type, 'TERIMA');
+  assert.equal(accountCategoryFromCode('52199.1')?.type, 'KELUAR');
+  assert.equal(accountCategoryFromCode('99999'), null);
+  assert.equal(accountCategoryFromCode(''), null);
+  assert.equal(accountCategory({ code: '99999', type: 'KELUAR' })?.digit, '5');
+  assert.equal(accountCategory({ code: '20001', type: 'AKTIVA' })?.digit, '2');
+  assert.equal(accountCategoryForType('HUTANG').digit, '2');
+  for (const account of DEFAULT_ACCOUNTS) {
+    assert.equal(accountCategoryFromCode(account.code)?.type, account.type, `code ${account.code} matches its first digit`);
+  }
 });

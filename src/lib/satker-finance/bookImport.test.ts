@@ -42,12 +42,13 @@ test('a contra account takes the side opposite its group', () => {
   assert.equal(planned.account.cashFlowSection, 'INVESTING');
 });
 
-test('refuses a code used twice and a shared code whose group differs from the catalog', () => {
+test('refuses a code used twice, a shared code whose group differs from the catalog, and a first-digit mismatch', () => {
   assert.throws(() => planBookAccounts([
     { code: '11003', name: 'A', type: 'AKTIVA', contra: false },
     { code: '11003', name: 'B', type: 'AKTIVA', contra: false },
   ], 'pusat-studi', catalog), /11003 muncul lebih dari sekali/);
   assert.throws(() => planBookAccounts([{ code: '41000', name: 'Droping', type: 'KELUAR', contra: false }], 'pusat-studi', catalog), /41000 tidak sesuai katalog umum/);
+  assert.throws(() => planBookAccounts([{ code: '52999', name: 'Salah kategori', type: 'AKTIVA', contra: false }], 'pusat-studi', catalog), /berawalan 5 harus masuk kategori 5 · Beban\/Biaya/);
 });
 
 const validBook = {

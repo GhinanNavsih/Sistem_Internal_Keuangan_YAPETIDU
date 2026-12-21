@@ -2,13 +2,13 @@ import admin, { adminDb } from '@/lib/firebase-admin';
 import { canEditAllSatkerFinance, canReadAllSatkerFinance, hasSatkerHeadLoyalisAccess } from '@/lib/payroll/roles';
 import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
 import { AuthenticatedProfile, HttpError } from '@/lib/server/auth';
-import { DEFAULT_ACCOUNTS, FinancialAccount, isCashAccount, OpeningBalances, withAccountPostingDefaults } from '@/lib/satker-finance/core';
+import { DEFAULT_ACCOUNTS, FinancialAccount, isCashAccount, OpeningBalances, withAccountPostingDefaults, type AccountCategoryDigit } from '@/lib/satker-finance/core';
 import type { CashFlowSignatures, SignatureEmployee } from '@/lib/satker-finance/signatures';
 import type { FixedAsset } from '@/lib/satker-finance/depreciation';
 import biroUmumAkunData from '@/lib/satker-finance/biro-umum-26-27-akun.json';
 import psqAkunData from '@/lib/satker-finance/psq-26-27-akun.json';
 import { normalizeSatkerInitials } from '@/lib/surat-menyurat/satkerInitials';
-import { SATKER_MASTER_COLLECTION } from '@/lib/satkerMaster';
+import { normalizeLedgerReceiptCategories, resolveLedgerReceiptCategories, SATKER_MASTER_COLLECTION } from '@/lib/satkerMaster';
 
 export const UNIT_COLLECTION = 'SatkerFinancialUnits';
 export const YEAR_COLLECTION = 'SatkerFinancialYears';
@@ -29,8 +29,31 @@ export type FinancialUnit = {
   adminName: string;
   editorUids: string[];
   revision: number;
+  satkerId?: string;
+  ledgerReceiptCategoryDigits?: AccountCategoryDigit[];
   cashFlowSignatures?: CashFlowSignatures;
 };
+
+/**
+ * Resolves which account categories (1–5) attach pasted transaction receipts under their Buku Besar PDF table:
+ * uses the explicit setting on the unit or its linked Master SatKer, otherwise defaults (PMB includes 1; others 2, 4, 5).
+ */
+export async function resolveUnitLedgerReceiptCategories(unit: FinancialUnit): Promise<AccountCategoryDigit[]> {
+  const fromUnit = normalizeLedgerReceiptCategories(unit.ledgerReceiptCategoryDigits);
+  if (fromUnit) return fromUnit;
+  const masterSnap = unit.satkerId
+    ? await adminDb.collection(SATKER_MASTER_COLLECTION).doc(unit.satkerId).get()
+    : (await adminDb.collection(SATKER_MASTER_COLLECTION).where('financeUnitId', '==', unit.id).limit(1).get()).docs[0];
+  if (masterSnap?.exists) {
+    const master = masterSnap.data() || {};
+    return resolveLedgerReceiptCategories({
+      name: typeof master.name === 'string' ? master.name : unit.name,
+      initials: typeof master.initials === 'string' ? master.initials : '',
+      ledgerReceiptCategoryDigits: master.ledgerReceiptCategoryDigits,
+    });
+  }
+  return resolveLedgerReceiptCategories(unit);
+}
 
 export function canReadAll(actor: AuthenticatedProfile) {
   return canReadAllSatkerFinance(actor.role);
@@ -145,8 +168,10 @@ async function ensureSatkerUnit(satkerId: string, headUid: string, actor: Authen
       .slice(0, 20);
     if (!editorUids.includes(headUid)) return false;
     const head = members.find((member) => member.id === headUid)?.data();
+    const receiptCategories = normalizeLedgerReceiptCategories(data.ledgerReceiptCategoryDigits);
     const after = {
       name: trimmedText(data.name) || 'SatKer Loyalis', headName: trimmedText(head?.displayName), adminName: '', editorUids,
+      ...(receiptCategories !== null ? { ledgerReceiptCategoryDigits: receiptCategories } : {}),
       revision: 1, autoProvisioned: true, satkerId, updatedAt: admin.firestore.FieldValue.serverTimestamp(), updatedBy: actor.uid,
     };
     tx.create(ref, after);

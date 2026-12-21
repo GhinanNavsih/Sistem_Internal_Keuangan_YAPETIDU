@@ -1,6 +1,42 @@
 import workbookAccounts from './accounts.json';
 
 export type AccountType = 'AKTIVA' | 'HUTANG' | 'MODAL' | 'TERIMA' | 'KELUAR';
+export type AccountCategoryDigit = '1' | '2' | '3' | '4' | '5';
+export type AccountCategory = {
+  digit: AccountCategoryDigit;
+  type: AccountType;
+  /** Category name in Bahasa Indonesia. */
+  label: string;
+  /** Category name in English. */
+  labelEn: string;
+};
+/** Five major chart-of-accounts categories, determined by the first digit of the account code. */
+export const ACCOUNT_CATEGORIES: Record<AccountCategoryDigit, AccountCategory> = {
+  '1': { digit: '1', type: 'AKTIVA', label: 'Aset', labelEn: 'Assets' },
+  '2': { digit: '2', type: 'HUTANG', label: 'Liabilitas/Utang', labelEn: 'Liabilities' },
+  '3': { digit: '3', type: 'MODAL', label: 'Ekuitas/Modal', labelEn: 'Equity' },
+  '4': { digit: '4', type: 'TERIMA', label: 'Pendapatan', labelEn: 'Revenue' },
+  '5': { digit: '5', type: 'KELUAR', label: 'Beban/Biaya', labelEn: 'Expenses' },
+};
+const ACCOUNT_CATEGORY_BY_TYPE: Record<AccountType, AccountCategory> = {
+  AKTIVA: ACCOUNT_CATEGORIES['1'],
+  HUTANG: ACCOUNT_CATEGORIES['2'],
+  MODAL: ACCOUNT_CATEGORIES['3'],
+  TERIMA: ACCOUNT_CATEGORIES['4'],
+  KELUAR: ACCOUNT_CATEGORIES['5'],
+};
+export const accountCategoryForType = (type: AccountType): AccountCategory => ACCOUNT_CATEGORY_BY_TYPE[type];
+/** The major category (1–5) represented by an account code's first digit, or null for any other prefix. */
+export function accountCategoryFromCode(code: string | null | undefined): AccountCategory | null {
+  const digit = code?.trim()[0];
+  if (!digit || !Object.hasOwn(ACCOUNT_CATEGORIES, digit)) return null;
+  return ACCOUNT_CATEGORIES[digit as AccountCategoryDigit];
+}
+/** An account's major category: prefers its code's first digit (1–5), falling back to its stored `type`. */
+export function accountCategory(account: Pick<FinancialAccount, 'code' | 'type'> | null | undefined): AccountCategory | null {
+  if (!account) return null;
+  return accountCategoryFromCode(account.code) ?? ACCOUNT_CATEGORY_BY_TYPE[account.type] ?? null;
+}
 export type CashFlowSection = 'OPERATING' | 'INVESTING' | 'FINANCING';
 export type FinancialAccount = {
   /** Stable ledger identity, separate from the unit-editable display code. */

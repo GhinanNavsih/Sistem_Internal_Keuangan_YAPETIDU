@@ -13,12 +13,16 @@
  *
  * Firebase-free: shared by the server, the Users page and the tests.
  */
+import { ACCOUNT_CATEGORIES, type AccountCategoryDigit } from './satker-finance/core';
 import { normalizeSatkerInitials, satkerInitialsProblem } from './surat-menyurat/satkerInitials';
 
 export const SATKER_MASTER_COLLECTION = 'SatkerMaster';
 export const SATKER_NAME_MAX = 150;
 /** The Keuangan SatKer book allows at most 20 editors; a SatKer cannot outgrow its book. */
 export const SATKER_MEMBER_MAX = 20;
+export const DEFAULT_LEDGER_RECEIPT_CATEGORIES: readonly AccountCategoryDigit[] = ['2', '4', '5'];
+export const PMB_LEDGER_RECEIPT_CATEGORIES: readonly AccountCategoryDigit[] = ['1', '2', '4', '5'];
+const ALL_CATEGORY_DIGITS = Object.keys(ACCOUNT_CATEGORIES) as AccountCategoryDigit[];
 
 export interface SatkerMasterRecord {
   id: string;
@@ -28,7 +32,57 @@ export interface SatkerMasterRecord {
   memberUids: string[];
   /** The Keuangan SatKer book (`SatkerFinancialUnits/{id}`) the SatKer keeps, once it has one. */
   financeUnitId: string | null;
+  /** Major account categories (1–5) whose Buku Besar PDF includes pasted transaction receipts. */
+  ledgerReceiptCategoryDigits?: AccountCategoryDigit[];
   revision: number;
+}
+
+/** Whether a SatKer is Penerimaan Mahasiswa Baru (PMB), which defaults to including category 1 receipts. */
+export function isPmbSatker(satker: { name?: string | null; initials?: string | null } | null | undefined): boolean {
+  if (!satker) return false;
+  const initials = normalizeSatkerInitials(satker.initials);
+  const name = normalizeSatkerName(satker.name).toLowerCase();
+  return initials === 'PMB' || name === 'penerimaan mahasiswa baru';
+}
+
+export function defaultLedgerReceiptCategoriesFor(
+  satker: { name?: string | null; initials?: string | null } | null | undefined,
+): AccountCategoryDigit[] {
+  return [...(isPmbSatker(satker) ? PMB_LEDGER_RECEIPT_CATEGORIES : DEFAULT_LEDGER_RECEIPT_CATEGORIES)];
+}
+
+/** Deduplicates and sorts valid category digits (`1`–`5`); returns null when the value is not an array. */
+export function normalizeLedgerReceiptCategories(value: unknown): AccountCategoryDigit[] | null {
+  if (!Array.isArray(value)) return null;
+  const set = new Set<AccountCategoryDigit>();
+  for (const item of value) {
+    if (typeof item === 'string' && ALL_CATEGORY_DIGITS.includes(item as AccountCategoryDigit)) {
+      set.add(item as AccountCategoryDigit);
+    }
+  }
+  return ALL_CATEGORY_DIGITS.filter((digit) => set.has(digit));
+}
+
+export function validateLedgerReceiptCategories(
+  value: unknown,
+): { ok: true; digits: AccountCategoryDigit[] } | { ok: false; error: string } {
+  if (!Array.isArray(value)) {
+    return { ok: false, error: 'Pilihan kategori bukti Buku Besar tidak valid.' };
+  }
+  for (const item of value) {
+    if (typeof item !== 'string' || !ALL_CATEGORY_DIGITS.includes(item as AccountCategoryDigit)) {
+      return { ok: false, error: 'Kategori akun bukti Buku Besar harus berupa angka 1–5.' };
+    }
+  }
+  return { ok: true, digits: normalizeLedgerReceiptCategories(value)! };
+}
+
+/** Effective Buku Besar receipt categories for a SatKer or book, falling back to PMB/standard defaults. */
+export function resolveLedgerReceiptCategories(
+  satker: { name?: string | null; initials?: string | null; ledgerReceiptCategoryDigits?: unknown } | null | undefined,
+): AccountCategoryDigit[] {
+  const configured = normalizeLedgerReceiptCategories(satker?.ledgerReceiptCategoryDigits);
+  return configured ?? defaultLedgerReceiptCategoriesFor(satker);
 }
 
 /** Trimmed, with runs of whitespace made one space. */

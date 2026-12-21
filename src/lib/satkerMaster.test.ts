@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  defaultLedgerReceiptCategoriesFor,
   findSatkerConflict,
+  isPmbSatker,
   isUsableSatkerId,
   legacySatkerId,
   newSatkerId,
+  normalizeLedgerReceiptCategories,
   planSatkerRegistration,
+  resolveLedgerReceiptCategories,
   satkerPeerUidsOf,
   satkerSlug,
+  validateLedgerReceiptCategories,
   validateSatkerFields,
 } from './satkerMaster';
 
@@ -109,4 +114,24 @@ test('a clash or several books is reported instead of guessed', () => {
     { satkers: [], units: [], ownUnitId: 'loyalis-u6' },
   );
   assert.equal(badName.kind, 'problem');
+});
+
+test('PMB defaults to category 1, 2, 4, and 5 receipts while other SatKers default to 2, 4, and 5', () => {
+  assert.equal(isPmbSatker({ name: 'Penerimaan Mahasiswa Baru', initials: 'BPM' }), true);
+  assert.equal(isPmbSatker({ name: 'Unit Lain', initials: 'pmb' }), true);
+  assert.equal(isPmbSatker({ name: 'Biro Umum', initials: 'BU' }), false);
+  assert.deepEqual(defaultLedgerReceiptCategoriesFor({ name: 'Penerimaan Mahasiswa Baru', initials: 'PMB' }), ['1', '2', '4', '5']);
+  assert.deepEqual(defaultLedgerReceiptCategoriesFor({ name: 'Biro Umum', initials: 'BU' }), ['2', '4', '5']);
+
+  assert.deepEqual(resolveLedgerReceiptCategories({ name: 'Penerimaan Mahasiswa Baru', initials: 'PMB' }), ['1', '2', '4', '5']);
+  assert.deepEqual(resolveLedgerReceiptCategories({ name: 'Penerimaan Mahasiswa Baru', initials: 'PMB', ledgerReceiptCategoryDigits: ['2', '5'] }), ['2', '5']);
+  assert.deepEqual(resolveLedgerReceiptCategories({ name: 'Biro Umum', initials: 'BU' }), ['2', '4', '5']);
+  assert.deepEqual(resolveLedgerReceiptCategories({ name: 'Biro Umum', initials: 'BU', ledgerReceiptCategoryDigits: ['5', '1', '5', '2'] }), ['1', '2', '5']);
+  assert.deepEqual(resolveLedgerReceiptCategories({ name: 'Biro Umum', initials: 'BU', ledgerReceiptCategoryDigits: [] }), []);
+
+  assert.deepEqual(normalizeLedgerReceiptCategories(['5', '2', '2', '9', '1']), ['1', '2', '5']);
+  assert.equal(normalizeLedgerReceiptCategories('123'), null);
+  assert.deepEqual(validateLedgerReceiptCategories(['4', '1', '4']), { ok: true, digits: ['1', '4'] });
+  assert.equal(validateLedgerReceiptCategories(['1', '9']).ok, false);
+  assert.equal(validateLedgerReceiptCategories('1,2').ok, false);
 });

@@ -6,13 +6,18 @@ import { type AuthenticatedProfile, HttpError } from '@/lib/server/auth';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import { ownUnitId, UNIT_COLLECTION } from '@/lib/server/satkerFinance';
 import {
+  DEFAULT_LEDGER_RECEIPT_CATEGORIES,
+  defaultLedgerReceiptCategoriesFor,
   findSatkerConflict,
   newSatkerId,
+  normalizeLedgerReceiptCategories,
   planSatkerRegistration,
+  resolveLedgerReceiptCategories,
   SATKER_MASTER_COLLECTION,
   SATKER_MEMBER_MAX,
   satkerConflictMessage,
   satkerPeerUidsOf,
+  validateLedgerReceiptCategories,
   validateSatkerFields,
   type RegistrationStep,
   type SatkerMasterRecord,
@@ -36,12 +41,14 @@ export function satkerRef(id: string) {
 export function readSatker(snapshot: DocumentSnapshot): SatkerMasterRecord | null {
   if (!snapshot.exists) return null;
   const data = snapshot.data() || {};
+  const ledgerReceiptCategoryDigits = normalizeLedgerReceiptCategories(data.ledgerReceiptCategoryDigits) ?? undefined;
   return {
     id: snapshot.id,
     name: typeof data.name === 'string' ? data.name : snapshot.id,
     initials: typeof data.initials === 'string' ? data.initials : '',
     memberUids: Array.isArray(data.memberUids) ? data.memberUids.filter((uid: unknown): uid is string => typeof uid === 'string') : [],
     financeUnitId: typeof data.financeUnitId === 'string' && data.financeUnitId ? data.financeUnitId : null,
+    ...(ledgerReceiptCategoryDigits !== undefined ? { ledgerReceiptCategoryDigits } : {}),
     revision: Number(data.revision || 0),
   };
 }
@@ -178,6 +185,8 @@ export interface SaveSatkerInput {
   name: unknown;
   initials: unknown;
   expectedRevision?: unknown;
+  /** Major account categories (1–5) whose Buku Besar PDF includes pasted transaction receipts. */
+  ledgerReceiptCategoryDigits?: unknown;
   /** Page lists for member accounts, by uid; see `validateAllowedPages`. */
   pages?: Record<string, unknown>;
 }
@@ -191,6 +200,9 @@ export async function saveSatker(actor: AuthenticatedProfile, input: SaveSatkerI
   const fields = validateSatkerFields(input.name, input.initials);
   if (!fields.ok) throw new HttpError(400, fields.error);
   const pages = input.pages && typeof input.pages === 'object' && !Array.isArray(input.pages) ? input.pages : {};
+  const hasReceiptCategories = input.ledgerReceiptCategoryDigits !== undefined;
+  const validatedCategories = hasReceiptCategories ? validateLedgerReceiptCategories(input.ledgerReceiptCategoryDigits) : null;
+  if (validatedCategories && !validatedCategories.ok) throw new HttpError(400, validatedCategories.error);
 
   return adminDb.runTransaction(async (tx) => {
     const all = await tx.get(adminDb.collection(SATKER_MASTER_COLLECTION));
@@ -213,13 +225,38 @@ export async function saveSatker(actor: AuthenticatedProfile, input: SaveSatkerI
       : null;
 
     const identityChanged = !existing || existing.name !== fields.name || existing.initials !== fields.initials;
+    const beforeReceiptCategories = existing ? resolveLedgerReceiptCategories(existing) : null;
+    const nextReceiptCategories = validatedCategories?.ok
+      ? validatedCategories.digits
+      : existing
+        ? existing.ledgerReceiptCategoryDigits
+        : defaultLedgerReceiptCategoriesFor(fields);
+    const effectiveReceiptCategories = nextReceiptCategories ?? defaultLedgerReceiptCategoriesFor(fields);
+    const receiptCategoriesChanged = Boolean(
+      existing &&
+      beforeReceiptCategories &&
+      JSON.stringify(beforeReceiptCategories) !== JSON.stringify(effectiveReceiptCategories),
+    );
     const ref = satkerRef(id);
     if (existing) {
-      tx.set(ref, { name: fields.name, initials: fields.initials, revision: existing.revision + 1, ...stamp(actor) }, { merge: true });
+      tx.set(ref, {
+        name: fields.name,
+        initials: fields.initials,
+        ...(nextReceiptCategories !== undefined ? { ledgerReceiptCategoryDigits: nextReceiptCategories } : {}),
+        revision: existing.revision + 1,
+        ...stamp(actor),
+      }, { merge: true });
     } else {
       tx.create(ref, {
-        name: fields.name, initials: fields.initials, memberUids: [], financeUnitId: null, revision: 1,
-        createdAt: admin.firestore.FieldValue.serverTimestamp(), createdBy: actor.uid, ...stamp(actor),
+        name: fields.name,
+        initials: fields.initials,
+        memberUids: [],
+        financeUnitId: null,
+        ledgerReceiptCategoryDigits: nextReceiptCategories ?? [...DEFAULT_LEDGER_RECEIPT_CATEGORIES],
+        revision: 1,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdBy: actor.uid,
+        ...stamp(actor),
       });
     }
 
@@ -251,22 +288,33 @@ export async function saveSatker(actor: AuthenticatedProfile, input: SaveSatkerI
       }
     }
 
-    if (book?.exists && existing && existing.name !== fields.name && book.data()?.name !== fields.name) {
+    if (book?.exists && existing) {
       const data = book.data() || {};
-      const after = { name: fields.name, revision: Number(data.revision || 0) + 1, ...stamp(actor) };
-      tx.set(book.ref, after, { merge: true });
-      tx.create(adminDb.collection(FINANCE_CONFIG_AUDIT).doc(), {
-        action: 'UNIT_UPDATED', target: book.id, before: data, after: { ...data, ...after },
-        reason: 'Perubahan nama SatKer di Master SatKer', actorUid: actor.uid, actorRole: actor.role,
-        at: admin.firestore.FieldValue.serverTimestamp(),
-      });
+      const bookPatch: Record<string, unknown> = {};
+      if (existing.name !== fields.name && data.name !== fields.name) bookPatch.name = fields.name;
+      const storedBookCategories = normalizeLedgerReceiptCategories(data.ledgerReceiptCategoryDigits);
+      if (
+        nextReceiptCategories !== undefined &&
+        JSON.stringify(storedBookCategories) !== JSON.stringify(nextReceiptCategories)
+      ) {
+        bookPatch.ledgerReceiptCategoryDigits = nextReceiptCategories;
+      }
+      if (Object.keys(bookPatch).length) {
+        const after = { ...bookPatch, revision: Number(data.revision || 0) + 1, ...stamp(actor) };
+        tx.set(book.ref, after, { merge: true });
+        tx.create(adminDb.collection(FINANCE_CONFIG_AUDIT).doc(), {
+          action: 'UNIT_UPDATED', target: book.id, before: data, after: { ...data, ...after },
+          reason: 'Perubahan konfigurasi SatKer di Master SatKer', actorUid: actor.uid, actorRole: actor.role,
+          at: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      }
     }
-    if (identityChanged) {
+    if (identityChanged || receiptCategoriesChanged) {
       tx.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, {
         action: existing ? 'SATKER_UPDATED' : 'SATKER_CREATED', entityType: 'SatkerMaster', entityId: id,
         reason: existing ? 'Perubahan SatKer oleh Super Administrator' : 'Pembuatan SatKer oleh Super Administrator',
-        before: existing ? { name: existing.name, initials: existing.initials } : null,
-        after: { name: fields.name, initials: fields.initials },
+        before: existing ? { name: existing.name, initials: existing.initials, ledgerReceiptCategoryDigits: beforeReceiptCategories } : null,
+        after: { name: fields.name, initials: fields.initials, ledgerReceiptCategoryDigits: effectiveReceiptCategories },
       }));
     }
     return { id };

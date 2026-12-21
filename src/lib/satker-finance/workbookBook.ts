@@ -1,5 +1,5 @@
 import type { CellObject, WorkSheet } from 'xlsx';
-import { fiscalMonths, groupNormalBalance, groupReportTarget, type AccountType } from './core';
+import { accountCategoryFromCode, fiscalMonths, groupNormalBalance, groupReportTarget, type AccountType } from './core';
 import { ACCOUNT_TYPE_LIST, type BookImport, type BookImportAccount, type BookImportLine, type BookImportVoucher } from './bookImport';
 
 /**
@@ -166,6 +166,11 @@ export function readAkunSheet(sheet: WorkSheet, label: string): AkunRead {
         continue;
       }
       if (!ACCOUNT_TYPE_LIST.includes(type)) { problems.push(`${label} baris ${row}: kelompok akun "${type}" tidak dikenali.`); continue; }
+      const category = accountCategoryFromCode(code);
+      if (category && category.type !== type) {
+        problems.push(`${label} baris ${row}: nomor akun ${code} berawalan ${category.digit} harus masuk kategori ${category.digit} · ${category.label}.`);
+        continue;
+      }
       const expectedReport = groupReportTarget(type) === 'INCOME_STATEMENT' ? 'LABA RUGI' : 'NERACA';
       const hasPosition = hasPositions && !/^[-–—]*$/.test(position);
       if (hasPosition && position !== 'DEBET' && position !== 'KREDIT') {
