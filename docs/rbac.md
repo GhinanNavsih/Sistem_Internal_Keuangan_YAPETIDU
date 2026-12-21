@@ -24,6 +24,8 @@ Login and the Firebase Auth observer share one pending profile verification. It 
 
 `SOCIAL_INTERACTION_ROLES` / `canManageSocialInteractions` (who may import HuMas post interaction lists and read the monthly Interaksi Sosmed report): `super_admin`, `satker_head_loyalis`. The route guard (`isSocialInteractionPath`), both Sidebar menus and `/api/social-interactions` read it.
 
+`ANNUAL_TAX_REPORT_ROLES` / `canExportAnnualTaxReport` (who may open Pajak Tahunan, `/dashboard/pajak-tahunan`, and download the BPA1 files): `super_admin`, `finance_verifier`. The route guard (`ANNUAL_TAX_REPORT_PATH` is in `FINANCE_DASHBOARD_PATHS`), the Sidebar link and `/api/payroll/bpa1` read it. See `docs/features/annual-tax-report.md`.
+
 `VENUE_RESERVATION_ROLES` / `canReserveVenues` (who may book venues in SIMPEL UNIPDU): `super_admin`, `satker_head_loyalis`. The route guard, the Sidebar link (Super Admin), the `SatkerPekaryaNavBar` tab (Loyalis) and the `/api/venue-reservations` routes all read it. `SatkerPekaryaNavBar` follows the *previewed* profile, so Super Admin's "Preview UI" shows the SatKer tabs.
 
 ### Pages per Kepala SatKer account

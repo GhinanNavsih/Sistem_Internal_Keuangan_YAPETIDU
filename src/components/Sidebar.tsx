@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/AuthContext';
 import { useConfirmLogout } from '@/components/LogoutConfirmProvider';
 import {
   ACTIVITY_REVIEW_PATH,
+  ANNUAL_TAX_REPORT_PATH,
   canManageSocialInteractions,
   canManageSuratMenyurat,
   canReserveVenues,
@@ -42,6 +43,7 @@ import {
   Compass,
   HandHeart,
   PersonStanding,
+  ReceiptText,
   Route,
   ScanLine,
   Share2,
@@ -206,6 +208,12 @@ export default function Sidebar() {
       name: 'Koperasi',
       path: '/dashboard/payroll/koperasi',
       icon: Banknote
+    },
+    {
+      name: 'Pajak Tahunan',
+      path: ANNUAL_TAX_REPORT_PATH,
+      icon: ReceiptText,
+      activePattern: ANNUAL_TAX_REPORT_PATH,
     },
     {
       name: 'Keuangan SatKer',

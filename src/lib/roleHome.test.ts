@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EMPLOYEE_ACTIVITY_PATHS } from './employeeActivities';
 import {
+  canExportAnnualTaxReport,
   getUserRoleLabel,
   isFinanceDashboardPath,
   isLoyalisAdminPath,
@@ -43,6 +44,7 @@ test('Badan Keuangan can open payroll pages and Keuangan SatKer', () => {
     '/dashboard/payroll/koperasi',
     '/dashboard/payroll/simpan-pinjam',
     '/dashboard/payroll/activity-review',
+    '/dashboard/pajak-tahunan',
     '/dashboard/payroll/uraian/rekap-pekarya',
     '/dashboard/payroll/uraian/presensi-loyalis-raw',
     '/dashboard/payroll/uraian/kjm',
@@ -94,4 +96,12 @@ test('a Karyawan Loyalis attached to a SatKer keeps the employee portal as landi
     getRoleHomePath({ role: 'loyalis', satkerId: 'fst', allowedPages: ['surat_menyurat'] }),
     '/employee/payslip',
   );
+});
+
+test('only Super Admin and Badan Keuangan may export the annual tax report', () => {
+  for (const role of ['super_admin', 'finance_verifier']) assert.equal(canExportAnnualTaxReport(role), true, role);
+  for (const role of [
+    'satker_head', 'satker_head_loyalis', 'loyalis_admin', 'honorer', 'loyalis', 'ketua_shift_satpam',
+    'rector_finance', 'satker_finance_admin', 'employee', '', undefined, null,
+  ]) assert.equal(canExportAnnualTaxReport(role), false, String(role));
 });

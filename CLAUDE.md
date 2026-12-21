@@ -66,6 +66,7 @@ Read the linked doc before changing the area.
 - Tugas Loyalis (to-do tasks for individual Loyalis), `/dashboard/tugas` and `/employee/tugas`: `docs/features/loyalis-tasks.md`
 - Interaksi Sosmed (which Loyalis engaged with HuMas's posts), `/dashboard/interaksi-sosmed`: `docs/features/social-interactions.md`
 - Master Kepala SatKer (several head accounts per SatKer, pages per account, Satpam shift teams), `/dashboard/users?view=master`: `docs/features/satker-head-master.md`
+- Pajak Tahunan (yearly PPh 21 BPA1 export for Coretax, Loyalis), `/dashboard/pajak-tahunan`: `docs/features/annual-tax-report.md`
 
 ## Agent skills
 

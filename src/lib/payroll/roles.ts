@@ -55,6 +55,7 @@ export function isLoyalisAdminPath(pathname: string): boolean {
 export const PAYROLL_HOME_PATH = '/dashboard/payroll';
 export const PAYROLL_MASTER_PATH = `${PAYROLL_HOME_PATH}/master`;
 export const PAYROLL_RECAP_PATH = `${PAYROLL_HOME_PATH}/uraian`;
+export const ANNUAL_TAX_REPORT_PATH = '/dashboard/pajak-tahunan';
 
 const FINANCE_DASHBOARD_PATHS = new Set([
   '/dashboard',
@@ -67,6 +68,7 @@ const FINANCE_DASHBOARD_PATHS = new Set([
   PAYROLL_RECAP_PATH,
   SANTUNAN_REVIEW_PATH,
   ACTIVITY_REVIEW_PATH,
+  ANNUAL_TAX_REPORT_PATH,
   `${PAYROLL_RECAP_PATH}/kjm`,
   `${PAYROLL_RECAP_PATH}/kegiatan-satker`,
   `${PAYROLL_RECAP_PATH}/vakasi-karyawan`,
@@ -129,6 +131,17 @@ export const FINANCE_ROLES: readonly UserRole[] = [
   'super_admin',
   'finance_verifier',
 ];
+
+/**
+ * Who may open Pajak Tahunan and download the BPA1 files: the sealed final
+ * slips carry every Loyalis's annual salary, so it stays with the payroll
+ * roles. The page, the route guard, the menu and the API read this.
+ */
+export const ANNUAL_TAX_REPORT_ROLES: readonly UserRole[] = FINANCE_ROLES;
+
+export function canExportAnnualTaxReport(role: unknown): boolean {
+  return isUserRole(role) && ANNUAL_TAX_REPORT_ROLES.includes(role);
+}
 
 /**
  * Who may open Review Laporan Kegiatan (Pekarya activity reports and Satpam
