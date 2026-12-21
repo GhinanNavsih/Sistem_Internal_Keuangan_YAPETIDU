@@ -1107,6 +1107,7 @@ export default function EmployeesPage() {
     try {
       const body = new window.FormData();
       body.append('employeeId', employeeId);
+      body.append('employeeType', activeTab);
       body.append('file', file);
       const result = await authenticatedFormData<{ fileName: string; contentType: string; size: number }>(
         '/api/admin/loyalis-ktp', body,
@@ -1135,7 +1136,7 @@ export default function EmployeesPage() {
     if (!employeeId || !user) return;
     setKtpBusy(true);
     try {
-      const params = new URLSearchParams({ employeeId });
+      const params = new URLSearchParams({ employeeId, employeeType: activeTab });
       const response = await fetch(`/api/admin/loyalis-ktp?${params}`, {
         headers: { Authorization: `Bearer ${await user.getIdToken()}` },
       });
@@ -1811,7 +1812,12 @@ export default function EmployeesPage() {
         }
       } else {
         const { nipy: _nipy, nipyAssignment: _nipyAssignment, ...blueCollarPayload } = final;
-        employeeWritePayload = blueCollarPayload;
+        employeeWritePayload = { ...blueCollarPayload };
+        if (blueCollarPayload.personal_info) {
+          const personalInfo = withoutKtpDocument(blueCollarPayload.personal_info);
+          if (Object.keys(personalInfo).length) employeeWritePayload.personal_info = personalInfo;
+          else delete employeeWritePayload.personal_info;
+        }
       }
 
       // Cooperative identities are server-owned. Omitting them also avoids a
@@ -4266,6 +4272,48 @@ export default function EmployeesPage() {
                     </div>
                     <div className="space-y-2"><Label htmlFor="phoneNumber">Nomor WhatsApp/HP</Label><Input id="phoneNumber" value={formData.phoneNumber || ''} onChange={e => setFormData({ ...formData, phoneNumber: e.target.value })} className="rounded-sm border-slate-200" placeholder="Contoh: 08123456789" /></div>
                     <div className="space-y-2"><Label htmlFor="email">Alamat Email</Label><Input id="email" type="email" value={formData.email || ''} onChange={e => setFormData({ ...formData, email: e.target.value })} className="rounded-sm border-slate-200" placeholder="Contoh: nama@domain.com" /></div>
+                    <div className="space-y-2 rounded-md border border-slate-200 p-3">
+                      <Label>Dokumen KTP</Label>
+                      {editingEmployee?.id ? (
+                        <>
+                          <p className="text-xs text-slate-600">
+                            {ktpDocument?.fileName
+                              ? `${ktpDocument.fileName}${formatKtpUploadedAt(ktpDocument.uploadedAt) ? ` · diunggah ${formatKtpUploadedAt(ktpDocument.uploadedAt)}` : ''}`
+                              : 'Belum ada KTP yang diunggah.'}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {ktpDocument?.fileName && (
+                              <Button type="button" variant="outline" size="sm" onClick={() => void previewKtp()} disabled={ktpBusy || saving}>
+                                Lihat KTP
+                              </Button>
+                            )}
+                            <label className="inline-flex cursor-pointer items-center rounded-md border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                              {ktpDocument?.fileName ? 'Ganti berkas' : 'Unggah KTP'}
+                              <input
+                                type="file"
+                                accept="image/*,application/pdf"
+                                className="sr-only"
+                                disabled={ktpBusy || saving}
+                                onChange={(event) => {
+                                  const file = event.target.files?.[0];
+                                  event.target.value = '';
+                                  if (file) void uploadKtp(file);
+                                }}
+                              />
+                            </label>
+                          </div>
+                          {ktpPreview && ktpPreview.employeeId === editingEmployee?.id && (
+                            ktpPreview.type === 'application/pdf'
+                              ? <iframe src={ktpPreview.url} title="KTP" className="h-96 w-full rounded border border-slate-200" />
+                              // Blob URL from an authorized fetch, which next/image does not serve.
+                              // eslint-disable-next-line @next/next/no-img-element
+                              : <img src={ktpPreview.url} alt="KTP" className="max-h-96 rounded border border-slate-200" />
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-xs text-slate-500">Simpan data pegawai terlebih dahulu, lalu unggah KTP.</p>
+                      )}
+                    </div>
                   </div>
                 </EmployeeFormPanel>
                 <EmployeeFormPanel value="kepegawaian" tabbed={isEditingEmployee}>

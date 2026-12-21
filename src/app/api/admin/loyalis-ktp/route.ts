@@ -23,8 +23,14 @@ function readEmployeeId(value: string | null): string {
   return employeeId;
 }
 
-async function loyalisEmployee(employeeId: string) {
-  const ref = adminDb.collection('Employees_Loyalis').doc(employeeId);
+function employeeCollection(value: string | null): 'Employees_Loyalis' | 'Employees_BlueCollar' {
+  if (!value || value === 'loyalis') return 'Employees_Loyalis';
+  if (value === 'blue') return 'Employees_BlueCollar';
+  throw new HttpError(400, 'Jenis pegawai tidak valid.');
+}
+
+async function employee(employeeId: string, collection: 'Employees_Loyalis' | 'Employees_BlueCollar') {
+  const ref = adminDb.collection(collection).doc(employeeId);
   const snapshot = await ref.get();
   if (!snapshot.exists) {
     throw new HttpError(404, 'Data pegawai tidak ditemukan.');
@@ -33,7 +39,7 @@ async function loyalisEmployee(employeeId: string) {
 }
 
 /**
- * Stores one KTP scan per Loyalis employee. The file lives in a private path
+ * Stores one KTP scan per employee. The file lives in a private path
  * that Storage Rules deny to clients; admins read it only through GET below.
  * The previous scan is kept in Storage so every replacement stays traceable.
  */
@@ -48,7 +54,8 @@ export async function POST(request: NextRequest) {
     const file = form.get('file');
     assertValidProofFile(file, KTP_MAX_BYTES, { allowPdf: true });
 
-    const { ref } = await loyalisEmployee(employeeId);
+    const collection = employeeCollection(String(form.get('employeeType') || ''));
+    const { ref } = await employee(employeeId, collection);
 
     const rawName = file.name || 'ktp';
     const dotIndex = rawName.lastIndexOf('.');
@@ -78,8 +85,8 @@ export async function POST(request: NextRequest) {
     await ref.update({ 'personal_info.ktp_document': document });
 
     await newFinancialAuditRef().set(buildFinancialAuditRecord(actor, {
-      action: 'UPLOAD_LOYALIS_KTP',
-      entityType: 'Employees_Loyalis',
+      action: collection === 'Employees_Loyalis' ? 'UPLOAD_LOYALIS_KTP' : 'UPLOAD_PEKARYA_KTP',
+      entityType: collection,
       entityId: employeeId,
       reason: 'Unggah KTP pegawai',
       metadata: { contentType, size: file.size },
@@ -104,7 +111,8 @@ export async function GET(request: NextRequest) {
       throw new HttpError(403, 'Anda tidak memiliki kewenangan untuk membuka KTP pegawai.');
     }
     const employeeId = readEmployeeId(request.nextUrl.searchParams.get('employeeId'));
-    const { snapshot } = await loyalisEmployee(employeeId);
+    const collection = employeeCollection(request.nextUrl.searchParams.get('employeeType'));
+    const { snapshot } = await employee(employeeId, collection);
     const document = snapshot.get('personal_info.ktp_document') as Partial<KtpDocument> | undefined;
     if (!document?.storagePath) {
       throw new HttpError(404, 'KTP belum diunggah.');
