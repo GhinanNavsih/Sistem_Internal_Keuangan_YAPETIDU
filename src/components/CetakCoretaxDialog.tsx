@@ -22,19 +22,23 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { Callout } from '@/components/ui/callout';
+import { profilePosition } from '@/lib/payroll/bpa1';
 import { isLoyalisFinalPph21Period } from '@/lib/payroll/payrollTax';
+import { readEmployeeNik, readEmployeeNpwp } from '@/lib/payroll/employeeTaxIdentity';
 import {
   generateCoretaxBpmpXml,
-  generateCoretaxBpmpExcel,
+  prepareBpmpRows,
+  resolveCoretaxWithholder,
   resolveCoretaxWithholding,
   type CoretaxBpmpRow,
   type CoretaxExportParams,
   DEFAULT_NPWP_PEMOTONG,
   DEFAULT_NAMA_PEMOTONG,
   DEFAULT_NITKU_PEMOTONG,
-  DEFAULT_NITKU_DEFAULT,
 } from '@/lib/payroll/coretaxExport';
 import { isImmutablePayrollStatus, type PayrollSlipStateDocument } from '@/lib/payroll/domain';
+import { generateCoretaxBpmpExcel } from '@/utils/generateCoretaxBpmpXlsx';
 
 interface EmployeeRow {
   id: string;
@@ -152,10 +156,8 @@ export default function CetakCoretaxDialog({
       .map((emp, index) => {
         const tax = resolveCoretaxWithholding(emp.raw, periodKey, getFreshSlipData(emp), slipStates[emp.id]);
 
-        const nik = emp.raw?.personal_info?.nik || emp.raw?.nik || '';
-        const npwp = emp.raw?.personal_info?.npwp || emp.raw?.npwp || '';
-        const nitku = emp.raw?.personal_info?.nitku || emp.raw?.nitku || DEFAULT_NITKU_DEFAULT;
-        const gender = emp.raw?.personal_info?.gender || emp.raw?.gender || null;
+        const nik = readEmployeeNik(emp.raw);
+        const npwp = readEmployeeNpwp(emp.raw);
 
         return {
           no: index + 1,
@@ -163,10 +165,9 @@ export default function CetakCoretaxDialog({
           name: emp.name,
           nik,
           npwp,
-          nitku,
+          position: profilePosition(emp.raw),
           ...tax,
           kodeObjekPajak: '21-100-01',
-          gender,
         };
       });
   }, [monthlyEmployees, getFreshSlipData, periodKey, slipStates]);
@@ -197,8 +198,19 @@ export default function CetakCoretaxDialog({
     rows: exportRows,
   };
 
+  // What DJP's file will hold: rows Coretax would refuse stay out, rows that need a look are flagged.
+  const withholderResult = useMemo(
+    () => resolveCoretaxWithholder({ withholderNpwp, withholderNitku, withholderName }),
+    [withholderNpwp, withholderNitku, withholderName],
+  );
+  const prepared = useMemo(() => prepareBpmpRows({ year, month, rows: exportRows }), [year, month, exportRows]);
+  const readyCount = prepared.filter((entry) => entry.row).length;
+  const heldRows = prepared.filter((entry) => !entry.row);
+  const flaggedRows = prepared.filter((entry) => entry.row && entry.notes.length > 0);
+  const canDownload = readyCount > 0 && withholderResult.withholder !== null;
+
   const handleDownloadXml = () => {
-    if (exportParams.rows.length === 0) return;
+    if (!canDownload) return;
     try {
       const xmlString = generateCoretaxBpmpXml(exportParams);
       const blob = new Blob([xmlString], { type: 'application/xml;charset=utf-8' });
@@ -210,7 +222,7 @@ export default function CetakCoretaxDialog({
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      setDownloadSuccess('XML Coretax BPMP berhasil diunduh. Siap diimpor ke aplikasi Coretax DJP.');
+      setDownloadSuccess(`XML BPMP untuk ${readyCount} pegawai diunduh. Siap diunggah ke Coretax DJP.`);
     } catch (err: any) {
       console.error('Error exporting Coretax XML:', err);
       alert('Gagal mengekspor XML: ' + (err?.message || 'Unknown error'));
@@ -218,12 +230,12 @@ export default function CetakCoretaxDialog({
   };
 
   const handleDownloadExcel = () => {
-    if (exportParams.rows.length === 0) return;
+    if (!canDownload) return;
     try {
       const wb = generateCoretaxBpmpExcel(exportParams);
       const filename = `Coretax_BPMP_${periodKey}_${payrollCollar}_${filterMode}.xlsx`;
       XLSX.writeFile(wb, filename);
-      setDownloadSuccess('File Excel Coretax BPMP & Rekap TER berhasil diunduh.');
+      setDownloadSuccess(`Excel BPMP untuk ${readyCount} pegawai diunduh (lembar DATA, PEMERIKSAAN, REKAP_TER).`);
     } catch (err: any) {
       console.error('Error exporting Coretax Excel:', err);
       alert('Gagal mengekspor Excel: ' + (err?.message || 'Unknown error'));
@@ -263,6 +275,22 @@ export default function CetakCoretaxDialog({
             <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               {eligibleEmployees.length - monthlyEmployees.length} pegawai berada di masa pajak terakhir dan dilaporkan menggunakan BPA1 di Coretax.
             </p>
+          )}
+          {!withholderResult.withholder && (
+            <Callout tone="error">{withholderResult.problems.join(' ')}</Callout>
+          )}
+          {heldRows.length > 0 && (
+            <Callout tone="error">
+              {heldRows.length} pegawai tidak ikut diekspor:{' '}
+              {heldRows.slice(0, 3).map((entry) => `${entry.source.name} (${entry.problems[0]})`).join('; ')}
+              {heldRows.length > 3 ? `; dan ${heldRows.length - 3} lainnya` : ''}.
+            </Callout>
+          )}
+          {flaggedRows.length > 0 && (
+            <Callout tone="warning">
+              {flaggedRows.length} pegawai perlu diperiksa sebelum diunggah: tarif atau PPh pada slip tidak cocok dengan tabel TER.
+              Rinciannya ada di lembar PEMERIKSAAN pada file Excel.
+            </Callout>
           )}
           {/* Summary Metric Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -410,10 +438,13 @@ export default function CetakCoretaxDialog({
             </div>
             <ol className="list-decimal list-inside space-y-1 text-[11px] text-blue-800 pl-1 leading-relaxed">
               <li>
-                <strong>Format XML (.xml)</strong>: Siap diunggah langsung ke web <strong>Coretax DJP</strong> pada menu <em>e-Bupot 21/26 &gt; Impor Bukti Potong &gt; BPMP</em>.
+                <strong>Format XML (.xml)</strong>: mengikuti template BPMP resmi DJP (<em>MmPayrollBulk</em>) dan diunggah lewat menu <em>e-Bupot 21/26</em> di <strong>Coretax DJP</strong>.
               </li>
               <li>
-                <strong>Format Excel (.xlsx)</strong>: Berisi lembar <strong>DATA</strong> &amp; <strong>REKAP_TER</strong> untuk arsip, rekonsiliasi akuntansi, atau DJP Excel-to-XML converter.
+                <strong>Format Excel (.xlsx)</strong>: lembar <strong>DATA</strong> berisi tata letak persis converter DJP &quot;BPMP Excel to XML&quot;; <strong>PEMERIKSAAN</strong> memuat nama, tarif dan catatan tiap pegawai; <strong>REKAP_TER</strong> ringkasan per kategori.
+              </li>
+              <li>
+                <strong>PPh dihitung Coretax</strong>: file DJP hanya memuat bruto dan tarif, tanpa jumlah PPh, dan tarifnya harus sama dengan tabel TER.
               </li>
               <li>
                 <strong>Ketentuan PTKP Pegawai Wanita</strong>: Seluruh pegawai wanita berstatus <strong>TK/0 (Kategori A)</strong> sesuai PMK 168/2023 Pasal 9 ayat (2).
@@ -437,6 +468,7 @@ export default function CetakCoretaxDialog({
             <Button
               type="button"
               onClick={handleDownloadExcel}
+              disabled={!canDownload}
               className="flex-1 sm:flex-none inline-flex items-center gap-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
             >
               <FileSpreadsheet className="w-4 h-4" />
@@ -446,6 +478,7 @@ export default function CetakCoretaxDialog({
             <Button
               type="button"
               onClick={handleDownloadXml}
+              disabled={!canDownload}
               className="flex-1 sm:flex-none inline-flex items-center gap-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
             >
               <FileCode className="w-4 h-4" />
