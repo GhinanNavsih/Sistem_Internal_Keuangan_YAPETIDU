@@ -30,6 +30,7 @@ export async function GET(request: NextRequest) {
     return Response.json({
       exists: true,
       disabled: isDisabled,
+      reactivation: isFirestoreDisabled ? 'admin' : isAuthDisabled && userDoc.exists ? 'email' : null,
       displayName: userRecord.displayName || userDoc.data()?.displayName || '',
       email: normalizedEmail,
     });

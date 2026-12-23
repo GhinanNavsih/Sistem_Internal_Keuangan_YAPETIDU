@@ -43,6 +43,7 @@ import {
   Users,
   Search,
   Pencil,
+  UserCheck,
   UserX,
   Loader2,
   CheckCircle2,
@@ -86,6 +87,7 @@ interface ManagedUser {
   linkedEmployeeId?: string;
   createdAt?: string;
   disabled?: boolean;
+  canReactivate?: boolean;
   /** The employee this account belongs to; accounts naming the same one can switch roles. */
   personEmployeeId?: string | null;
   /** Accounts this one can switch to, as decided by the server. */
@@ -306,8 +308,8 @@ export default function UserManagementPage() {
   const newMemberIds = newTeamMembers.filter(id => id !== newLinkedEmployeeId);
   const editMemberIds = editTeamMembers.filter(id => id !== editLinkedEmployeeId);
 
-  // Delete User modal state
-  const [deletingUser, setDeletingUser] = useState<ManagedUser | null>(null);
+  const [accessTarget, setAccessTarget] = useState<ManagedUser | null>(null);
+  const isReactivating = accessTarget?.disabled === true;
 
   // Fetch users & categories
   const fetchData = async () => {
@@ -742,22 +744,16 @@ export default function UserManagementPage() {
     }
   };
 
-  // Open account deactivation confirmation dialog
-  const openDeleteDialog = (u: ManagedUser) => {
-    setDeletingUser(u);
-  };
-
-  // Deactivate the account while retaining its historical profile and references.
-  const handleDeleteUser = async () => {
-    if (!user || !deletingUser || isActionLoadingRef.current) return;
+  const handleChangeAccountAccess = async () => {
+    if (!user || !accessTarget || isActionLoadingRef.current) return;
     isActionLoadingRef.current = true;
     setActionLoading(true);
     setErrorMsg(null);
 
     try {
       const idToken = await user.getIdToken();
-      const res = await fetch(`/api/admin/users?uid=${deletingUser.uid}`, {
-        method: 'DELETE',
+      const res = await fetch(`/api/admin/users?uid=${encodeURIComponent(accessTarget.uid)}`, {
+        method: isReactivating ? 'PATCH' : 'DELETE',
         headers: {
           'Authorization': `Bearer ${idToken}`,
         },
@@ -765,15 +761,18 @@ export default function UserManagementPage() {
 
       if (!res.ok) {
         const errData = await res.json();
-        throw new Error(errData.error || 'Gagal menonaktifkan pengguna.');
+        throw new Error(errData.error || 'Gagal mengubah akses pengguna.');
       }
 
-      setSuccessMsg(`Akun ${deletingUser.email} dinonaktifkan; seluruh riwayat tetap disimpan.`);
-      setDeletingUser(null);
+      setSuccessMsg(isReactivating
+        ? `Akun ${accessTarget.email} aktif kembali.`
+        : `Akun ${accessTarget.email} dinonaktifkan. Seluruh riwayat tetap disimpan.`);
+      setAccessTarget(null);
       router.refresh();
       await fetchData();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Terjadi kesalahan saat menonaktifkan pengguna.');
+      setErrorMsg(err instanceof Error ? err.message : 'Terjadi kesalahan saat mengubah akses pengguna.');
+      setAccessTarget(null);
     } finally {
       isActionLoadingRef.current = false;
       setActionLoading(false);
@@ -1570,16 +1569,26 @@ export default function UserManagementPage() {
                                 <Pencil className="w-4 h-4" />
                               </Button>
 
-                              {/* Disable Account Button */}
-                              <Button
+                              {u.disabled ? (u.canReactivate && <Button
                                 variant="ghost"
                                 size="icon"
-                                disabled={isMe || u.disabled}
-                                onClick={() => openDeleteDialog(u)}
+                                onClick={() => setAccessTarget(u)}
+                                aria-label={`Aktifkan kembali akun ${u.displayName || u.email}`}
+                                title="Aktifkan kembali akun"
+                                className="h-8 w-8 rounded-sm text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50/50"
+                              >
+                                <UserCheck className="w-4 h-4" />
+                              </Button>) : <Button
+                                variant="ghost"
+                                size="icon"
+                                disabled={isMe}
+                                onClick={() => setAccessTarget(u)}
+                                aria-label={`Nonaktifkan akun ${u.displayName || u.email}`}
+                                title="Nonaktifkan akun"
                                 className="h-8 w-8 rounded-sm text-slate-400 hover:text-rose-600 hover:bg-rose-50/50 disabled:opacity-30 disabled:pointer-events-none"
                               >
                                 <UserX className="w-4 h-4" />
-                              </Button>
+                              </Button>}
                             </div>
                           </TableCell>
                         </TableRow>
@@ -2062,16 +2071,17 @@ export default function UserManagementPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Delete User Confirmation Modal */}
-      <Dialog open={deletingUser !== null} onOpenChange={(open) => !open && setDeletingUser(null)}>
+      <Dialog open={accessTarget !== null} onOpenChange={(open) => !open && !actionLoading && setAccessTarget(null)}>
         <DialogContent className="sm:max-w-md max-w-full rounded-md border-none shadow-2xl bg-white p-6">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-rose-600">
-              <AlertTriangle className="w-6 h-6 shrink-0" />
-              Nonaktifkan Akun Pengguna?
+            <DialogTitle className={`text-xl font-bold flex items-center gap-2 ${isReactivating ? 'text-emerald-700' : 'text-rose-600'}`}>
+              {isReactivating ? <UserCheck className="w-6 h-6 shrink-0" /> : <AlertTriangle className="w-6 h-6 shrink-0" />}
+              {isReactivating ? 'Aktifkan Kembali Akun Pengguna?' : 'Nonaktifkan Akun Pengguna?'}
             </DialogTitle>
             <DialogDescription className="text-slate-500 text-sm mt-1 leading-relaxed">
-              Akun <strong>{deletingUser?.email}</strong> akan langsung kehilangan akses login. Profil, referensi, dan seluruh riwayat audit tetap disimpan dan tidak dihapus.
+              Akun <strong>{accessTarget?.email}</strong> {isReactivating
+                ? 'akan kembali bisa masuk dengan peran dan akses yang tersimpan.'
+                : 'akan kehilangan akses login. Profil dan seluruh riwayat tetap disimpan.'}
             </DialogDescription>
           </DialogHeader>
 
@@ -2079,18 +2089,19 @@ export default function UserManagementPage() {
             <Button
               type="button"
               variant="ghost"
-              onClick={() => setDeletingUser(null)}
+              disabled={actionLoading}
+              onClick={() => setAccessTarget(null)}
               className="rounded-sm font-bold text-slate-500 hover:bg-slate-50"
             >
               Batal
             </Button>
             <Button
-              onClick={handleDeleteUser}
+              onClick={handleChangeAccountAccess}
               disabled={actionLoading}
-              className="rounded-sm bg-rose-600 text-white font-bold hover:bg-rose-700 shadow-md shadow-rose-100 flex items-center gap-2"
+              className={`rounded-sm text-white font-bold shadow-md flex items-center gap-2 ${isReactivating ? 'bg-emerald-700 hover:bg-emerald-800 shadow-emerald-100' : 'bg-rose-600 hover:bg-rose-700 shadow-rose-100'}`}
             >
-              {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserX className="w-4 h-4" />}
-              Ya, Nonaktifkan
+              {actionLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+              {isReactivating ? 'Aktifkan Kembali' : 'Nonaktifkan'}
             </Button>
           </DialogFooter>
         </DialogContent>

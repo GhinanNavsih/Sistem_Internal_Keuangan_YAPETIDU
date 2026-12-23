@@ -262,6 +262,7 @@ async function main() {
         uid: user.uid,
         email: user.email,
         displayName: user.name,
+        delivery: 'email',
         expiresAt: expiry.toISOString(),
         used: false,
         createdAt: new Date().toISOString(),

@@ -53,7 +53,7 @@ const FIREBASE_ERROR_MESSAGES: Record<string, string> = {
   'auth/invalid-credential': 'Email atau password salah.',
   'auth/popup-closed-by-user': 'Login Google dibatalkan.',
   'auth/cancelled-popup-request': 'Login Google dibatalkan.',
-  'auth/user-disabled': 'Akun Anda ditangguhkan sementara. Silakan buka kotak masuk email Anda dan klik tautan reaktivasi untuk mengaktifkan kembali akun Anda.',
+  'auth/user-disabled': 'Akun Anda nonaktif. Hubungi Super Administrator jika Anda memerlukan akses kembali.',
   'auth/network-request-failed': 'Gagal terhubung ke jaringan. Periksa koneksi internet Anda.',
   'auth/profile-unavailable': 'Login berhasil diverifikasi, tetapi profil belum dapat dimuat. Periksa koneksi internet Anda dan coba lagi.',
   'auth/profile-not-found': 'Akun Anda belum terdaftar dalam sistem. Silakan hubungi administrator Badan Administrasi Keuangan (BAK).',
@@ -80,7 +80,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [forgotPasswordLoading, setForgotPasswordLoading] = useState(false);
-  const [isDisabledAccount, setIsDisabledAccount] = useState(false);
+  const [reactivationMethod, setReactivationMethod] = useState<'email' | 'admin' | null>(null);
   const [reactivationLoading, setReactivationLoading] = useState(false);
   const loginInFlightRef = useRef(false);
 
@@ -107,7 +107,9 @@ export default function LoginPage() {
           cache: 'no-store',
         });
         const data = await res.json();
-        if (!cancelled && res.ok) setIsDisabledAccount(data.disabled === true);
+        if (!cancelled && res.ok) {
+          setReactivationMethod(data.disabled === true ? (data.reactivation === 'email' ? 'email' : 'admin') : null);
+        }
       } catch (e) {
         if (!cancelled) console.warn('Failed to check email status:', e);
       }
@@ -126,16 +128,13 @@ export default function LoginPage() {
     loginInFlightRef.current = true;
     setError(null);
     setSuccessMessage(null);
-    setIsDisabledAccount(false);
     setSubmitting(true);
     try {
       await signInWithEmail(email, password);
       // Redirect is handled by the useEffect above once profile loads
     } catch (err) {
       const code = getErrorCode(err);
-      if (code === 'auth/user-disabled') {
-        setIsDisabledAccount(true);
-      }
+      if (code === 'auth/user-disabled') setReactivationMethod(current => current ?? 'admin');
       setError(getAuthErrorMessage(code));
     } finally {
       loginInFlightRef.current = false;
@@ -148,15 +147,12 @@ export default function LoginPage() {
     loginInFlightRef.current = true;
     setError(null);
     setSuccessMessage(null);
-    setIsDisabledAccount(false);
     setGoogleLoading(true);
     try {
       await signInWithGoogle();
     } catch (err) {
       const code = getErrorCode(err);
-      if (code === 'auth/user-disabled') {
-        setIsDisabledAccount(true);
-      }
+      if (code === 'auth/user-disabled') setReactivationMethod('admin');
       setError(getAuthErrorMessage(code));
     } finally {
       loginInFlightRef.current = false;
@@ -190,7 +186,7 @@ export default function LoginPage() {
       setSuccessMessage(
         `Tautan reaktivasi telah dikirimkan ke ${targetEmail}. Silakan periksa pesan email Anda dan klik tautan untuk mengaktifkan kembali akun Anda.`
       );
-      setIsDisabledAccount(false);
+      setReactivationMethod(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal mengirimkan tautan reaktivasi.');
     } finally {
@@ -346,7 +342,7 @@ export default function LoginPage() {
           </h1>
 
           {/* Smart Reactivation Card for Disabled Accounts */}
-          {isDisabledAccount && (
+          {reactivationMethod && (
             <div className="mb-6 p-5 bg-gradient-to-br from-amber-50 via-orange-50 to-amber-100/50 border border-amber-300/80 rounded-2xl shadow-sm animate-in fade-in slide-in-from-top-2 duration-300 space-y-3">
               <div className="flex items-center gap-2.5 text-amber-900 font-bold text-sm">
                 <div className="w-7 h-7 rounded-xl bg-amber-500/20 flex items-center justify-center shrink-0">
@@ -355,9 +351,11 @@ export default function LoginPage() {
                 <span>Akun Terdaftar Dalam Status Non-Aktif</span>
               </div>
               <p className="text-xs text-amber-800 leading-relaxed">
-                Email <strong>{email || 'akun ini'}</strong> terdaftar di Sistem namun saat ini dalam status ditangguhkan/non-aktif. Klik tombol di bawah untuk menerima tautan reaktivasi instan.
+                {reactivationMethod === 'email'
+                  ? 'Minta tautan reaktivasi melalui email untuk mengaktifkan kembali akun Anda.'
+                  : 'Hubungi Super Administrator untuk mengaktifkan kembali akun Anda.'}
               </p>
-              <Button
+              {reactivationMethod === 'email' && <Button
                 type="button"
                 onClick={handleRequestReactivation}
                 disabled={reactivationLoading}
@@ -374,12 +372,12 @@ export default function LoginPage() {
                     <span>Kirim Email Tautan Reaktivasi</span>
                   </>
                 )}
-              </Button>
+              </Button>}
             </div>
           )}
 
           {/* Error banner */}
-          {error && !isDisabledAccount && (
+          {error && (!reactivationMethod || error !== FIREBASE_ERROR_MESSAGES['auth/user-disabled']) && (
             <div className="mb-6 flex items-start gap-3 p-4 bg-red-50 border border-red-200 rounded-2xl animate-in fade-in slide-in-from-top-2 duration-300">
               <AlertCircle className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
               <span className="text-sm text-red-700 font-medium leading-relaxed">
@@ -413,7 +411,7 @@ export default function LoginPage() {
                   autoComplete="email"
                   placeholder="nama@unipdu.ac.id"
                   value={email}
-                  onChange={(e) => { setEmail(e.target.value); setError(null); setIsDisabledAccount(false); }}
+                  onChange={(e) => { setEmail(e.target.value); setError(null); setReactivationMethod(null); }}
                   className="pl-11 h-12 bg-white border-slate-200 rounded-2xl text-sm font-medium focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 transition-all"
                   required
                 />

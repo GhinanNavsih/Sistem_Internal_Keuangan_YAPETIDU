@@ -218,6 +218,8 @@ test('a confirmed disabled profile is rejected', async () => {
   assert.ok(T.signOuts > 0);
   assert.equal(T.redirects.length, 0);
   assert.ok(document.body.textContent.includes('Akun Terdaftar Dalam Status Non-Aktif'));
+  assert.ok(document.body.textContent.includes('Hubungi Super Administrator'));
+  assert.ok(!document.body.textContent.includes('Kirim Email Tautan Reaktivasi'));
 });
 
 test('fresh server status rejects a disabled account even if its cached profile is enabled', async () => {

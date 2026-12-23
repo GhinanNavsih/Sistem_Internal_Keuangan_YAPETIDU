@@ -1,196 +1,146 @@
-import { randomUUID } from 'node:crypto';
-import { NextRequest } from 'next/server';
 import admin, { adminAuth, adminDb } from '@/lib/firebase-admin';
+import {
+  claimAccountAccess,
+  releaseAccountAccess,
+  requireAccountAccessClaim,
+  requireSelfServiceRecovery,
+} from '@/lib/server/accountAccess';
+import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
+import { HttpError } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
-function tokenFromRequest(request: NextRequest): string {
-  const token = new URL(request.url).searchParams.get('token') || '';
-  if (!/^[A-Za-z0-9_-]{32,256}$/.test(token)) {
-    throw new Error('Tautan reaktivasi tidak valid.');
+const NO_STORE = { 'Cache-Control': 'no-store' };
+const INVALID_LINK = 'Tautan reaktivasi tidak valid, sudah digunakan, atau kedaluwarsa.';
+
+function tokenRefFor(value: unknown) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{32,256}$/.test(value)) {
+    throw new HttpError(400, INVALID_LINK);
   }
-  return token;
+  return adminDb.collection('reactivation_tokens').doc(value);
 }
 
-function isExpired(value: unknown): boolean {
-  const timestamp =
-    value instanceof admin.firestore.Timestamp
-      ? value.toMillis()
-      : new Date(String(value || '')).getTime();
-  return !Number.isFinite(timestamp) || timestamp <= Date.now();
+function timeOf(value: unknown) {
+  return value instanceof admin.firestore.Timestamp ? value.toMillis() : Date.parse(String(value || ''));
 }
 
-function errorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
-  return typeof error.code === 'string' ? error.code : undefined;
+function readEmailToken(snapshot: FirebaseFirestore.DocumentSnapshot) {
+  const data = snapshot.data();
+  if (
+    data?.delivery !== 'email' ||
+    data.used === true ||
+    data.processing === true ||
+    !(timeOf(data.expiresAt) > Date.now()) ||
+    typeof data.uid !== 'string' ||
+    typeof data.email !== 'string'
+  ) {
+    throw new HttpError(400, INVALID_LINK);
+  }
+  return { uid: data.uid, email: data.email, displayName: data.displayName || '', createdAt: timeOf(data.createdAt) };
 }
 
-export async function GET(request: NextRequest) {
+function requireEligibleProfile(
+  profile: FirebaseFirestore.DocumentSnapshot,
+  token: ReturnType<typeof readEmailToken>,
+) {
+  requireSelfServiceRecovery(profile);
+  if (!Number.isFinite(token.createdAt) || token.createdAt <= timeOf(profile.get('reactivatedAt'))) {
+    throw new HttpError(400, INVALID_LINK);
+  }
+}
+
+async function requireDisabledAuth(uid: string, email: string) {
+  const user = await adminAuth.getUser(uid);
+  if (!user.disabled || user.email?.toLowerCase() !== email.toLowerCase()) {
+    throw new HttpError(400, INVALID_LINK);
+  }
+}
+
+function recoveryError(error: unknown) {
+  if (error instanceof HttpError) {
+    return Response.json({ error: error.message }, { status: error.status, headers: NO_STORE });
+  }
+  if ((error as { code?: string } | undefined)?.code === 'auth/user-not-found') {
+    return Response.json({ error: INVALID_LINK }, { status: 400, headers: NO_STORE });
+  }
+  console.error('Could not complete account recovery.');
+  return Response.json({ error: 'Reaktivasi gagal diproses.' }, { status: 500, headers: NO_STORE });
+}
+
+export async function GET(request: Request) {
   try {
-    const token = tokenFromRequest(request);
-    const snapshot = await adminDb.collection('reactivation_tokens').doc(token).get();
-    const data = snapshot.data();
-    if (
-      !snapshot.exists ||
-      !data ||
-      data.used === true ||
-      data.processing === true ||
-      isExpired(data.expiresAt)
-    ) {
-      return Response.json(
-        { error: 'Tautan reaktivasi tidak valid, sedang diproses, atau kedaluwarsa.' },
-        { status: 400, headers: { 'Cache-Control': 'no-store' } },
-      );
-    }
-    return Response.json(
-      {
-        valid: true,
-        email: data.email,
-        displayName: data.displayName,
-      },
-      { headers: { 'Cache-Control': 'no-store' } },
-    );
+    const token = readEmailToken(await tokenRefFor(new URL(request.url).searchParams.get('token')).get());
+    const profile = await adminDb.collection('users').doc(token.uid).get();
+    requireEligibleProfile(profile, token);
+    await requireDisabledAuth(token.uid, token.email);
+    return Response.json({
+      valid: true,
+      email: token.email,
+      displayName: token.displayName,
+    }, { headers: NO_STORE });
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : 'Tautan reaktivasi tidak valid.' },
-      { status: 400, headers: { 'Cache-Control': 'no-store' } },
-    );
+    return recoveryError(error);
   }
 }
 
-export async function POST(request: NextRequest) {
-  const claimId = randomUUID();
-  let tokenRef: FirebaseFirestore.DocumentReference | undefined;
+export async function POST(request: Request) {
+  let claim: { profileRef: FirebaseFirestore.DocumentReference; id: string } | undefined;
   try {
     const body = await request.json();
-    const token = typeof body.token === 'string' ? body.token : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-    if (!/^[A-Za-z0-9_-]{32,256}$/.test(token)) {
-      return Response.json({ error: 'Tautan reaktivasi tidak valid.' }, { status: 400 });
-    }
+    const tokenRef = tokenRefFor(body?.token);
+    const password = typeof body?.password === 'string' ? body.password : '';
     if (password.length < 10 || password.length > 128) {
-      return Response.json(
-        { error: 'Kata sandi baru wajib berisi 10–128 karakter.' },
-        { status: 400 },
-      );
+      throw new HttpError(400, 'Kata sandi baru wajib berisi 10–128 karakter.');
     }
 
-    tokenRef = adminDb.collection('reactivation_tokens').doc(token);
-    const claim = await adminDb.runTransaction(async (transaction) => {
-      const tokenSnapshot = await transaction.get(tokenRef!);
-      const tokenData = tokenSnapshot.data();
-      if (
-        !tokenSnapshot.exists ||
-        !tokenData ||
-        tokenData.used === true ||
-        tokenData.processing === true ||
-        isExpired(tokenData.expiresAt) ||
-        typeof tokenData.uid !== 'string'
-      ) {
-        throw new Error('Tautan reaktivasi tidak valid, sudah digunakan, atau kedaluwarsa.');
-      }
-      const userRef = adminDb.collection('users').doc(tokenData.uid);
-      const userSnapshot = await transaction.get(userRef);
-      if (!userSnapshot.exists) {
-        throw new Error('Profil pengguna tidak ditemukan di sistem.');
-      }
-      transaction.set(
-        tokenRef!,
-        {
-          processing: true,
-          processingClaimId: claimId,
-          processingAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
-      return { uid: tokenData.uid as string, userRef };
+    const { token, profileRef, id } = await adminDb.runTransaction(async (transaction) => {
+      const token = readEmailToken(await transaction.get(tokenRef));
+      const profileRef = adminDb.collection('users').doc(token.uid);
+      const profile = await transaction.get(profileRef);
+      requireEligibleProfile(profile, token);
+      const id = claimAccountAccess(transaction, profile);
+      return { token, profileRef, id };
     });
+    claim = { profileRef, id };
 
-    try {
-      await adminAuth.updateUser(claim.uid, {
-        disabled: false,
-        password,
-      });
-      await adminAuth.revokeRefreshTokens(claim.uid);
-    } catch (error) {
-      await adminDb.runTransaction(async (transaction) => {
-        const snapshot = await transaction.get(tokenRef!);
-        if (snapshot.data()?.processingClaimId === claimId && snapshot.data()?.used !== true) {
-          transaction.set(
-            tokenRef!,
-            {
-              processing: false,
-              processingClaimId: null,
-              processingFailedAt: admin.firestore.FieldValue.serverTimestamp(),
-            },
-            { merge: true },
-          );
-        }
-      });
-      throw error;
-    }
+    await requireDisabledAuth(token.uid, token.email);
+    await adminAuth.revokeRefreshTokens(token.uid);
+    await adminAuth.updateUser(token.uid, { disabled: false, password });
 
     await adminDb.runTransaction(async (transaction) => {
-      const [tokenSnapshot, userSnapshot] = await Promise.all([
-        transaction.get(tokenRef!),
-        transaction.get(claim.userRef),
-      ]);
-      if (
-        tokenSnapshot.data()?.processingClaimId !== claimId ||
-        tokenSnapshot.data()?.used === true ||
-        !userSnapshot.exists
-      ) {
-        throw new Error('Klaim reaktivasi berubah sebelum diselesaikan.');
-      }
+      const profile = await transaction.get(profileRef);
+      requireAccountAccessClaim(profile, id);
+      requireEligibleProfile(profile, token);
+
       const now = admin.firestore.FieldValue.serverTimestamp();
-      transaction.set(
-        claim.userRef,
-        {
-          disabled: false,
-          status: 'active',
-          reactivatedAt: now,
-          updatedAt: now,
-        },
-        { merge: true },
-      );
-      transaction.set(
-        tokenRef!,
-        {
-          used: true,
-          usedAt: now,
-          processing: false,
-          processingClaimId: null,
-        },
-        { merge: true },
-      );
-      transaction.create(adminDb.collection('FinancialAuditLogs').doc(), {
-        action: 'USER_REACTIVATED',
-        entityType: 'UserProfile',
-        entityId: claim.uid,
-        reason: 'Reaktivasi mandiri menggunakan token satu-kali',
-        actorUid: claim.uid,
-        actorRole: 'self_service_reactivation',
-        actorEmail: userSnapshot.data()?.email || null,
-        before: { disabled: userSnapshot.data()?.disabled === true },
-        after: { disabled: false },
-        metadata: { tokenDocumentId: tokenRef!.id },
-        occurredAt: now,
-        schemaVersion: 1,
+      transaction.update(profileRef, {
+        status: 'active',
+        reactivatedAt: now,
+        updatedAt: now,
+        accessChange: admin.firestore.FieldValue.delete(),
       });
+      transaction.update(tokenRef, { used: true, usedAt: now });
+      transaction.create(newFinancialAuditRef(), buildFinancialAuditRecord(
+        { uid: token.uid, email: token.email, role: 'self_service_reactivation' },
+        {
+          action: 'USER_REACTIVATED',
+          entityType: 'UserProfile',
+          entityId: token.uid,
+          reason: 'Reaktivasi mandiri melalui tautan email',
+          before: { disabled: true },
+          after: { disabled: false },
+        },
+      ));
     });
+    claim = undefined;
 
     return Response.json({
       success: true,
       message: 'Kata sandi diperbarui dan akun aktif kembali. Silakan masuk.',
-    });
-  } catch (error: unknown) {
-    console.error('Reactivation API error:', error);
-    const message =
-      errorCode(error) === 'auth/user-not-found'
-        ? 'Akun autentikasi tidak ditemukan.'
-        : error instanceof Error
-          ? error.message
-          : 'Terjadi kesalahan internal server.';
-    return Response.json({ error: message }, { status: 400 });
+    }, { headers: NO_STORE });
+  } catch (error) {
+    return recoveryError(error);
+  } finally {
+    if (claim) await releaseAccountAccess(claim.profileRef, claim.id);
   }
 }

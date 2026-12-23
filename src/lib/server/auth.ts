@@ -38,6 +38,7 @@ export class HttpError extends Error {
 
 export async function requireAuthenticatedProfile(
   request: NextRequest,
+  { checkRevoked = false }: { checkRevoked?: boolean } = {},
 ): Promise<AuthenticatedProfile> {
   const header = request.headers.get('authorization');
   if (!header?.startsWith('Bearer ')) {
@@ -51,7 +52,7 @@ export async function requireAuthenticatedProfile(
 
   let decoded;
   try {
-    decoded = await adminAuth.verifyIdToken(token);
+    decoded = await adminAuth.verifyIdToken(token, checkRevoked);
   } catch (err) {
     console.error('verifyIdToken failed:', err);
     throw new HttpError(401, 'Sesi tidak valid atau sudah dicabut.');

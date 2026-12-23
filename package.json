@@ -14,6 +14,7 @@
     "test:payroll-refresh:integration": "firebase emulators:exec --only firestore,auth --project demo-payroll-refresh --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-payroll-refresh npx tsx scripts/testPayrollRefreshEmulator.ts'",
     "test:kjm": "tsx --test src/lib/payroll/kjm.test.ts",
     "test:auth": "node scripts/testLoginAuth.cjs",
+    "test:user-reactivation:integration": "firebase emulators:exec --only firestore,auth --project demo-user-reactivation --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-user-reactivation tsx scripts/testUserReactivationEmulator.ts'",
     "test:account-switch:integration": "firebase emulators:exec --only firestore,auth --project demo-account-switch --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-account-switch npx tsx scripts/testAccountSwitchEmulator.ts'",
     "test:employee-conversion:integration": "firebase emulators:exec --only firestore,auth --project demo-conversion --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-conversion npx tsx scripts/testEmployeeConversionEmulator.ts'",
     "test:employee-category-transfer:integration": "firebase emulators:exec --only firestore,auth --project demo-category-transfer --config firebase.kjm-test.json 'NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-category-transfer npx tsx scripts/testEmployeeCategoryTransferEmulator.ts'",

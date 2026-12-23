@@ -9,6 +9,7 @@ import {
   requireRole,
 } from '@/lib/server/auth';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
+import { claimAccountAccess, releaseAccountAccess, requireAccountAccessClaim } from '@/lib/server/accountAccess';
 import { linkedAccountUidsByUid } from '@/lib/server/linkedAccounts';
 import { ownUnitId, UNIT_COLLECTION } from '@/lib/server/satkerFinance';
 import {
@@ -236,6 +237,7 @@ export async function GET(request: NextRequest) {
       {
         users: users.map((user) => ({
           ...user,
+          canReactivate: !actor.impersonatedBy && user.disabled === true,
           ...(user.role === 'satker_head_loyalis'
             ? { satkerName: satkerNames.get(user.uid) || '' }
             : typeof user.satkerName === 'string'
@@ -397,12 +399,11 @@ export async function PUT(request: NextRequest) {
       permittedCategories: input.permittedCategories,
       linkedEmployeeId: input.linkedEmployeeId || null,
       personEmployeeId,
-      disabled: before.disabled === true,
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedByUid: actor.uid,
       schemaVersion: 2,
     };
-    await adminDb.runTransaction(async (transaction) => {
+    const disabled = await adminDb.runTransaction(async (transaction) => {
       const currentSnapshot = await transaction.get(userRef);
       if (!currentSnapshot.exists) {
         throw new HttpError(404, 'Profil pengguna tidak ditemukan.');
@@ -436,6 +437,7 @@ export async function PUT(request: NextRequest) {
           },
         }),
       );
+      return currentSnapshot.get('disabled') === true;
     });
 
     // Master SatKer membership: the SatKer picked on the form, or out of every
@@ -450,21 +452,81 @@ export async function PUT(request: NextRequest) {
 
     return Response.json({
       message: 'User updated successfully',
-      user: { uid, ...after },
+      user: { uid, ...after, disabled },
     });
   } catch (error) {
     return errorResponse(error);
   }
 }
 
+export async function PATCH(request: NextRequest) {
+  let claim: { ref: FirebaseFirestore.DocumentReference; id: string } | undefined;
+  try {
+    const actor = await requireAuthenticatedProfile(request, { checkRevoked: true });
+    requireRole(actor, ['super_admin']);
+    if (actor.impersonatedBy) {
+      throw new HttpError(403, 'Kembali ke sesi Super Administrator Anda untuk mengaktifkan akun.');
+    }
+    const uid = request.nextUrl.searchParams.get('uid');
+    if (!uid || uid.includes('/')) throw new HttpError(400, 'UID pengguna wajib diisi.');
+
+    const userRef = adminDb.collection('users').doc(uid);
+    const id = await adminDb.runTransaction(async (transaction) => {
+      const profile = await transaction.get(userRef);
+      if (!profile.exists) throw new HttpError(404, 'Profil pengguna tidak ditemukan.');
+      if (profile.get('disabled') !== true) return null;
+      return claimAccountAccess(transaction, profile);
+    });
+    if (id === null) {
+      if ((await adminAuth.getUser(uid)).disabled) {
+        throw new HttpError(409, 'Akun ini menggunakan reaktivasi melalui email.');
+      }
+      return Response.json({ uid, disabled: false, idempotent: true });
+    }
+    claim = { ref: userRef, id };
+
+    // Keep the profile disabled until Auth succeeds. A retry can safely finish
+    // the Firestore update if it failed after Auth was enabled.
+    await adminAuth.revokeRefreshTokens(uid);
+    await adminAuth.updateUser(uid, { disabled: false });
+    await adminDb.runTransaction(async (transaction) => {
+      const profile = await transaction.get(userRef);
+      requireAccountAccessClaim(profile, id);
+      const now = admin.firestore.FieldValue.serverTimestamp();
+      transaction.update(userRef, {
+        disabled: false,
+        reactivatedAt: now,
+        reactivatedByUid: actor.uid,
+        updatedAt: now,
+        accessChange: admin.firestore.FieldValue.delete(),
+      });
+      transaction.create(newFinancialAuditRef(), buildFinancialAuditRecord(actor, {
+        action: 'USER_REACTIVATED',
+        entityType: 'UserProfile',
+        entityId: uid,
+        reason: 'Reaktivasi akun oleh Super Administrator',
+        before: { disabled: true, disabledByUid: profile.get('disabledByUid') ?? null },
+        after: { disabled: false },
+      }));
+    });
+    claim = undefined;
+    return Response.json({ uid, disabled: false, idempotent: false });
+  } catch (error) {
+    return errorResponse(error);
+  } finally {
+    if (claim) await releaseAccountAccess(claim.ref, claim.id);
+  }
+}
+
 // Historical profiles are never deleted. DELETE retains the existing endpoint
 // contract for the UI but performs a revocable, audited deactivation.
 export async function DELETE(request: NextRequest) {
+  let claim: { ref: FirebaseFirestore.DocumentReference; id: string } | undefined;
   try {
-    const actor = await requireAuthenticatedProfile(request);
+    const actor = await requireAuthenticatedProfile(request, { checkRevoked: true });
     requireRole(actor, ['super_admin']);
     const uid = new URL(request.url).searchParams.get('uid');
-    if (!uid) {
+    if (!uid || uid.includes('/')) {
       throw new HttpError(400, 'UID pengguna wajib diisi.');
     }
     if (uid === actor.uid) {
@@ -472,32 +534,23 @@ export async function DELETE(request: NextRequest) {
     }
 
     const userRef = adminDb.collection('users').doc(uid);
-    const beforeSnapshot = await userRef.get();
-    if (!beforeSnapshot.exists) {
-      throw new HttpError(404, 'Profil pengguna tidak ditemukan.');
-    }
-    if (beforeSnapshot.data()?.disabled === true) {
-      return Response.json({ message: 'User already disabled', uid, idempotent: true });
-    }
-
-    await adminAuth.updateUser(uid, { disabled: true });
-    await adminAuth.revokeRefreshTokens(uid);
-    await adminDb.runTransaction(async (transaction) => {
+    const { id, wasDisabled } = await adminDb.runTransaction(async (transaction) => {
       const currentSnapshot = await transaction.get(userRef);
       if (!currentSnapshot.exists) {
         throw new HttpError(404, 'Profil pengguna tidak ditemukan.');
       }
-      transaction.set(
-        userRef,
-        {
-          disabled: true,
-          disabledAt: admin.firestore.FieldValue.serverTimestamp(),
-          disabledByUid: actor.uid,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          schemaVersion: 2,
-        },
-        { merge: true },
-      );
+      const id = claimAccountAccess(transaction, currentSnapshot);
+      if (currentSnapshot.get('disabled') === true) return { id, wasDisabled: true };
+
+      // Protect data access before changing Firebase Auth. A retry can finish
+      // the Auth update if it failed after committing this profile change.
+      transaction.update(userRef, {
+        disabled: true,
+        disabledAt: admin.firestore.FieldValue.serverTimestamp(),
+        disabledByUid: actor.uid,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        schemaVersion: 2,
+      });
       transaction.create(
         newFinancialAuditRef(),
         buildFinancialAuditRecord(actor, {
@@ -505,18 +558,24 @@ export async function DELETE(request: NextRequest) {
           entityType: 'UserProfile',
           entityId: uid,
           reason: 'Penonaktifan akun tanpa menghapus riwayat',
-          before: { disabled: currentSnapshot.data()?.disabled === true },
+          before: { disabled: false },
           after: { disabled: true },
         }),
       );
+      return { id, wasDisabled: false };
     });
+    claim = { ref: userRef, id };
+    await adminAuth.updateUser(uid, { disabled: true });
+    await adminAuth.revokeRefreshTokens(uid);
 
     return Response.json({
       message: 'User disabled successfully; history retained',
       uid,
-      idempotent: false,
+      idempotent: wasDisabled,
     });
   } catch (error) {
     return errorResponse(error);
+  } finally {
+    if (claim) await releaseAccountAccess(claim.ref, claim.id);
   }
 }
