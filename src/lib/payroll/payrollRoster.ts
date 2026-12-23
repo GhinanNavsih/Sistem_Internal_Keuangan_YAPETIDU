@@ -1,8 +1,10 @@
 import { employeeInPayrollPeriod } from '../employeeConversion';
+import { PAYROLL_TIME_ZONE } from './domain';
 
 export interface PayrollEmployeeData {
   name?: unknown;
-  employment?: { status?: unknown };
+  employment?: { status?: unknown; startDate?: unknown };
+  employment_profile?: { date_of_hire?: unknown };
   flags?: { isActive?: unknown; isPayrollEligible?: unknown };
   personal_info?: { name?: unknown; status?: unknown };
   conversion?: unknown;
@@ -29,15 +31,53 @@ export interface PayrollRosterResult {
 }
 
 /**
- * With a `period`, a record converted from Pekarya to Loyalis also has to be on
- * its own side of the conversion month (see `employeeInPayrollPeriod`).
+ * The YYYY-MM of Mulai Kerja, or '' when it is not filled in. Some stored dates
+ * are midnight in Jakarta (17:00 UTC the day before), so the month is read there.
+ */
+function employmentStartMonth(
+  employeeCollection: PayrollEmployeeCollection,
+  data: PayrollEmployeeData,
+): string {
+  const start = employeeCollection === 'Employees_Loyalis'
+    ? data.employment_profile?.date_of_hire
+    : data.employment?.startDate;
+  if (typeof start === 'string') {
+    return /^\d{4}-(0[1-9]|1[0-2])-\d{2}/.test(start) ? start.slice(0, 7) : '';
+  }
+  const date = start instanceof Date
+    ? start
+    : (start as { toDate?: () => Date } | null | undefined)?.toDate?.();
+  if (!date || Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: PAYROLL_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+  }).format(date);
+}
+
+/** False only for a month that ends before Mulai Kerja; a blank date never excludes. */
+export function hasStartedByPayrollPeriod(
+  employeeCollection: PayrollEmployeeCollection,
+  data: PayrollEmployeeData,
+  period: string,
+): boolean {
+  return employmentStartMonth(employeeCollection, data) <= period.replace('_', '-');
+}
+
+/**
+ * With a `period`, the employee must also have started by that month, and a
+ * record converted from Pekarya to Loyalis has to be on its own side of the
+ * conversion month (see `employeeInPayrollPeriod`).
  */
 export function isPayrollEmployeeEligible(
   employeeCollection: PayrollEmployeeCollection,
   data: PayrollEmployeeData,
   period?: string,
 ): boolean {
-  if (period && !employeeInPayrollPeriod(employeeCollection, data, period)) {
+  if (period && !(
+    employeeInPayrollPeriod(employeeCollection, data, period) &&
+    hasStartedByPayrollPeriod(employeeCollection, data, period)
+  )) {
     return false;
   }
   if (employeeCollection === 'Employees_Loyalis') {

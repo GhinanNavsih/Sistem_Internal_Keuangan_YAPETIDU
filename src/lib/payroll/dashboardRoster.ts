@@ -3,10 +3,38 @@ import { buildPayrollRoster, type PayrollEmployeeCollection, type PayrollEmploye
 import type { DashboardSavedSlip, DashboardPayrollCollar } from './dashboardSlipData';
 import { withPayrollJobCategory, type BlueCollarCategoryChange } from './blueCollarCategory';
 
+/** First month of payroll figures in SAKU, imported as final slips. */
+export const PAYROLL_HISTORY_START_PERIOD = '2026_01';
+
+/**
+ * First month payroll was run in SAKU itself. Earlier months have no
+ * `PayrollPeriods` document: their imported slips are the whole record.
+ */
+export const PAYROLL_LIVE_START_PERIOD = '2026_06';
+
+/** Months whose figures come from saved slips only, never from today's profiles. */
+export function isSettledPayrollPeriod(period: string, periodData?: DashboardPayrollPeriod): boolean {
+  return period < PAYROLL_LIVE_START_PERIOD || periodData?.attendanceStatus === 'closed';
+}
+
+/** Every month from the first imported one through `throughPeriod`, oldest first. */
+export function payrollPeriodsThrough(throughPeriod: string): string[] {
+  const periods: string[] = [];
+  for (let period = PAYROLL_HISTORY_START_PERIOD; period <= throughPeriod; period = nextPayrollPeriod(period)) {
+    periods.push(period);
+  }
+  return periods;
+}
+
+export function nextPayrollPeriod(period: string): string {
+  const [year, month] = period.split('_').map(Number);
+  return month === 12 ? `${year + 1}_01` : `${year}_${String(month + 1).padStart(2, '0')}`;
+}
+
 export interface DashboardRosterEmployee extends PayrollEmployeeData {
   id: string;
   employment?: PayrollEmployeeData['employment'] & { jobCategory?: string; jobCategoryHistory?: BlueCollarCategoryChange[]; startDate?: unknown };
-  employment_profile?: { department_unit?: string };
+  employment_profile?: { department_unit?: string; date_of_hire?: unknown };
   [key: string]: unknown;
 }
 
@@ -41,7 +69,7 @@ export function resolveDashboardPeriodRoster(input: {
   slips: Readonly<Record<string, DashboardRosterSlip>>;
 }): DashboardPeriodRoster {
   const { period, periodData, loyalisEmployees, blueEmployees, slips } = input;
-  const closed = periodData?.attendanceStatus === 'closed';
+  const closed = isSettledPayrollPeriod(period, periodData);
   const sealedIds = periodData?.payrollRosterSeal?.employeeIds;
   const source = closed
     ? Array.isArray(sealedIds) ? 'sealed_roster' : 'saved_slips'

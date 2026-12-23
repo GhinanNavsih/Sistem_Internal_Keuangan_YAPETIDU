@@ -29,6 +29,11 @@ export const STALE_TIME = {
    * unnoticed.
    */
   workflow: 5 * 60 * 1000,
+  /**
+   * Finance dashboard totals: shown from cache at once, but always checked
+   * again on opening the page, because payroll is edited on other pages.
+   */
+  dashboard: 0,
 } as const;
 
 /** How long an unused cache entry is kept before eviction. */
@@ -115,4 +120,16 @@ export const loyalisPresenceCorrectionsKeys = {
  */
 export const kegiatanHistoryKeys = {
   all: ['kegiatanHistory', 'ProposalKegiatan'] as const,
+};
+
+/**
+ * Finance dashboard figures. `history` is keyed by which months are closed, so
+ * closing or reopening a month asks the server again instead of reusing totals
+ * from before the change.
+ */
+export const dashboardPayrollKeys = {
+  all: ['dashboardPayroll'] as const,
+  periods: () => ['dashboardPayroll', 'periods'] as const,
+  history: (closedPeriods: string) => ['dashboardPayroll', 'history', closedPeriods] as const,
+  liveInputs: (fromPeriod: string) => ['dashboardPayroll', 'liveInputs', fromPeriod] as const,
 };

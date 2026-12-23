@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveDashboardPeriodRoster, type DashboardRosterEmployee } from './dashboardRoster';
+import { payrollPeriodsThrough, resolveDashboardPeriodRoster, type DashboardRosterEmployee } from './dashboardRoster';
 import { buildDashboardSlipData, sumSlipFields } from './dashboardSlipData';
 
 const active: DashboardRosterEmployee = { id: 'Loyalis_active', personal_info: { status: 'AKTIF' } };
@@ -80,4 +80,20 @@ test('closed saved drafts retain historical family allowance rather than today\'
       koperasiSavings: {}, loyalisPresenceData: null,
     });
   assert.equal(sumSlipFields(data.earnings), 1_050_000);
+});
+
+test('an imported month before SAKU payroll went live counts only its saved slips', () => {
+  const roster = resolveDashboardPeriodRoster({ ...base, period: '2026_03', slips: { Loyalis_departed: saved } });
+  assert.equal(roster.source, 'saved_slips');
+  assert.equal(roster.closed, true);
+  // Loyalis_active is employed today but has no March slip, so March never paid them.
+  assert.deepEqual(roster.members.map(m => m.employee.id), ['Loyalis_departed']);
+  assert.deepEqual(roster.issues, []);
+});
+
+test('the dashboard range runs from January 2026 through the given month, across years', () => {
+  assert.deepEqual(payrollPeriodsThrough('2026_03'), ['2026_01', '2026_02', '2026_03']);
+  const crossing = payrollPeriodsThrough('2027_02');
+  assert.equal(crossing.length, 14);
+  assert.deepEqual(crossing.slice(-3), ['2026_12', '2027_01', '2027_02']);
 });

@@ -4,6 +4,7 @@ import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   attendanceImportStatusKeys,
+  dashboardPayrollKeys,
   employeeKeys,
   kegiatanHistoryKeys,
   koperasiKeys,
@@ -16,6 +17,9 @@ import {
 } from './keys';
 import {
   fetchAttendanceImportStatus,
+  fetchDashboardHistory,
+  fetchDashboardLiveInputs,
+  fetchDashboardPayrollPeriods,
   fetchDepartments,
   fetchEmployeesBlueCollar,
   fetchEmployeesLoyalis,
@@ -263,4 +267,32 @@ export function usePayrollCacheInvalidation() {
     invalidateLoyalisPresenceCorrections,
     invalidateAttendanceImportStatus,
   };
+}
+
+export function useDashboardPayrollPeriods(enabled = true) {
+  return useQuery({
+    queryKey: dashboardPayrollKeys.periods(),
+    queryFn: fetchDashboardPayrollPeriods,
+    staleTime: STALE_TIME.dashboard,
+    enabled,
+  });
+}
+
+/** `closedPeriods` is only the cache key; the server decides which months it returns. */
+export function useDashboardHistory(closedPeriods: string, enabled = true) {
+  return useQuery({
+    queryKey: dashboardPayrollKeys.history(closedPeriods),
+    queryFn: fetchDashboardHistory,
+    staleTime: STALE_TIME.dashboard,
+    enabled,
+  });
+}
+
+export function useDashboardLiveInputs(fromPeriod: string, enabled = true) {
+  return useQuery({
+    queryKey: dashboardPayrollKeys.liveInputs(fromPeriod),
+    queryFn: () => fetchDashboardLiveInputs(fromPeriod),
+    staleTime: STALE_TIME.dashboard,
+    enabled,
+  });
 }

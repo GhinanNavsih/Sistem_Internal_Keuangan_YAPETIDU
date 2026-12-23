@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildPayrollRoster,
+  hasStartedByPayrollPeriod,
   isPayrollEmployeeEligible,
   missingPayrollRosterEntries,
 } from './payrollRoster';
@@ -121,4 +122,39 @@ test('a converted Pekarya\'s Loyalis record joins the roster only from the switc
     isPayrollEmployeeEligible('Employees_Loyalis', loyalis[0].data, '2026-09'),
     false,
   );
+});
+
+test('an employee joins the roster from the month of Mulai Kerja', () => {
+  const loyalis = (date_of_hire: unknown) => ({
+    personal_info: { name: 'Pegawai Baru', status: 'AKTIF' },
+    employment_profile: { date_of_hire },
+  });
+  const pekarya = {
+    name: 'Pekarya Baru',
+    employment: { status: 'active', startDate: '2026-02-21' },
+    flags: { isActive: true, isPayrollEligible: true },
+  };
+  assert.deepEqual(
+    buildPayrollRoster([{ id: 'BC_1', data: pekarya }], [], '2026-01').entries,
+    [],
+  );
+  assert.equal(isPayrollEmployeeEligible('Employees_BlueCollar', pekarya, '2026-02'), true);
+  assert.equal(isPayrollEmployeeEligible('Employees_BlueCollar', pekarya, '2026_01'), false);
+  assert.equal(isPayrollEmployeeEligible('Employees_BlueCollar', pekarya), true);
+
+  // 1 May in Jakarta, saved as midnight there or as midnight UTC.
+  for (const saved of ['2026-04-30T17:00:00Z', '2026-05-01T00:00:00Z']) {
+    const employee = loyalis({ toDate: () => new Date(saved) });
+    assert.equal(isPayrollEmployeeEligible('Employees_Loyalis', employee, '2026-04'), false);
+    assert.equal(isPayrollEmployeeEligible('Employees_Loyalis', employee, '2026-05'), true);
+  }
+});
+
+test('a blank or unreadable Mulai Kerja never removes an employee', () => {
+  for (const date_of_hire of [undefined, null, '', 'belum diisi', new Date(NaN)]) {
+    assert.equal(
+      hasStartedByPayrollPeriod('Employees_Loyalis', { employment_profile: { date_of_hire } }, '2026-01'),
+      true,
+    );
+  }
 });

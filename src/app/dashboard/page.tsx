@@ -3,10 +3,9 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import GlobalHeader from '@/components/GlobalHeader';
 import Link from 'next/link';
-import { collection, getDocs } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
 import { useAuth } from '@/lib/AuthContext';
 import { useDashboardData } from '@/lib/DashboardDataContext';
+import { useQueryClient } from '@tanstack/react-query';
 
 // Session-level in-memory cache for Pekarya previews across page transitions.
 // Entries expire: approving an activity/SPJ elsewhere in the app changes what
@@ -52,28 +51,38 @@ function writePekaryaSessionCache(
     pekaryaSessionCache.delete(oldest.value);
   }
 }
+import { buildDashboardSlipData } from '@/lib/payroll/dashboardSlipData';
 import {
-  buildDashboardSlipData,
-  DashboardPeriodInputs,
-  DashboardVakasiItem,
-  sumSlipFields,
-} from '@/lib/payroll/dashboardSlipData';
-import {
-  isPayableVakasiTambahan,
-  vakasiWorkerCollection,
-} from '@/lib/payroll/vakasiTambahan';
+  combineDashboardSummaries,
+  dashboardComparisonPeriods,
+  dashboardGroupShares,
+  summarizeDashboardPeriod,
+  type DashboardPeriodSummary,
+} from '@/lib/payroll/dashboardSummary';
 import { authenticatedJson } from '@/lib/payroll/client';
 import { canVerifyPayroll } from '@/lib/payroll/roles';
 import { PekaryaSlipPreview } from '@/lib/payroll/pekaryaSlipPreview';
-import { resolveDashboardPeriodRoster, type DashboardPayrollPeriod } from '@/lib/payroll/dashboardRoster';
-import { isImmutablePayrollStatus } from '@/lib/payroll/domain';
+import {
+  isSettledPayrollPeriod,
+  nextPayrollPeriod,
+  payrollPeriodsThrough,
+  resolveDashboardPeriodRoster,
+} from '@/lib/payroll/dashboardRoster';
+import { dashboardPayrollKeys } from '@/lib/queries/keys';
+import {
+  useDashboardHistory,
+  useDashboardLiveInputs,
+  useDashboardPayrollPeriods,
+} from '@/lib/queries/hooks';
 
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
@@ -261,131 +270,91 @@ const formatPeriodLabel = (periodId: string): string => {
   return `${monthName} ${yearStr}`;
 };
 
-interface PeriodAggregate {
-  period: string; // e.g., "2026_05"
-  label: string; // e.g., "Mei 2026"
-  totalGross: number;
-  totalDeductions: number;
-  totalTax: number;
-  totalNet: number;
-  totalTaxedCount: number;
+const sortBreakdown = (rows: Record<string, number>) => Object.entries(rows)
+  .map(([name, value]) => ({ name, value }))
+  .filter(item => item.value > 0)
+  .sort((a, b) => b.value - a.value);
 
-  // Loyalis (White Collar) aggregates
-  loyalisGross: number;
-  loyalisDeductions: number;
-  loyalisTax: number;
-  loyalisNet: number;
-  loyalisCount: number;
-  confirmedLoyalisCount: number;
-  loyalisTaxedCount: number;
+const MAX_BREAKDOWN_ITEMS = 24;
 
-  // Pekarya (Blue Collar) aggregates
-  pekaryaGross: number;
-  pekaryaDeductions: number;
-  pekaryaTax: number;
-  pekaryaNet: number;
-  pekaryaCount: number;
-  confirmedPekaryaCount: number;
-  pekaryaTaxedCount: number;
-
-  totalSlipsCount: number;
-  confirmedSlipsCount: number;
-
-  deductionsBreakdown: Record<string, number>;
-  loyalisDeductionsBreakdown: Record<string, number>;
-  pekaryaDeductionsBreakdown: Record<string, number>;
-
-  earningsBreakdown: Record<string, number>;
-  loyalisEarningsBreakdown: Record<string, number>;
-  pekaryaEarningsBreakdown: Record<string, number>;
-}
-
-interface DashboardPeriodData {
-  uraianMap: Record<string, any>;
-  loyalisPresenceData: any | null;
-  vakasiTambahanMap: Record<string, number>;
-  vakasiTambahanListMap: Record<string, DashboardVakasiItem[]>;
-  vakasiEvents: string[];
-}
-
-const EMPTY_PERIOD_DATA: DashboardPeriodData = {
-  uraianMap: {},
-  loyalisPresenceData: null,
-  vakasiTambahanMap: {},
-  vakasiTambahanListMap: {},
-  vakasiEvents: [],
+/** Imported months name every event, so a year has some 200 rows: chart the largest. */
+const largestItems = (items: { name: string; value: number }[]) => {
+  if (items.length <= MAX_BREAKDOWN_ITEMS) return items;
+  const rest = items.slice(MAX_BREAKDOWN_ITEMS - 1);
+  return [
+    ...items.slice(0, MAX_BREAKDOWN_ITEMS - 1),
+    { name: `Lainnya (${rest.length} komponen)`, value: rest.reduce((sum, item) => sum + item.value, 0) },
+  ];
 };
 
-/**
- * Every underscore-format period ("YYYY_MM") this dashboard's cumulative
- * trend covers: the fixed window since payroll went live (2026-06) through
- * the current month, plus any period a slip or the current selection reaches
- * outside that window. `periodAggregates` and the Pekarya preview prefetch
- * both call this so the two can never cover a different set of periods.
- */
-function computePayrollPeriodRange(
-  slips: readonly { period?: string; id?: string }[],
-  selectedPeriod: string,
-): string[] {
-  const startYear = 2026;
-  const startMonth = 6;
+/** A `YYYY` selection is a whole year; `YYYY_MM` is one month. */
+const isYearSelection = (selection: string) => /^\d{4}$/.test(selection);
+
+const formatSelectionLabel = (selection: string): string =>
+  isYearSelection(selection) ? `Tahun ${selection}` : formatPeriodLabel(selection);
+
+const getCurrentPeriod = (): string => {
   const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth() + 1;
-  const endYear = Math.max(startYear, currentYear);
-  const endMonth = currentYear === startYear
-    ? Math.max(startMonth, currentMonth)
-    : currentMonth;
+  return `${now.getFullYear()}_${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
 
-  const periods = new Set<string>();
-  for (let year = startYear; year <= endYear; year++) {
-    const firstMonth = year === startYear ? startMonth : 1;
-    const lastMonth = year === endYear ? endMonth : 12;
-    for (let month = firstMonth; month <= lastMonth; month++) {
-      periods.add(`${year}_${String(month).padStart(2, '0')}`);
-    }
-  }
+/** Percentage change, or null when there is nothing meaningful to compare with. */
+const percentChange = (current: number, previous: number): number | null => {
+  if (previous === 0) return current > 0 ? null : 0;
+  return ((current - previous) / previous) * 100;
+};
 
-  slips.forEach((slip) => {
-    const period = slip.period || slip.id?.substring(0, 7);
-    if (period && period >= '2026_06') periods.add(period);
-  });
-  if (selectedPeriod && selectedPeriod >= '2026_06') periods.add(selectedPeriod);
+const DELTA_TONES = {
+  good: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  bad: 'bg-rose-50 text-rose-700 border-rose-200',
+};
 
-  return Array.from(periods).sort();
+interface DeltaBadgeProps {
+  /** Undefined while the comparison month is still loading. */
+  change: number | null | undefined;
+  hasComparison: boolean;
+  isYear: boolean;
+  /** Money paid out and staff read as good when they rise; potongan and tax do not. */
+  riseIsGood: boolean;
 }
 
-const createEmptyPeriodAggregate = (period: string): PeriodAggregate => ({
-  period,
-  label: formatPeriodLabel(period),
-  totalGross: 0,
-  totalDeductions: 0,
-  totalTax: 0,
-  totalNet: 0,
-  totalTaxedCount: 0,
-  loyalisGross: 0,
-  loyalisDeductions: 0,
-  loyalisTax: 0,
-  loyalisNet: 0,
-  loyalisCount: 0,
-  confirmedLoyalisCount: 0,
-  loyalisTaxedCount: 0,
-  pekaryaGross: 0,
-  pekaryaDeductions: 0,
-  pekaryaTax: 0,
-  pekaryaNet: 0,
-  pekaryaCount: 0,
-  confirmedPekaryaCount: 0,
-  pekaryaTaxedCount: 0,
-  totalSlipsCount: 0,
-  confirmedSlipsCount: 0,
-  deductionsBreakdown: {},
-  loyalisDeductionsBreakdown: {},
-  pekaryaDeductionsBreakdown: {},
-  earningsBreakdown: {},
-  loyalisEarningsBreakdown: {},
-  pekaryaEarningsBreakdown: {},
-});
+const DeltaBadge: React.FC<DeltaBadgeProps> = ({ change, hasComparison, isYear, riseIsGood }) => {
+  if (change === undefined) {
+    return <span className="h-5 w-20 animate-pulse rounded-sm bg-slate-200/70" aria-label="Memuat perbandingan" />;
+  }
+  if (!hasComparison) {
+    return (
+      <span className="text-slate-400 text-xs font-medium">
+        {isYear ? 'Tahun pertama data' : 'Bulan pertama data'}
+      </span>
+    );
+  }
+  if (change === null) {
+    return (
+      <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 rounded-sm py-0.5 px-2 text-xs font-semibold">
+        Baru periode ini
+      </Badge>
+    );
+  }
+  const unit = isYear ? 'YoY' : 'MoM';
+  if (change === 0) {
+    return (
+      <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200 rounded-sm py-0.5 px-2 text-xs font-semibold">
+        0% {unit}
+      </Badge>
+    );
+  }
+  const Icon = change > 0 ? TrendingUp : TrendingDown;
+  return (
+    <Badge
+      variant="outline"
+      className={`${DELTA_TONES[(change > 0) === riseIsGood ? 'good' : 'bad']} rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold`}
+    >
+      <Icon className="w-3.5 h-3.5" />
+      {Math.abs(change).toFixed(1)}% {unit}
+    </Badge>
+  );
+};
 
 interface EarningShareSectionProps {
   title: string;
@@ -664,12 +633,7 @@ export default function TreasuryDashboard() {
   // Component states
   const [mounted, setMounted] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [dataLoading, setDataLoading] = useState(true);
-  const [slips, setSlips] = useState<any[]>([]);
-  const [payrollPeriods, setPayrollPeriods] = useState<Record<string, DashboardPayrollPeriod>>({});
-  const [dashboardDataError, setDashboardDataError] = useState<string | null>(null);
-  const [periodInputsLoading, setPeriodInputsLoading] = useState(true);
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('');
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(getCurrentPeriod);
   const [filterCollar, setFilterCollar] = useState<'semua' | 'pekarya' | 'loyalis'>('semua');
   const [selectedTrendMetric, setSelectedTrendMetric] = useState<PayrollTrendMetric>('gross');
   const [deductionsView, setDeductionsView] = useState<'treemap' | 'pie' | 'bar'>('treemap');
@@ -680,10 +644,6 @@ export default function TreasuryDashboard() {
   const [shareOfEarningView, setShareOfEarningView] = useState<'treemap' | 'bar' | 'pie'>('treemap');
   const [animateShareOfEarningListBars, setAnimateShareOfEarningListBars] = useState(false);
   const [selectedShareGroup, setSelectedShareGroup] = useState<{ type: 'loyalis' | 'pekarya'; name: string } | null>(null);
-
-  // Period-specific payroll inputs are cached for every report period so the
-  // cumulative trend uses the same fallback calculations as the payroll page.
-  const [periodDataByPeriod, setPeriodDataByPeriod] = useState<Record<string, DashboardPeriodData>>({});
 
   // Hydration prevention & starting animation trigger on mount
   useEffect(() => {
@@ -745,151 +705,55 @@ export default function TreasuryDashboard() {
     setSelectedShareGroup(null);
   }, [filterCollar, selectedPeriod]);
 
-  // Fetch slips data on mount (employees list is provided by layout context)
-  useEffect(() => {
-    if (!profile || !canVerifyPayroll(profile.role)) return;
+  // Settled months (imported or closed) arrive already added up from the server.
+  // Only open months are calculated here, so only their slips and inputs load.
+  const queryClient = useQueryClient();
+  const canView = Boolean(profile && canVerifyPayroll(profile.role));
+  const currentPeriod = getCurrentPeriod();
 
-    const fetchSlips = async () => {
-      try {
-        setDataLoading(true);
-        const [slipSnap, periodSnap] = await Promise.all([
-          getDocs(collection(db, 'PayrollSlipStates')),
-          getDocs(collection(db, 'PayrollPeriods')),
-        ]);
-        const slipData = slipSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setSlips(slipData);
-        setPayrollPeriods(Object.fromEntries(periodSnap.docs.map(doc => [doc.id.replace('-', '_'), doc.data()])));
-      } catch (err) {
-        console.error('Error fetching dashboard slips data:', err);
-        setDashboardDataError('Data slip atau daftar pegawai periode belum dapat dimuat. Muat ulang halaman untuk mencoba kembali.');
-      } finally {
-        setDataLoading(false);
-      }
-    };
+  const periodsQuery = useDashboardPayrollPeriods(canView);
+  const payrollPeriods = periodsQuery.data;
+  const settledKey = useMemo(() => Object.keys(payrollPeriods ?? {})
+    .filter(period => isSettledPayrollPeriod(period, payrollPeriods?.[period]))
+    .sort()
+    .join(','), [payrollPeriods]);
+  const historyQuery = useDashboardHistory(settledKey, canView && !!payrollPeriods);
+  const history = historyQuery.data;
 
-    fetchSlips();
-  }, [profile]);
+  const firstOpenPeriod = useMemo(() => payrollPeriodsThrough(currentPeriod)
+    .find(period => !isSettledPayrollPeriod(period, payrollPeriods?.[period])) ?? nextPayrollPeriod(currentPeriod),
+  [currentPeriod, payrollPeriods]);
+  const liveQuery = useDashboardLiveInputs(firstOpenPeriod, canView && !!payrollPeriods);
+  const liveInputs = liveQuery.data;
 
-  // Load all period-specific payroll inputs. The payroll page rebuilds missing
-  // slips from these inputs, so the dashboard must retain them for historical
-  // periods as well as the currently selected period.
-  useEffect(() => {
-    if (!profile || !canVerifyPayroll(profile.role)) return;
+  // January 2026 through this month, plus any later month that already has slips.
+  const sortedPeriods = useMemo(() => [...new Set([
+    ...payrollPeriodsThrough(currentPeriod),
+    ...Object.keys(liveInputs?.slips ?? {}).filter(period => period > currentPeriod),
+  ])].sort(), [currentPeriod, liveInputs]);
+  const isOpenPeriod = useCallback(
+    (period: string) => !isSettledPayrollPeriod(period, payrollPeriods?.[period]),
+    [payrollPeriods],
+  );
 
-    let cancelled = false;
-
-    const fetchPeriodData = async () => {
-      try {
-        const [uraianSnapshot, presenceSnapshot, vakasiSnapshot] = await Promise.all([
-          getDocs(collection(db, 'UraianGaji')),
-          getDocs(collection(db, 'LoyalisPresence')),
-          getDocs(collection(db, 'VakasiTambahan')),
-        ]);
-
-        const nextPeriodData: Record<string, DashboardPeriodData> = {};
-        const getPeriodData = (period: string): DashboardPeriodData => {
-          if (!nextPeriodData[period]) {
-            nextPeriodData[period] = {
-              uraianMap: {},
-              loyalisPresenceData: null,
-              vakasiTambahanMap: {},
-              vakasiTambahanListMap: {},
-              vakasiEvents: [],
-            };
-          }
-          return nextPeriodData[period];
-        };
-
-        uraianSnapshot.docs.forEach(d => {
-          const period = d.id.substring(0, 7);
-          if (!/^\d{4}_\d{2}$/.test(period)) return;
-          getPeriodData(period).uraianMap[d.id] = d.data();
-        });
-
-        presenceSnapshot.docs.forEach(d => {
-          if (!/^\d{4}_\d{2}$/.test(d.id)) return;
-          getPeriodData(d.id).loyalisPresenceData = d.data();
-        });
-
-        vakasiSnapshot.docs.forEach(d => {
-          const data = d.data();
-          if (!data.period || !isPayableVakasiTambahan(data)) return;
-          const period = String(data.period).replace('-', '_');
-          if (!/^\d{4}_\d{2}$/.test(period)) return;
-
-          const periodData = getPeriodData(period);
-          const workers = data.eventWorkers || {};
-          let hasLoyalisRecipient = false;
-          Object.entries(workers).forEach(([employeeId, worker]: [string, any]) => {
-            if (vakasiWorkerCollection(worker) !== 'Employees_Loyalis') return;
-            hasLoyalisRecipient = true;
-            periodData.vakasiTambahanMap[employeeId] =
-              (periodData.vakasiTambahanMap[employeeId] || 0) + (worker.payGiven || 0);
-            if (!periodData.vakasiTambahanListMap[employeeId]) {
-              periodData.vakasiTambahanListMap[employeeId] = [];
-            }
-            periodData.vakasiTambahanListMap[employeeId].push({
-              eventName: data.eventName || '',
-              payGiven: worker.payGiven || 0,
-              isEndOfMonth: !!data.isEndOfMonth,
-            });
-          });
-          if (hasLoyalisRecipient && data.eventName) {
-            periodData.vakasiEvents.push(data.eventName);
-          }
-        });
-
-        if (!cancelled) setPeriodDataByPeriod(nextPeriodData);
-      } catch (err) {
-        console.error('Error fetching dashboard period data:', err);
-        if (!cancelled) setDashboardDataError('Rincian perhitungan periode belum dapat dimuat. Muat ulang halaman untuk mencoba kembali.');
-      } finally {
-        if (!cancelled) setPeriodInputsLoading(false);
-      }
-    };
-
-    fetchPeriodData();
-    return () => {
-      cancelled = true;
-    };
-  }, [profile]);
-
-  // Slips index by period -> employeeId
-  const slipsByPeriod = useMemo(() => {
-    const map: Record<string, Record<string, any>> = {};
-    slips.forEach((slip) => {
-      const period = slip.period || slip.id?.substring(0, 7);
-      if (!period) return;
-      const employeeId = slip.employeeId || slip.id?.substring(period.length + 1);
-      if (!employeeId) return;
-      if (!map[period]) map[period] = {};
-      map[period][employeeId] = slip;
-    });
-    return map;
-  }, [slips]);
-
-  const periodRosters = useMemo(() => Object.fromEntries(
-    computePayrollPeriodRange(slips, selectedPeriod).map(period => [period, resolveDashboardPeriodRoster({
+  const liveRosters = useMemo(() => {
+    if (contextLoading || !liveInputs) return {};
+    return Object.fromEntries(sortedPeriods.filter(isOpenPeriod).map(period => [period, resolveDashboardPeriodRoster({
       period,
-      periodData: payrollPeriods[period],
+      periodData: payrollPeriods?.[period],
       loyalisEmployees: employeesLoyalis,
       blueEmployees: employeesBlueCollar,
-      slips: slipsByPeriod[period] || {},
-    })]),
-  ), [slips, selectedPeriod, payrollPeriods, employeesLoyalis, employeesBlueCollar, slipsByPeriod]);
+      slips: liveInputs.slips[period] || {},
+    })]));
+  }, [contextLoading, liveInputs, sortedPeriods, isOpenPeriod, payrollPeriods, employeesLoyalis, employeesBlueCollar]);
 
-  const periodRosterFailures = Object.entries(periodRosters).filter(([, roster]) => roster.issues.length > 0);
-
-  // Which periods actually need the server-side Pekarya live calculation?
-  // Historical periods where all active Pekarya staff already have saved slips
-  // in PayrollSlipStates use their saved records directly and do not need
-  // expensive multi-collection server preview queries.
-  const periodsNeedingPreview = useMemo(() => {
-    if (dataLoading || contextLoading) return [];
-    return Object.entries(periodRosters).filter(([, roster]) => !roster.closed && roster.members.some(
+  // Open months where a Pekarya has no saved slip yet need the server-side
+  // Pekarya calculation; everyone else is read from their saved slip.
+  const periodsNeedingPreview = useMemo(() => Object.entries(liveRosters)
+    .filter(([, roster]) => roster.members.some(
       member => member.collar === 'pekarya' && !Array.isArray(member.slip?.earnings),
-    )).map(([period]) => period);
-  }, [dataLoading, contextLoading, periodRosters]);
+    ))
+    .map(([period]) => period), [liveRosters]);
 
   // The shared Pekarya earnings preview (matrix-sourced Gaji Pokok, approved
   // activity/event SPJ, published-or-estimated attendance) — loaded only
@@ -929,7 +793,7 @@ export default function TreasuryDashboard() {
   >((errors, period) => {
     const previews = pekaryaPreviewsByPeriod[period];
     if (!previews) return errors;
-    const missingCount = periodRosters[period].members.filter(
+    const missingCount = liveRosters[period].members.filter(
       member => member.collar === 'pekarya' &&
         !Array.isArray(member.slip?.earnings) && !previews[member.employee.id],
     ).length;
@@ -1016,19 +880,15 @@ export default function TreasuryDashboard() {
     });
   }, [pendingPeriods, profile, pekaryaPreviewsLoading]);
 
-  // An explicit refresh drops every cached period, not just the selected one:
-  // the cumulative trend reads previews across the whole period range, so a
-  // stale entry behind the current selection would survive an otherwise
-  // deliberate "reload the numbers" action.
-  const handleRefreshPreviews = useCallback(() => {
+  // An explicit refresh drops every cached figure, not just the selected
+  // period's: the trend and the yearly view read the whole range.
+  const handleRefresh = useCallback(() => {
     pekaryaSessionCache.clear();
     inFlightFetches.current.clear();
     setPekaryaPreviewsByPeriod({});
     setPekaryaPreviewErrorsByPeriod({});
-  }, []);
-
-  const selectedPeriodData = periodDataByPeriod[selectedPeriod] || EMPTY_PERIOD_DATA;
-  const selectedPeriodVakasiEvents = selectedPeriodData.vakasiEvents;
+    void queryClient.invalidateQueries({ queryKey: dashboardPayrollKeys.all });
+  }, [queryClient]);
 
   // Master Active Counts
   const activeStaffCounts = useMemo(() => {
@@ -1047,144 +907,99 @@ export default function TreasuryDashboard() {
     };
   }, [employeesLoyalis, employeesBlueCollar]);
 
-  // Aggregate the same employee-level values that the payroll page displays.
-  // Missing slips are rebuilt for every period, not only for selectedPeriod.
-  const periodAggregates = useMemo(() => {
-    const aggregates: Record<string, PeriodAggregate> = {};
-    Object.keys(periodRosters).forEach((period) => {
-      aggregates[period] = createEmptyPeriodAggregate(period);
-    });
-
-    const addEmployeeToAggregate = (
-      aggregate: PeriodAggregate,
-      employee: any,
-      collar: 'loyalis' | 'pekarya',
-      slip: any | undefined,
-    ) => {
-      const [year, month] = aggregate.period.split('_').map(Number);
-      const periodData = periodDataByPeriod[aggregate.period] || EMPTY_PERIOD_DATA;
-      const inputs: DashboardPeriodInputs = {
-        targetDate: new Date(year, month - 1, 1),
-        isClosed: periodRosters[aggregate.period]?.closed,
-        salaryMatrix: collar === 'loyalis' ? salaryMatrixWhite : salaryMatrixBlue,
-        uraianMap: periodData.uraianMap,
-        vakasiTambahanMap: periodData.vakasiTambahanMap,
-        vakasiTambahanListMap: periodData.vakasiTambahanListMap,
-        functionalAllowanceMap,
-        kepangkatanAllowanceMap,
-        koperasiDeductions,
-        koperasiSavings,
-        loyalisPresenceData: periodData.loyalisPresenceData,
-        pekaryaPreviews: pekaryaPreviewsByPeriod[aggregate.period],
-      };
-      const data = buildDashboardSlipData(employee, collar, slip, inputs);
-      const gross = sumSlipFields(data.earnings);
-      const deductions = sumSlipFields(data.deductions);
-      // "Kas ditransfer ke pegawai" has to be net of income tax too, so the
-      // tax category is subtracted here alongside potongan.
-      const tax = sumSlipFields(data.taxes);
-      const net = gross - deductions - tax;
-
-      aggregate.totalGross += gross;
-      aggregate.totalDeductions += deductions;
-      aggregate.totalTax += tax;
-      aggregate.totalNet += net;
-      if (tax > 0) aggregate.totalTaxedCount++;
-      aggregate.totalSlipsCount++;
-      const confirmed = isImmutablePayrollStatus(slip?.status);
-      if (confirmed) aggregate.confirmedSlipsCount++;
-
-      if (collar === 'loyalis') {
-        aggregate.loyalisGross += gross;
-        aggregate.loyalisDeductions += deductions;
-        aggregate.loyalisTax += tax;
-        aggregate.loyalisNet += net;
-        aggregate.loyalisCount++;
-        if (confirmed) aggregate.confirmedLoyalisCount++;
-        if (tax > 0) aggregate.loyalisTaxedCount++;
-      } else {
-        aggregate.pekaryaGross += gross;
-        aggregate.pekaryaDeductions += deductions;
-        aggregate.pekaryaTax += tax;
-        aggregate.pekaryaNet += net;
-        aggregate.pekaryaCount++;
-        if (confirmed) aggregate.confirmedPekaryaCount++;
-        if (tax > 0) aggregate.pekaryaTaxedCount++;
-      }
-
-      data.deductions.forEach(field => {
-        const label = field.label || 'Lain-lain';
-        aggregate.deductionsBreakdown[label] =
-          (aggregate.deductionsBreakdown[label] || 0) + (field.amount || 0);
-        const breakdown = collar === 'loyalis'
-          ? aggregate.loyalisDeductionsBreakdown
-          : aggregate.pekaryaDeductionsBreakdown;
-        breakdown[label] = (breakdown[label] || 0) + (field.amount || 0);
+  // Open months use the same employee-level values as the payroll page.
+  const liveSummaries = useMemo(() => {
+    const summaries: Record<string, DashboardPeriodSummary> = {};
+    if (!liveInputs || pekaryaPreviewsBusy) return summaries;
+    Object.entries(liveRosters).forEach(([period, roster]) => {
+      const [year, month] = period.split('_').map(Number);
+      const vakasi = liveInputs.vakasi[period];
+      summaries[period] = summarizeDashboardPeriod({
+        period,
+        roster,
+        vakasiEvents: vakasi?.vakasiEvents ?? [],
+        slipDataFor: member => buildDashboardSlipData(member.employee, member.collar, member.slip, {
+          targetDate: new Date(year, month - 1, 1),
+          isClosed: false,
+          salaryMatrix: member.collar === 'loyalis' ? salaryMatrixWhite : salaryMatrixBlue,
+          uraianMap: liveInputs.uraian,
+          vakasiTambahanMap: vakasi?.vakasiTambahanMap ?? {},
+          vakasiTambahanListMap: vakasi?.vakasiTambahanListMap ?? {},
+          functionalAllowanceMap,
+          kepangkatanAllowanceMap,
+          koperasiDeductions,
+          koperasiSavings,
+          loyalisPresenceData: liveInputs.presence[period] ?? null,
+          pekaryaPreviews: pekaryaPreviewsByPeriod[period],
+        }),
       });
-
-      data.earnings.forEach(field => {
-        const label = field.label || 'Lain-lain';
-        aggregate.earningsBreakdown[label] =
-          (aggregate.earningsBreakdown[label] || 0) + (field.amount || 0);
-        const breakdown = collar === 'loyalis'
-          ? aggregate.loyalisEarningsBreakdown
-          : aggregate.pekaryaEarningsBreakdown;
-        breakdown[label] = (breakdown[label] || 0) + (field.amount || 0);
-      });
-    };
-
-    Object.entries(aggregates).forEach(([period, aggregate]) => {
-      periodRosters[period].members.forEach(member => addEmployeeToAggregate(
-        aggregate, member.employee, member.collar, member.slip,
-      ));
     });
-
-    return aggregates;
+    return summaries;
   }, [
+    liveInputs,
+    liveRosters,
+    pekaryaPreviewsBusy,
+    pekaryaPreviewsByPeriod,
     salaryMatrixBlue,
     salaryMatrixWhite,
     functionalAllowanceMap,
     kepangkatanAllowanceMap,
     koperasiDeductions,
     koperasiSavings,
-    periodDataByPeriod,
-    pekaryaPreviewsByPeriod,
-    periodRosters,
   ]);
 
-  // Sorted Periods list
-  const sortedPeriods = useMemo(() => {
-    return Object.keys(periodAggregates).sort();
-  }, [periodAggregates]);
+  const summaries = useMemo<Record<string, DashboardPeriodSummary>>(
+    () => ({ ...history, ...liveSummaries }),
+    [history, liveSummaries],
+  );
+  const periodRosterFailures = Object.values(summaries)
+    .filter(summary => summary.issues.length > 0)
+    .sort((left, right) => left.period.localeCompare(right.period));
+  const isRefreshing = periodsQuery.isFetching || historyQuery.isFetching || liveQuery.isFetching || pekaryaPreviewsBusy;
+  // A settled month the server knows nothing about must not pass as Rp 0.
+  const missingSettledPeriods = history && !isRefreshing
+    ? sortedPeriods.filter(period => !isOpenPeriod(period) && !history[period])
+    : [];
+  const dashboardDataError = periodsQuery.isError || historyQuery.isError || liveQuery.isError
+    ? 'Data slip atau rincian perhitungan periode belum dapat dimuat. Tekan tombol segarkan untuk mencoba kembali.'
+    : missingSettledPeriods.length > 0
+      ? `Slip tersimpan tidak ditemukan untuk ${missingSettledPeriods.map(formatPeriodLabel).join(', ')}.`
+      : null;
 
-  const payrollTrendData = useMemo(() => sortedPeriods.map((period) => {
-    const aggregate = periodAggregates[period];
-    if (filterCollar === 'loyalis') {
-      return {
-        label: aggregate.label,
-        gross: aggregate.loyalisGross,
-        deductions: aggregate.loyalisDeductions,
-        net: aggregate.loyalisNet,
-        staff: aggregate.loyalisCount,
-      };
-    }
-    if (filterCollar === 'pekarya') {
-      return {
-        label: aggregate.label,
-        gross: aggregate.pekaryaGross,
-        deductions: aggregate.pekaryaDeductions,
-        net: aggregate.pekaryaNet,
-        staff: aggregate.pekaryaCount,
-      };
-    }
+  const collarFilter = filterCollar === 'semua' ? undefined : filterCollar;
+
+  // The trend and the yearly view cover the same months, so the points on the
+  // chart add up to the yearly card.
+  const trendPeriods = useMemo(
+    () => sortedPeriods.filter(period => period <= currentPeriod),
+    [sortedPeriods, currentPeriod],
+  );
+  const availableYears = useMemo(
+    () => [...new Set(trendPeriods.map(period => period.slice(0, 4)))].sort().reverse(),
+    [trendPeriods],
+  );
+  const isYear = isYearSelection(selectedPeriod);
+  const selectedMonths = useMemo(
+    () => isYear ? trendPeriods.filter(period => period.startsWith(`${selectedPeriod}_`)) : [selectedPeriod],
+    [isYear, selectedPeriod, trendPeriods],
+  );
+
+  // A month is shown as soon as its own figures are in; the year and the trend
+  // wait for every month they add up.
+  const isPeriodReady = (period: string) => period in summaries;
+  const selectionReady = !!payrollPeriods && selectedMonths.every(isPeriodReady);
+  const trendReady = !!payrollPeriods && trendPeriods.every(isPeriodReady);
+
+  const payrollTrendData = useMemo(() => trendPeriods.filter(period => summaries[period]).map(period => {
+    const totals = combineDashboardSummaries([summaries[period]], { collar: collarFilter });
     return {
-      label: aggregate.label,
-      gross: aggregate.totalGross,
-      deductions: aggregate.totalDeductions,
-      net: aggregate.totalNet,
-      staff: aggregate.totalSlipsCount,
+      label: formatPeriodLabel(period),
+      gross: totals.gross,
+      deductions: totals.deductions,
+      net: totals.net,
+      staff: totals.employeeCount,
     };
-  }), [sortedPeriods, periodAggregates, filterCollar]);
+  }), [trendPeriods, summaries, collarFilter]);
 
   const trendCardClassName = (metric: PayrollTrendMetric) =>
     `group w-full cursor-pointer bg-white/60 backdrop-blur-md p-5 rounded-md border shadow-sm text-left hover:border-indigo-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
@@ -1193,393 +1008,57 @@ export default function TreasuryDashboard() {
         : 'border-slate-200/50'
     }`;
 
-  // Initialize selectedPeriod once data is loaded
-  useEffect(() => {
-    if (sortedPeriods.length > 0 && !selectedPeriod) {
-      setSelectedPeriod(sortedPeriods[sortedPeriods.length - 1]);
-    }
-  }, [sortedPeriods, selectedPeriod]);
+  const selectedSummaries = useMemo(
+    () => selectedMonths.map(period => summaries[period]).filter(Boolean),
+    [selectedMonths, summaries],
+  );
+  const totals = useMemo(
+    () => combineDashboardSummaries(selectedSummaries, { collar: collarFilter }),
+    [selectedSummaries, collarFilter],
+  );
+  const filteredActiveCount = activeStaffCounts[filterCollar === 'semua' ? 'total' : filterCollar];
 
-  // Selected period data
-  const currentPeriodData = useMemo(() => {
-    return periodAggregates[selectedPeriod] || null;
-  }, [periodAggregates, selectedPeriod]);
-
-  // Filtered metrics based on selected filterCollar
-  const {
-    filteredGross,
-    filteredDeductions,
-    filteredTax,
-    filteredNet,
-    filteredTaxedCount,
-    filteredCount,
-    filteredConfirmedCount,
-    filteredActiveCount,
-  } = useMemo(() => {
-    if (!currentPeriodData) {
-      return {
-        filteredGross: 0,
-        filteredDeductions: 0,
-        filteredTax: 0,
-        filteredNet: 0,
-        filteredTaxedCount: 0,
-        filteredCount: 0,
-        filteredConfirmedCount: 0,
-        filteredActiveCount: activeStaffCounts.total,
-      };
-    }
-    if (filterCollar === 'loyalis') {
-      return {
-        filteredGross: currentPeriodData.loyalisGross,
-        filteredDeductions: currentPeriodData.loyalisDeductions,
-        filteredTax: currentPeriodData.loyalisTax,
-        filteredNet: currentPeriodData.loyalisNet,
-        filteredTaxedCount: currentPeriodData.loyalisTaxedCount,
-        filteredCount: currentPeriodData.loyalisCount,
-        filteredConfirmedCount: currentPeriodData.confirmedLoyalisCount,
-        filteredActiveCount: activeStaffCounts.loyalis,
-      };
-    } else if (filterCollar === 'pekarya') {
-      return {
-        filteredGross: currentPeriodData.pekaryaGross,
-        filteredDeductions: currentPeriodData.pekaryaDeductions,
-        filteredTax: currentPeriodData.pekaryaTax,
-        filteredNet: currentPeriodData.pekaryaNet,
-        filteredTaxedCount: currentPeriodData.pekaryaTaxedCount,
-        filteredCount: currentPeriodData.pekaryaCount,
-        filteredConfirmedCount: currentPeriodData.confirmedPekaryaCount,
-        filteredActiveCount: activeStaffCounts.pekarya,
-      };
-    } else {
-      return {
-        filteredGross: currentPeriodData.totalGross,
-        filteredDeductions: currentPeriodData.totalDeductions,
-        filteredTax: currentPeriodData.totalTax,
-        filteredNet: currentPeriodData.totalNet,
-        filteredTaxedCount: currentPeriodData.totalTaxedCount,
-        filteredCount: currentPeriodData.totalSlipsCount,
-        filteredConfirmedCount: currentPeriodData.confirmedSlipsCount,
-        filteredActiveCount: activeStaffCounts.total,
-      };
-    }
-  }, [filterCollar, currentPeriodData, activeStaffCounts]);
-
-  // Month-over-Month Delta Calculations
+  // Change against the previous month, or against the same months a year earlier.
+  const comparisonPeriods = useMemo(
+    () => dashboardComparisonPeriods(selectedMonths, isYear, sortedPeriods),
+    [selectedMonths, isYear, sortedPeriods],
+  );
   const deltas = useMemo(() => {
-    if (!selectedPeriod || sortedPeriods.length < 2) return null;
-    const currentIndex = sortedPeriods.indexOf(selectedPeriod);
-    if (currentIndex <= 0) return null; // No previous month available in dataset
-
-    const prevPeriod = sortedPeriods[currentIndex - 1];
-    const currAgg = periodAggregates[selectedPeriod];
-    const prevAgg = periodAggregates[prevPeriod];
-
-    if (!currAgg || !prevAgg) return null;
-
-    const calcPct = (curr: number, prev: number) => {
-      if (prev === 0) return 0;
-      return ((curr - prev) / prev) * 100;
-    };
-    // A first non-zero tax month has no meaningful percentage comparison.
-    // Keep it distinct from a genuine 0% month-over-month change.
-    const calcTaxPct = (curr: number, prev: number): number | null => {
-      if (prev === 0 && curr > 0) return null;
-      return calcPct(curr, prev);
-    };
-
-    if (filterCollar === 'loyalis') {
-      return {
-        gross: calcPct(currAgg.loyalisGross, prevAgg.loyalisGross),
-        deductions: calcPct(currAgg.loyalisDeductions, prevAgg.loyalisDeductions),
-        tax: calcTaxPct(currAgg.loyalisTax, prevAgg.loyalisTax),
-        net: calcPct(currAgg.loyalisNet, prevAgg.loyalisNet),
-        staff: calcPct(currAgg.loyalisCount, prevAgg.loyalisCount),
-      };
-    } else if (filterCollar === 'pekarya') {
-      return {
-        gross: calcPct(currAgg.pekaryaGross, prevAgg.pekaryaGross),
-        deductions: calcPct(currAgg.pekaryaDeductions, prevAgg.pekaryaDeductions),
-        tax: calcTaxPct(currAgg.pekaryaTax, prevAgg.pekaryaTax),
-        net: calcPct(currAgg.pekaryaNet, prevAgg.pekaryaNet),
-        staff: calcPct(currAgg.pekaryaCount, prevAgg.pekaryaCount),
-      };
-    } else {
-      return {
-        gross: calcPct(currAgg.totalGross, prevAgg.totalGross),
-        deductions: calcPct(currAgg.totalDeductions, prevAgg.totalDeductions),
-        tax: calcTaxPct(currAgg.totalTax, prevAgg.totalTax),
-        net: calcPct(currAgg.totalNet, prevAgg.totalNet),
-        staff: calcPct(currAgg.totalSlipsCount, prevAgg.totalSlipsCount),
-      };
-    }
-  }, [selectedPeriod, sortedPeriods, periodAggregates, filterCollar]);
-
-  // Selected Period Share of Earning Data
-  const shareOfEarningData = useMemo(() => {
-    if (!selectedPeriod) {
-      return {
-        loyalis: [],
-        pekarya: [],
-        combined: [],
-        totalLoyalisGross: 0,
-        totalPekaryaGross: 0,
-        totalCombinedGross: 0,
-      };
-    }
-
-    const periodData = periodDataByPeriod[selectedPeriod] || EMPTY_PERIOD_DATA;
-    const selectedPeriodSlipsMap: Record<string, any> = {};
-    slips.forEach(slip => {
-      const period = slip.period || slip.id?.substring(0, 7);
-      const employeeId = slip.employeeId || slip.id?.substring((period || '').length + 1);
-      if (period === selectedPeriod && employeeId) {
-        selectedPeriodSlipsMap[employeeId] = slip;
-      }
-    });
-
-    const [year, month] = selectedPeriod.split('_').map(Number);
-    const targetDate = new Date(year, month - 1, 1);
-    const loyalisMap: Record<string, number> = {};
-    const pekaryaMap: Record<string, number> = {};
-    let totalLoyalisGross = 0;
-    let totalPekaryaGross = 0;
-
-    const getData = (employee: any, collar: 'loyalis' | 'pekarya') => buildDashboardSlipData(
-      employee,
-      collar,
-      selectedPeriodSlipsMap[employee.id],
-      {
-        targetDate,
-        isClosed: periodRosters[selectedPeriod]?.closed,
-        salaryMatrix: collar === 'loyalis' ? salaryMatrixWhite : salaryMatrixBlue,
-        uraianMap: periodData.uraianMap,
-        vakasiTambahanMap: periodData.vakasiTambahanMap,
-        vakasiTambahanListMap: periodData.vakasiTambahanListMap,
-        functionalAllowanceMap,
-        kepangkatanAllowanceMap,
-        koperasiDeductions,
-        koperasiSavings,
-        loyalisPresenceData: periodData.loyalisPresenceData,
-        pekaryaPreviews: pekaryaPreviewsByPeriod[selectedPeriod],
-      },
+    if (!comparisonPeriods?.every(period => summaries[period])) return null;
+    const previous = combineDashboardSummaries(
+      comparisonPeriods.map(period => summaries[period]),
+      { collar: collarFilter },
     );
-
-    periodRosters[selectedPeriod]?.members
-      .filter(member => member.collar === 'loyalis')
-      .forEach(({ employee }) => {
-        const gross = sumSlipFields(getData(employee, 'loyalis').earnings);
-        const department = employee.employment_profile?.department_unit || 'LAIN-LAIN';
-        loyalisMap[department] = (loyalisMap[department] || 0) + gross;
-        totalLoyalisGross += gross;
-      });
-
-    periodRosters[selectedPeriod]?.members
-      .filter(member => member.collar === 'pekarya')
-      .forEach(({ employee }) => {
-        const gross = sumSlipFields(getData(employee, 'pekarya').earnings);
-        const category = employee.employment?.jobCategory || 'LAIN-LAIN';
-        pekaryaMap[category] = (pekaryaMap[category] || 0) + gross;
-        totalPekaryaGross += gross;
-      });
-
-    const loyalisList = Object.entries(loyalisMap)
-      .map(([name, value]) => ({
-        name,
-        value,
-        percentage: totalLoyalisGross > 0 ? (value / totalLoyalisGross) * 100 : 0,
-        type: 'loyalis' as const,
-      }))
-      .sort((a, b) => b.value - a.value);
-
-    const pekaryaList = Object.entries(pekaryaMap)
-      .map(([name, value]) => ({
-        name,
-        value,
-        percentage: totalPekaryaGross > 0 ? (value / totalPekaryaGross) * 100 : 0,
-        type: 'pekarya' as const,
-      }))
-      .sort((a, b) => b.value - a.value);
-
-    const combinedTotal = totalLoyalisGross + totalPekaryaGross;
-    const combinedList = [
-      ...Object.entries(loyalisMap).map(([name, value]) => ({
-        name,
-        value,
-        percentage: combinedTotal > 0 ? (value / combinedTotal) * 100 : 0,
-        type: 'loyalis' as const,
-      })),
-      ...Object.entries(pekaryaMap).map(([name, value]) => ({
-        name,
-        value,
-        percentage: combinedTotal > 0 ? (value / combinedTotal) * 100 : 0,
-        type: 'pekarya' as const,
-      })),
-    ].sort((a, b) => b.value - a.value);
-
     return {
-      loyalis: loyalisList,
-      pekarya: pekaryaList,
-      combined: combinedList,
-      totalLoyalisGross,
-      totalPekaryaGross,
-      totalCombinedGross: combinedTotal,
+      gross: percentChange(totals.gross, previous.gross),
+      deductions: percentChange(totals.deductions, previous.deductions),
+      tax: percentChange(totals.tax, previous.tax),
+      net: percentChange(totals.net, previous.net),
+      staff: percentChange(totals.employeeCount, previous.employeeCount),
     };
-  }, [
-    selectedPeriod,
-    slips,
-    salaryMatrixBlue,
-    salaryMatrixWhite,
-    functionalAllowanceMap,
-    kepangkatanAllowanceMap,
-    koperasiDeductions,
-    koperasiSavings,
-    periodDataByPeriod,
-    pekaryaPreviewsByPeriod,
-    periodRosters,
-  ]);
+  }, [comparisonPeriods, summaries, collarFilter, totals]);
+  const deltaProps = (metric: 'gross' | 'deductions' | 'tax' | 'net' | 'staff') => ({
+    change: comparisonPeriods ? deltas?.[metric] : null,
+    hasComparison: !!comparisonPeriods,
+    isYear,
+  });
 
-  // Selected Group Composition (Drilldown details when a share group is selected)
-  const selectedGroupComposition = useMemo(() => {
-    if (!selectedPeriod || !selectedShareGroup) return null;
+  const shareOfEarning = useMemo(
+    () => dashboardGroupShares(selectedSummaries, collarFilter),
+    [selectedSummaries, collarFilter],
+  );
 
-    const periodData = periodDataByPeriod[selectedPeriod] || EMPTY_PERIOD_DATA;
-    const selectedPeriodSlipsMap: Record<string, any> = {};
-    slips.forEach(slip => {
-      const period = slip.period || slip.id?.substring(0, 7);
-      const employeeId = slip.employeeId || slip.id?.substring((period || '').length + 1);
-      if (period === selectedPeriod && employeeId) {
-        selectedPeriodSlipsMap[employeeId] = slip;
-      }
-    });
+  // Drilldown: the breakdown cards follow the selected SatKer / category.
+  const breakdownTotals = useMemo(() => selectedShareGroup
+    ? combineDashboardSummaries(selectedSummaries, { collar: selectedShareGroup.type, group: selectedShareGroup.name })
+    : totals, [selectedSummaries, selectedShareGroup, totals]);
 
-    const [year, month] = selectedPeriod.split('_').map(Number);
-    const targetDate = new Date(year, month - 1, 1);
-    const isLoyalis = selectedShareGroup.type === 'loyalis';
-    const employees = (periodRosters[selectedPeriod]?.members || []).filter(member =>
-      member.collar === (isLoyalis ? 'loyalis' : 'pekarya') &&
-      (isLoyalis ? member.employee.employment_profile?.department_unit || 'LAIN-LAIN'
-        : member.employee.employment?.jobCategory || 'LAIN-LAIN') === selectedShareGroup.name,
-    ).map(member => member.employee);
-
-    const earningsBreakdown: Record<string, number> = {};
-    const deductionsBreakdown: Record<string, number> = {};
-    let totalGross = 0;
-    let totalDeductions = 0;
-    const collar = isLoyalis ? 'loyalis' : 'pekarya';
-
-    employees.forEach(employee => {
-      const data = buildDashboardSlipData(
-        employee,
-        collar,
-        selectedPeriodSlipsMap[employee.id],
-        {
-          targetDate,
-          isClosed: periodRosters[selectedPeriod]?.closed,
-          salaryMatrix: isLoyalis ? salaryMatrixWhite : salaryMatrixBlue,
-          uraianMap: periodData.uraianMap,
-          vakasiTambahanMap: periodData.vakasiTambahanMap,
-          vakasiTambahanListMap: periodData.vakasiTambahanListMap,
-          functionalAllowanceMap,
-          kepangkatanAllowanceMap,
-          koperasiDeductions,
-          koperasiSavings,
-          loyalisPresenceData: periodData.loyalisPresenceData,
-          pekaryaPreviews: pekaryaPreviewsByPeriod[selectedPeriod],
-        },
-      );
-      totalGross += sumSlipFields(data.earnings);
-      totalDeductions += sumSlipFields(data.deductions);
-
-      data.earnings.forEach(field => {
-        const label = field.label || 'Lain-lain';
-        earningsBreakdown[label] = (earningsBreakdown[label] || 0) + (field.amount || 0);
-      });
-      data.deductions.forEach(field => {
-        const label = field.label || 'Lain-lain';
-        deductionsBreakdown[label] = (deductionsBreakdown[label] || 0) + (field.amount || 0);
-      });
-    });
-
-    return {
-      earningsBreakdown,
-      deductionsBreakdown,
-      totalGross,
-      totalDeductions,
-    };
-  }, [
-    selectedPeriod,
-    selectedShareGroup,
-    slips,
-    salaryMatrixBlue,
-    salaryMatrixWhite,
-    functionalAllowanceMap,
-    kepangkatanAllowanceMap,
-    koperasiDeductions,
-    koperasiSavings,
-    periodDataByPeriod,
-    pekaryaPreviewsByPeriod,
-    periodRosters,
-  ]);
-
-  // Selected Period Deduction Breakdown (Sorted)
-  const sortedDeductions = useMemo(() => {
-    if (!currentPeriodData) return [];
-
-    let breakdown = currentPeriodData.deductionsBreakdown;
-    if (selectedGroupComposition) {
-      breakdown = selectedGroupComposition.deductionsBreakdown;
-    } else if (filterCollar === 'loyalis') {
-      breakdown = currentPeriodData.loyalisDeductionsBreakdown;
-    } else if (filterCollar === 'pekarya') {
-      breakdown = currentPeriodData.pekaryaDeductionsBreakdown;
-    }
-
-    return Object.entries(breakdown)
-      .map(([name, value]) => ({ name, value }))
-      .filter(item => item.value > 0)
-      .sort((a, b) => b.value - a.value);
-  }, [currentPeriodData, filterCollar, selectedGroupComposition]);
-
-  // Selected Period Earnings Breakdown (Sorted & Filtered > 0)
-  const sortedEarnings = useMemo(() => {
-    if (!currentPeriodData) return [];
-
-    let breakdown = currentPeriodData.earningsBreakdown;
-    if (selectedGroupComposition) {
-      breakdown = selectedGroupComposition.earningsBreakdown;
-    } else if (filterCollar === 'loyalis') {
-      breakdown = currentPeriodData.loyalisEarningsBreakdown;
-    } else if (filterCollar === 'pekarya') {
-      breakdown = currentPeriodData.pekaryaEarningsBreakdown;
-    }
-
-    // Consolidated mapping
-    const consolidated: Record<string, number> = {};
-    Object.entries(breakdown).forEach(([name, value]) => {
-      let label = name;
-      if (label.startsWith('Struktural:')) {
-        label = 'Tunjangan Struktural';
-      } else if (label === 'Vakasi Tambahan' || selectedPeriodVakasiEvents.includes(label)) {
-        label = 'Vakasi Tambahan';
-      }
-      consolidated[label] = (consolidated[label] || 0) + value;
-    });
-
-    return Object.entries(consolidated)
-      .map(([name, value]) => ({ name, value }))
-      .filter(item => item.value > 0)
-      .sort((a, b) => b.value - a.value);
-  }, [currentPeriodData, filterCollar, selectedPeriodVakasiEvents, selectedGroupComposition]);
-
-  const currentFilteredGross = useMemo(() => {
-    if (selectedGroupComposition) return selectedGroupComposition.totalGross;
-    return filteredGross;
-  }, [selectedGroupComposition, filteredGross]);
-
-  const currentFilteredDeductions = useMemo(() => {
-    if (selectedGroupComposition) return selectedGroupComposition.totalDeductions;
-    return filteredDeductions;
-  }, [selectedGroupComposition, filteredDeductions]);
+  const sortedDeductions = useMemo(() => sortBreakdown(breakdownTotals.deductionRows), [breakdownTotals]);
+  const sortedEarnings = useMemo(() => sortBreakdown(breakdownTotals.earnings), [breakdownTotals]);
+  const chartedDeductions = useMemo(() => largestItems(sortedDeductions), [sortedDeductions]);
+  const chartedEarnings = useMemo(() => largestItems(sortedEarnings), [sortedEarnings]);
+  const currentFilteredGross = breakdownTotals.gross;
+  const currentFilteredDeductions = breakdownTotals.deductions;
 
   // Selected Period Earnings for Pie Chart (Group < 5% into 'Lainnya')
   const pieEarningsData = useMemo(() => {
@@ -1700,25 +1179,36 @@ export default function TreasuryDashboard() {
                   <Select value={selectedPeriod} onValueChange={(val) => { if (val) setSelectedPeriod(val); }}>
                     <SelectTrigger className="border-0 bg-transparent p-0 text-sm font-bold text-indigo-600 hover:text-indigo-700 focus:ring-0 focus:ring-offset-0 h-auto cursor-pointer gap-1">
                       <SelectValue placeholder="Pilih Periode">
-                        {selectedPeriod ? formatPeriodLabel(selectedPeriod) : undefined}
+                        {formatSelectionLabel(selectedPeriod)}
                       </SelectValue>
                     </SelectTrigger>
-                    <SelectContent className="rounded-sm border-slate-200 shadow-md">
-                      {sortedPeriods.map(p => (
-                        <SelectItem key={p} value={p} className="cursor-pointer font-medium hover:bg-slate-50">
-                          {formatPeriodLabel(p)}
-                        </SelectItem>
-                      ))}
+                    <SelectContent className="min-w-48 rounded-sm border-slate-200 shadow-md">
+                      <SelectGroup>
+                        <SelectLabel>Tahunan</SelectLabel>
+                        {availableYears.map(year => (
+                          <SelectItem key={year} value={year} className="cursor-pointer font-medium hover:bg-slate-50">
+                            {formatSelectionLabel(year)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                      <SelectGroup>
+                        <SelectLabel>Bulanan</SelectLabel>
+                        {sortedPeriods.map(p => (
+                          <SelectItem key={p} value={p} className="cursor-pointer font-medium hover:bg-slate-50">
+                            {formatPeriodLabel(p)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
                     </SelectContent>
                   </Select>
                   <button
                     type="button"
-                    onClick={handleRefreshPreviews}
-                    disabled={pekaryaPreviewsBusy}
-                    title="Segarkan data kalkulasi periode terpilih"
+                    onClick={handleRefresh}
+                    disabled={isRefreshing}
+                    title="Segarkan data semua periode"
                     className="p-1 text-slate-400 hover:text-indigo-600 rounded-sm hover:bg-indigo-50 transition-colors disabled:opacity-40 cursor-pointer"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${pekaryaPreviewsBusy ? 'animate-spin text-indigo-600' : ''}`} />
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-indigo-600' : ''}`} />
                   </button>
                 </div>
               ) : (
@@ -1778,7 +1268,7 @@ export default function TreasuryDashboard() {
         </div>
 
         {/* Section 1.5: Period Processing Progress Info */}
-        {currentPeriodData && (
+        {selectionReady && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-x-6 gap-y-4 bg-slate-50/50 border border-slate-200/50 p-6 rounded-md">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-sm bg-indigo-50 flex items-center justify-center">
@@ -1787,7 +1277,7 @@ export default function TreasuryDashboard() {
               <div>
                 <p className="text-xs text-slate-500 font-medium">Status Konfirmasi Slip</p>
                 <p className="text-sm font-bold text-slate-800">
-                  {filteredConfirmedCount} / {filteredCount} Slip Dikonfirmasi
+                  {totals.confirmedCount} / {totals.slipCount} Slip Dikonfirmasi
                 </p>
               </div>
             </div>
@@ -1800,8 +1290,8 @@ export default function TreasuryDashboard() {
                 <div className="flex items-center justify-between">
                   <p className="text-xs text-slate-500 font-medium">Progress Penyelesaian Gaji</p>
                   <p className="text-xs font-bold text-indigo-600">
-                    {filteredCount > 0
-                      ? Math.min(100, (filteredConfirmedCount / filteredCount) * 100).toFixed(2)
+                    {totals.slipCount > 0
+                      ? Math.min(100, (totals.confirmedCount / totals.slipCount) * 100).toFixed(2)
                       : "0.00"}%
                   </p>
                 </div>
@@ -1809,7 +1299,7 @@ export default function TreasuryDashboard() {
                   <div
                     className="bg-indigo-600 h-1.5 rounded-full transition-all duration-500"
                     style={{
-                      width: `${filteredCount > 0 ? Math.min(100, (filteredConfirmedCount / filteredCount) * 100) : 0}%`
+                      width: `${totals.slipCount > 0 ? Math.min(100, (totals.confirmedCount / totals.slipCount) * 100) : 0}%`
                     }}
                   />
                 </div>
@@ -1823,24 +1313,19 @@ export default function TreasuryDashboard() {
               <div>
                 <p className="text-xs text-slate-500 font-medium">Menunggu Konfirmasi</p>
                 <p className="text-sm font-bold text-slate-800">
-                  {Math.max(0, filteredCount - filteredConfirmedCount)} Slip Gaji
+                  {Math.max(0, totals.slipCount - totals.confirmedCount)} Slip Gaji
                 </p>
               </div>
             </div>
           </div>
         )}
 
-        {contextLoading || dataLoading || periodInputsLoading || pekaryaPreviewsBusy ? (
-          <div className="h-[400px] flex flex-col items-center justify-center bg-white/40 border border-slate-200/50 rounded-md">
-            <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
-            <p className="text-slate-500 text-sm mt-3 font-medium">Sedang memproses data keuangan...</p>
-          </div>
-        ) : dashboardDataError || periodRosterFailures.length > 0 ? (
+        {dashboardDataError || periodRosterFailures.length > 0 ? (
           <div className="rounded-md border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800">
             <h3 className="font-semibold">Ringkasan Periode Belum Tersedia</h3>
             {dashboardDataError && <p className="mt-2">{dashboardDataError}</p>}
-            {periodRosterFailures.map(([period, roster]) => (
-              <p key={period} className="mt-2">{formatPeriodLabel(period)}: {roster.issues.join(' ')}</p>
+            {periodRosterFailures.map(({ period, issues }) => (
+              <p key={period} className="mt-2">{formatPeriodLabel(period)}: {issues.join(' ')}</p>
             ))}
           </div>
         ) : pekaryaPreviewFailures.length > 0 ? (
@@ -1866,13 +1351,18 @@ export default function TreasuryDashboard() {
             <Button
               type="button"
               className="mt-6 rounded-sm bg-rose-600 text-white hover:bg-rose-700"
-              onClick={handleRefreshPreviews}
+              onClick={handleRefresh}
             >
               <RefreshCw className="mr-2 h-4 w-4" />
               Coba Lagi
             </Button>
           </div>
-        ) : !currentPeriodData ? (
+        ) : !selectionReady ? (
+          <div className="h-[400px] flex flex-col items-center justify-center bg-white/40 border border-slate-200/50 rounded-md">
+            <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
+            <p className="text-slate-500 text-sm mt-3 font-medium">Sedang memproses data keuangan...</p>
+          </div>
+        ) : totals.slipCount === 0 ? (
           <div className="p-12 text-center bg-white/60 backdrop-blur-md border border-slate-200/50 rounded-md shadow-sm">
             <AlertCircle className="w-12 h-12 text-amber-500 mx-auto mb-4" />
             <h3 className="text-lg font-bold text-slate-800 mb-1">Belum Ada Data Slip Gaji</h3>
@@ -1908,30 +1398,12 @@ export default function TreasuryDashboard() {
                     <Banknote className="w-5 h-5" />
                   </div>
                 </div>
-                <div className="space-y-3">
-                  <div className="text-2xl font-black text-slate-900 tracking-tight">
-                    {formatIDR(filteredGross)}
+                <div className="@container space-y-3">
+                  <div className="text-lg @min-[13.5rem]:text-2xl font-black text-slate-900 tracking-tight whitespace-nowrap">
+                    {formatIDR(totals.gross)}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {deltas ? (
-                      deltas.gross > 0 ? (
-                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingUp className="w-3.5 h-3.5" />
-                          {deltas.gross.toFixed(1)}% MoM
-                        </Badge>
-                      ) : deltas.gross < 0 ? (
-                        <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingDown className="w-3.5 h-3.5" />
-                          {Math.abs(deltas.gross).toFixed(1)}% MoM
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200 rounded-sm py-0.5 px-2 text-xs font-semibold">
-                          0% MoM
-                        </Badge>
-                      )
-                    ) : (
-                      <span className="text-slate-400 text-xs font-medium">Bulan pertama data</span>
-                    )}
+                    <DeltaBadge {...deltaProps('gross')} riseIsGood />
                   </div>
                 </div>
               </button>
@@ -1954,30 +1426,12 @@ export default function TreasuryDashboard() {
                     <Scissors className="w-5 h-5" />
                   </div>
                 </div>
-                <div className="space-y-3">
-                  <div className="text-2xl font-black text-slate-900 tracking-tight">
-                    {formatIDR(filteredDeductions)}
+                <div className="@container space-y-3">
+                  <div className="text-lg @min-[13.5rem]:text-2xl font-black text-slate-900 tracking-tight whitespace-nowrap">
+                    {formatIDR(totals.deductions)}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {deltas ? (
-                      deltas.deductions > 0 ? (
-                        <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingUp className="w-3.5 h-3.5" />
-                          {deltas.deductions.toFixed(1)}% MoM
-                        </Badge>
-                      ) : deltas.deductions < 0 ? (
-                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingDown className="w-3.5 h-3.5" />
-                          {Math.abs(deltas.deductions).toFixed(1)}% MoM
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200 rounded-sm py-0.5 px-2 text-xs font-semibold">
-                          0% MoM
-                        </Badge>
-                      )
-                    ) : (
-                      <span className="text-slate-400 text-xs font-medium">Bulan pertama data</span>
-                    )}
+                    <DeltaBadge {...deltaProps('deductions')} riseIsGood={false} />
                   </div>
                 </div>
               </button>
@@ -1987,40 +1441,18 @@ export default function TreasuryDashboard() {
                 <div className="flex items-center justify-between mb-4">
                   <div className="space-y-0.5">
                     <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total Pajak Penghasilan</p>
-                    <p className="text-slate-400 text-[11px]">Tarif 5% • {filteredTaxedCount} pegawai</p>
+                    <p className="text-slate-400 text-[11px]">Tarif 5% • {totals.taxedCount} pegawai</p>
                   </div>
                   <div className="w-10 h-10 rounded-sm bg-amber-50 flex items-center justify-center text-amber-600 group-hover:bg-amber-100 transition-colors">
                     <Percent className="w-5 h-5" />
                   </div>
                 </div>
-                <div className="space-y-3">
-                  <div className="text-2xl font-black text-amber-600 tracking-tight">
-                    {formatIDR(filteredTax)}
+                <div className="@container space-y-3">
+                  <div className="text-lg @min-[13.5rem]:text-2xl font-black text-amber-600 tracking-tight whitespace-nowrap">
+                    {formatIDR(totals.tax)}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {deltas ? (
-                      deltas.tax === null ? (
-                        <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 rounded-sm py-0.5 px-2 text-xs font-semibold">
-                          Baru periode ini
-                        </Badge>
-                      ) : deltas.tax > 0 ? (
-                        <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingUp className="w-3.5 h-3.5" />
-                          {deltas.tax.toFixed(1)}% MoM
-                        </Badge>
-                      ) : deltas.tax < 0 ? (
-                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingDown className="w-3.5 h-3.5" />
-                          {Math.abs(deltas.tax).toFixed(1)}% MoM
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200 rounded-sm py-0.5 px-2 text-xs font-semibold">
-                          0% MoM
-                        </Badge>
-                      )
-                    ) : (
-                      <span className="text-slate-400 text-xs font-medium">Bulan pertama data</span>
-                    )}
+                    <DeltaBadge {...deltaProps('tax')} riseIsGood={false} />
                   </div>
                 </div>
               </div>
@@ -2043,30 +1475,12 @@ export default function TreasuryDashboard() {
                     <DollarSign className="w-5 h-5" />
                   </div>
                 </div>
-                <div className="space-y-3">
-                  <div className="text-2xl font-black text-indigo-600 tracking-tight">
-                    {formatIDR(filteredNet)}
+                <div className="@container space-y-3">
+                  <div className="text-lg @min-[13.5rem]:text-2xl font-black text-indigo-600 tracking-tight whitespace-nowrap">
+                    {formatIDR(totals.net)}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {deltas ? (
-                      deltas.net > 0 ? (
-                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingUp className="w-3.5 h-3.5" />
-                          {deltas.net.toFixed(1)}% MoM
-                        </Badge>
-                      ) : deltas.net < 0 ? (
-                        <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingDown className="w-3.5 h-3.5" />
-                          {Math.abs(deltas.net).toFixed(1)}% MoM
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200 rounded-sm py-0.5 px-2 text-xs font-semibold">
-                          0% MoM
-                        </Badge>
-                      )
-                    ) : (
-                      <span className="text-slate-400 text-xs font-medium">Bulan pertama data</span>
-                    )}
+                    <DeltaBadge {...deltaProps('net')} riseIsGood />
                   </div>
                 </div>
               </button>
@@ -2084,11 +1498,13 @@ export default function TreasuryDashboard() {
                   <div className="space-y-0.5">
                     <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Pegawai Terhitung</p>
                     <p className="text-slate-400 text-[11px]">
-                      {periodRosters[selectedPeriod]?.source === 'sealed_roster'
-                        ? 'Daftar pegawai saat penutupan'
-                        : periodRosters[selectedPeriod]?.source === 'saved_slips'
-                          ? 'Berdasarkan slip tersimpan'
-                          : 'Termasuk draft & pratinjau periode ini'}
+                      {isYear
+                        ? `Orang berbeda sepanjang ${selectedPeriod}`
+                        : summaries[selectedPeriod]?.source === 'sealed_roster'
+                          ? 'Daftar pegawai saat penutupan'
+                          : summaries[selectedPeriod]?.source === 'saved_slips'
+                            ? 'Berdasarkan slip tersimpan'
+                            : 'Termasuk draft & pratinjau periode ini'}
                     </p>
                   </div>
                   <div className="w-10 h-10 rounded-sm bg-slate-100 flex items-center justify-center text-slate-600 group-hover:bg-slate-200 transition-colors">
@@ -2097,28 +1513,10 @@ export default function TreasuryDashboard() {
                 </div>
                 <div className="space-y-3">
                   <div className="text-2xl font-black text-slate-900 tracking-tight">
-                    {filteredCount} <span className="text-sm font-bold text-slate-400">Pegawai</span>
+                    {totals.employeeCount} <span className="text-sm font-bold text-slate-400">Pegawai</span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {deltas ? (
-                      deltas.staff > 0 ? (
-                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingUp className="w-3.5 h-3.5" />
-                          +{deltas.staff.toFixed(1)}% MoM
-                        </Badge>
-                      ) : deltas.staff < 0 ? (
-                        <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 rounded-sm py-0.5 px-2 flex items-center gap-0.5 text-xs font-semibold">
-                          <TrendingDown className="w-3.5 h-3.5" />
-                          {deltas.staff.toFixed(1)}% MoM
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200 rounded-sm py-0.5 px-2 text-xs font-semibold">
-                          0% MoM
-                        </Badge>
-                      )
-                    ) : (
-                      <span className="text-slate-400 text-xs font-medium">Bulan pertama data</span>
-                    )}
+                    <DeltaBadge {...deltaProps('staff')} riseIsGood />
                   </div>
                 </div>
               </button>
@@ -2138,71 +1536,78 @@ export default function TreasuryDashboard() {
                   <p className="mt-1 text-xs text-slate-500">Skala menyesuaikan rentang data.</p>
                 </div>
                 <p className="text-xs text-slate-500">
-                  {payrollTrendData[0]?.label} – {payrollTrendData.at(-1)?.label}
+                  {formatPeriodLabel(trendPeriods[0])} – {formatPeriodLabel(currentPeriod)}
                 </p>
               </div>
               <div className="h-[260px] min-w-0 sm:h-[320px]">
-                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                  <LineChart
-                    key={`payroll-trend-chart-${selectedTrendMetric}`}
-                    data={payrollTrendData}
-                    accessibilityLayer
-                    margin={{ top: 12, right: 16, left: 0, bottom: 8 }}
-                  >
-                    <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 3" />
-                    <XAxis
-                      dataKey="label"
-                      tickFormatter={(label: string) => label.replace(/^(\S+) /, (month) => `${month.trim().slice(0, 3)} `)}
-                      tick={{ fill: '#64748b', fontSize: 12 }}
-                      tickLine={false}
-                      axisLine={false}
-                      tickMargin={12}
-                      minTickGap={24}
-                    />
-                    <YAxis
-                      tickFormatter={selectedTrendMetric === 'staff'
-                        ? (value: number) => value.toLocaleString('id-ID')
-                        : formatCompactIDR}
-                      allowDecimals={false}
-                      domain={selectedTrendMetric === 'staff' ? employeeCountDomain : payrollAmountDomain}
-                      tick={{ fill: '#64748b', fontSize: 12 }}
-                      tickLine={false}
-                      axisLine={false}
-                      width={76}
-                    />
-                    <Tooltip
-                      formatter={(value) => [
-                        selectedTrendMetric === 'staff'
-                          ? `${Number(value).toLocaleString('id-ID')} pegawai`
-                          : formatIDR(Number(value)),
-                        PAYROLL_TREND_METRICS[selectedTrendMetric],
-                      ]}
-                      contentStyle={{ borderRadius: 12, borderColor: '#e2e8f0', fontSize: 12 }}
-                    />
-                    <Line
-                      type="linear"
-                      dataKey={selectedTrendMetric}
-                      name={PAYROLL_TREND_METRICS[selectedTrendMetric]}
-                      stroke="#4f46e5"
-                      strokeWidth={3}
-                      dot={{ r: 4, fill: '#4f46e5', stroke: '#fff', strokeWidth: 2 }}
-                      activeDot={{ r: 6, strokeWidth: 2 }}
-                      isAnimationActive={false}
+                {!trendReady ? (
+                  <div className="flex h-full flex-col items-center justify-center" role="status">
+                    <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
+                    <p className="mt-2 text-xs font-medium text-slate-500">Memuat tren sejak {formatPeriodLabel(trendPeriods[0])}...</p>
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                    <LineChart
+                      key={`payroll-trend-chart-${selectedTrendMetric}`}
+                      data={payrollTrendData}
+                      accessibilityLayer
+                      margin={{ top: 12, right: 16, left: 0, bottom: 8 }}
                     >
-                      {selectedTrendMetric === 'staff' && (
-                        <LabelList
-                          dataKey="staff"
-                          position="top"
-                          offset={10}
-                          fill="#4f46e5"
-                          fontSize={12}
-                          fontWeight={600}
-                          formatter={(value) => Number(value).toLocaleString('id-ID')}
-                        />
-                      )}
-                    </Line>
-                  </LineChart>
-                </ResponsiveContainer>
+                      <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 3" />
+                      <XAxis
+                        dataKey="label"
+                        tickFormatter={(label: string) => label.replace(/^(\S+) /, (month) => `${month.trim().slice(0, 3)} `)}
+                        tick={{ fill: '#64748b', fontSize: 12 }}
+                        tickLine={false}
+                        axisLine={false}
+                        tickMargin={12}
+                        minTickGap={8}
+                      />
+                      <YAxis
+                        tickFormatter={selectedTrendMetric === 'staff'
+                          ? (value: number) => value.toLocaleString('id-ID')
+                          : formatCompactIDR}
+                        allowDecimals={false}
+                        domain={selectedTrendMetric === 'staff' ? employeeCountDomain : payrollAmountDomain}
+                        tick={{ fill: '#64748b', fontSize: 12 }}
+                        tickLine={false}
+                        axisLine={false}
+                        width={76}
+                      />
+                      <Tooltip
+                        formatter={(value) => [
+                          selectedTrendMetric === 'staff'
+                            ? `${Number(value).toLocaleString('id-ID')} pegawai`
+                            : formatIDR(Number(value)),
+                          PAYROLL_TREND_METRICS[selectedTrendMetric],
+                        ]}
+                        contentStyle={{ borderRadius: 12, borderColor: '#e2e8f0', fontSize: 12 }}
+                      />
+                      <Line
+                        type="linear"
+                        dataKey={selectedTrendMetric}
+                        name={PAYROLL_TREND_METRICS[selectedTrendMetric]}
+                        stroke="#4f46e5"
+                        strokeWidth={3}
+                        dot={{ r: 4, fill: '#4f46e5', stroke: '#fff', strokeWidth: 2 }}
+                        activeDot={{ r: 6, strokeWidth: 2 }}
+                        isAnimationActive={false}
+                      >
+                        {selectedTrendMetric === 'staff' && (
+                          <LabelList
+                            dataKey="staff"
+                            position="top"
+                            offset={10}
+                            fill="#4f46e5"
+                            fontSize={12}
+                            fontWeight={600}
+                            formatter={(value) => Number(value).toLocaleString('id-ID')}
+                          />
+                        )}
+                      </Line>
+                    </LineChart>
+                  </ResponsiveContainer>
+                )}
               </div>
             </section>
 
@@ -2216,7 +1621,7 @@ export default function TreasuryDashboard() {
                     </h3>
                     <div className="flex items-center gap-2 flex-wrap mt-0.5">
                       <p className="text-xs text-slate-500">
-                        Distribusi total pendapatan kotor berdasarkan Satuan Kerja (Loyalis) dan Kategori Kerja (Pekarya) pada periode {selectedPeriod ? formatPeriodLabel(selectedPeriod) : ''}
+                        Distribusi total pendapatan kotor berdasarkan Satuan Kerja (Loyalis) dan Kategori Kerja (Pekarya) pada periode {formatSelectionLabel(selectedPeriod)}
                       </p>
                       {selectedShareGroup && (
                         <Badge 
@@ -2273,8 +1678,8 @@ export default function TreasuryDashboard() {
                     <EarningShareSection
                       title="Semua Staf (Loyalis & Pekarya)"
                       subtitle="Distribusi total pendapatan kotor berdasarkan Satuan Kerja (Loyalis) dan Kategori Kerja (Pekarya)"
-                      data={shareOfEarningData.combined}
-                      totalGross={shareOfEarningData.totalCombinedGross}
+                      data={shareOfEarning}
+                      totalGross={totals.gross}
                       animateList={animateShareOfEarningListBars}
                       type="semua"
                       shareOfEarningView={shareOfEarningView}
@@ -2287,8 +1692,8 @@ export default function TreasuryDashboard() {
                     <EarningShareSection
                       title="Staf Loyalis (Per SatKer)"
                       subtitle="Distribusi total pendapatan kotor Loyalis per Satuan Kerja"
-                      data={shareOfEarningData.loyalis}
-                      totalGross={shareOfEarningData.totalLoyalisGross}
+                      data={shareOfEarning}
+                      totalGross={totals.gross}
                       animateList={animateShareOfEarningListBars}
                       type="loyalis"
                       shareOfEarningView={shareOfEarningView}
@@ -2301,8 +1706,8 @@ export default function TreasuryDashboard() {
                     <EarningShareSection
                       title="Staf Pekarya (Per Kategori Kerja)"
                       subtitle="Distribusi total pendapatan kotor Pekarya per Kategori Kerja"
-                      data={shareOfEarningData.pekarya}
-                      totalGross={shareOfEarningData.totalPekaryaGross}
+                      data={shareOfEarning}
+                      totalGross={totals.gross}
                       animateList={animateShareOfEarningListBars}
                       type="pekarya"
                       shareOfEarningView={shareOfEarningView}
@@ -2376,7 +1781,7 @@ export default function TreasuryDashboard() {
                           <Treemap
                             width={100}
                             height={100}
-                            data={sortedEarnings}
+                            data={chartedEarnings}
                             dataKey="value"
                             aspectRatio={4 / 3}
                             stroke="#fff"
@@ -2387,13 +1792,13 @@ export default function TreasuryDashboard() {
                     ) : earningsView === 'bar' ? (
                       <div className="w-full h-[300px]" style={{ minWidth: 0, minHeight: 0 }}>
                         <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 100, height: 100 }}>
-                          <BarChart data={sortedEarnings} margin={{ top: 10, right: 10, left: 10, bottom: 65 }}>
+                          <BarChart data={chartedEarnings} margin={{ top: 10, right: 10, left: 10, bottom: 65 }}>
                             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
                             <XAxis dataKey="name" tickFormatter={(val) => val.length > 12 ? `${val.substring(0, 12)}...` : val} tick={{ fill: '#64748b', fontSize: 10 }} angle={-45} textAnchor="end" height={60} tickLine={false} axisLine={false} />
                             <YAxis tickFormatter={(val) => `Rp ${val / 1000000}jt`} tick={{ fill: '#64748b', fontSize: 10 }} tickLine={false} axisLine={false} />
                             <Tooltip formatter={(value: any) => formatIDR(value)} />
                             <Bar dataKey="value" radius={[4, 4, 0, 0]}>
-                              {sortedEarnings.map((entry, idx) => (
+                              {chartedEarnings.map((entry, idx) => (
                                 <Cell key={`cell-${idx}`} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
                               ))}
                             </Bar>
@@ -2512,7 +1917,7 @@ export default function TreasuryDashboard() {
                           <Treemap
                             width={100}
                             height={100}
-                            data={sortedDeductions}
+                            data={chartedDeductions}
                             dataKey="value"
                             aspectRatio={4 / 3}
                             stroke="#fff"
@@ -2523,13 +1928,13 @@ export default function TreasuryDashboard() {
                     ) : deductionsView === 'bar' ? (
                       <div className="w-full h-[300px]" style={{ minWidth: 0, minHeight: 0 }}>
                         <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 100, height: 100 }}>
-                          <BarChart data={sortedDeductions} margin={{ top: 10, right: 10, left: 10, bottom: 65 }}>
+                          <BarChart data={chartedDeductions} margin={{ top: 10, right: 10, left: 10, bottom: 65 }}>
                             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
                             <XAxis dataKey="name" tickFormatter={(val) => val.length > 12 ? `${val.substring(0, 12)}...` : val} tick={{ fill: '#64748b', fontSize: 10 }} angle={-45} textAnchor="end" height={60} tickLine={false} axisLine={false} />
                             <YAxis tickFormatter={(val) => `Rp ${val / 1000000}jt`} tick={{ fill: '#64748b', fontSize: 10 }} tickLine={false} axisLine={false} />
                             <Tooltip formatter={(value: any) => formatIDR(value)} />
                             <Bar dataKey="value" radius={[4, 4, 0, 0]}>
-                              {sortedDeductions.map((entry, idx) => (
+                              {chartedDeductions.map((entry, idx) => (
                                 <Cell key={`cell-${idx}`} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
                               ))}
                             </Bar>

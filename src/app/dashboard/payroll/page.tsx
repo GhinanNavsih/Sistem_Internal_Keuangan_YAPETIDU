@@ -119,7 +119,7 @@ import {
   resolveDashboardSlipTaxes,
 } from '@/lib/payroll/dashboardSlipData';
 import { buildKoperasiPayrollAmountMaps } from '@/lib/payroll/koperasiAmounts';
-import { isPayrollEmployeeEligible } from '@/lib/payroll/payrollRoster';
+import { hasStartedByPayrollPeriod, isPayrollEmployeeEligible } from '@/lib/payroll/payrollRoster';
 import { employeeInPayrollPeriod } from '@/lib/employeeConversion';
 import {
   isPayableVakasiTambahan,
@@ -359,7 +359,7 @@ export default function PayrollValidationDashboard() {
     type: 'success' | 'error' | 'warning';
     message: string;
   }>({ show: false, type: 'success', message: '' });
-  const [employees, setEmployees] = useState<EmployeeRow[]>([]);
+  const [periodEmployees, setEmployees] = useState<EmployeeRow[]>([]);
   const isSavingRef = useRef(false);
   const [uploadingWa, setUploadingWa] = useState<Record<string, boolean>>({});
   const [salaryMatrix, setSalaryMatrix] = useState<SalaryMatrix>({});
@@ -489,6 +489,20 @@ export default function PayrollValidationDashboard() {
     pekaryaPreviewsPeriod === currentPekaryaPreviewPeriod
       ? pekaryaPreviews
       : {};
+
+  // Someone hired after this month is not on its payroll. A saved slip always
+  // shows, so a corrected Mulai Kerja can never hide pay that was recorded.
+  const employees = useMemo(
+    () => periodEmployees.filter((employee) =>
+      slipStates[employee.id] ||
+      hasStartedByPayrollPeriod(
+        payrollCollar === 'loyalis' ? 'Employees_Loyalis' : 'Employees_BlueCollar',
+        employee.raw,
+        currentPekaryaPreviewPeriod,
+      ),
+    ),
+    [periodEmployees, slipStates, payrollCollar, currentPekaryaPreviewPeriod],
+  );
 
   const allPayrollTargets = useMemo<PayrollTarget[]>(() => [
     ...employeesLoyalis

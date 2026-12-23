@@ -1,6 +1,12 @@
-import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
+import { collection, doc, documentId, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
 import { db, secondaryDb } from '@/lib/firebase';
 import { authenticatedJson } from '@/lib/payroll/client';
+import type { DashboardPayrollPeriod, DashboardRosterSlip } from '@/lib/payroll/dashboardRoster';
+import {
+  groupDashboardVakasi,
+  type DashboardPeriodSummary,
+  type DashboardVakasiInputs,
+} from '@/lib/payroll/dashboardSummary';
 import { timestampToMillis } from '@/lib/payroll/presenceCorrections';
 import type { SalaryMatrixCollection } from './keys';
 
@@ -206,4 +212,53 @@ export async function fetchKegiatanHistoricalBaselines(): Promise<any[]> {
   const combined = withId<any>(snapshot.docs).filter((event) => (event.reportName || '').trim() !== '');
   combined.sort((a: any, b: any) => (b.period || '').localeCompare(a.period || ''));
   return combined;
+}
+
+/** Every `PayrollPeriods` document, keyed `YYYY_MM` like the slips. */
+export async function fetchDashboardPayrollPeriods(): Promise<Record<string, DashboardPayrollPeriod>> {
+  const snap = await getDocs(collection(db, 'PayrollPeriods'));
+  return Object.fromEntries(snap.docs.map(docSnap => [docSnap.id.replace('-', '_'), docSnap.data()]));
+}
+
+/** Settled months, already added up on the server from the saved slips. */
+export async function fetchDashboardHistory(): Promise<Record<string, DashboardPeriodSummary>> {
+  const result = await authenticatedJson<{ periods: Record<string, DashboardPeriodSummary> }>(
+    '/api/payroll/dashboard-history',
+  );
+  return result.periods;
+}
+
+export interface DashboardLiveInputs {
+  slips: Record<string, Record<string, DashboardRosterSlip>>;
+  uraian: Record<string, any>;
+  presence: Record<string, any>;
+  vakasi: Record<string, DashboardVakasiInputs>;
+}
+
+/**
+ * Slips and payroll inputs from `fromPeriod` (`YYYY_MM`) onward: what an open
+ * month needs to preview slips that are not saved yet. Older months are left
+ * out because the server has already added them up.
+ */
+export async function fetchDashboardLiveInputs(fromPeriod: string): Promise<DashboardLiveInputs> {
+  const [slipSnap, uraianSnap, presenceSnap, vakasiSnap] = await Promise.all([
+    getDocs(query(collection(db, 'PayrollSlipStates'), where('period', '>=', fromPeriod))),
+    getDocs(query(collection(db, 'UraianGaji'), where(documentId(), '>=', fromPeriod))),
+    getDocs(query(collection(db, 'LoyalisPresence'), where(documentId(), '>=', fromPeriod))),
+    // Events write the month as YYYY-MM, which also sorts before YYYY_MM.
+    getDocs(query(collection(db, 'VakasiTambahan'), where('period', '>=', fromPeriod.replace('_', '-')))),
+  ]);
+
+  const slips: DashboardLiveInputs['slips'] = {};
+  slipSnap.docs.forEach(docSnap => {
+    const slip = docSnap.data();
+    const employeeId = slip.employeeId || docSnap.id.slice(slip.period.length + 1);
+    (slips[slip.period] ??= {})[employeeId] = slip as DashboardRosterSlip;
+  });
+  return {
+    slips,
+    uraian: Object.fromEntries(uraianSnap.docs.map(docSnap => [docSnap.id, docSnap.data()])),
+    presence: Object.fromEntries(presenceSnap.docs.map(docSnap => [docSnap.id, docSnap.data()])),
+    vakasi: groupDashboardVakasi(vakasiSnap.docs.map(docSnap => docSnap.data())),
+  };
 }
