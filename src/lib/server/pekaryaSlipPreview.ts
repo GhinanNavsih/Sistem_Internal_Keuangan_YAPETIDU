@@ -59,6 +59,32 @@ import { satpamQuarterlyBonusAmount, satpamQuarterlyBonusRef } from './satpamQua
 
 export const BLUE_COLLAR_COLLECTION = 'Employees_BlueCollar';
 
+/**
+ * What the SPJ sum reads from an activity report. A report also carries its
+ * route and evidence, which made this query most of the preview's load time.
+ * Typed as a complete record, so a field added to the rule cannot be missed here.
+ */
+const ACTIVITY_SPJ_FIELDS: Record<Exclude<keyof PekaryaActivityFinancialLike, 'id'>, true> = {
+  employeeId: true,
+  jobCategory: true,
+  reportKind: true,
+  sourceOccurrenceId: true,
+  sourceType: true,
+  assignmentKind: true,
+  shiftName: true,
+  shiftType: true,
+  postId: true,
+  postName: true,
+  ketuaShiftId: true,
+  activityDate: true,
+  period: true,
+  payrollPeriod: true,
+  status: true,
+  fee: true,
+  upahBersih: true,
+  sourceLedgerEntryId: true,
+};
+
 function asNumber(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -317,7 +343,8 @@ export async function loadPekaryaSlipPreviews(
   const activityQueries = window.sourceMonths.map((sourceMonth) => {
     const base = adminDb
       .collection('ActivityReports')
-      .where('period', '==', sourceMonth);
+      .where('period', '==', sourceMonth)
+      .select(...Object.keys(ACTIVITY_SPJ_FIELDS));
     return scopedEmployeeId
       ? base.where('employeeId', '==', scopedEmployeeId).get()
       : base.get();
