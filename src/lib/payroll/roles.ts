@@ -210,6 +210,18 @@ export function canReserveVenues(roleOrProfile: UserRole | SatkerRoleProfile | n
 }
 
 /**
+ * Who runs the venue bookings in SIMPEL UNIPDU from SAKU (Kelola Reservasi):
+ * approve, reject, cancel and hand over, the work Biro Umum does in SIMPEL.
+ * The page can still be switched off per Kepala SatKer account.
+ */
+export const VENUE_MANAGEMENT_ROLES: readonly UserRole[] = ['super_admin', 'satker_head'];
+
+export function canManageVenues(roleOrProfile: UserRole | SatkerRoleProfile | null | undefined): boolean {
+  const role = roleOf(roleOrProfile);
+  return !!role && VENUE_MANAGEMENT_ROLES.includes(role);
+}
+
+/**
  * Who may access and manage SatKer surat-menyurat (incoming and outgoing correspondence,
  * letter drafting, and official letter agenda).
  */

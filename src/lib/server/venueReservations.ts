@@ -57,7 +57,7 @@ import {
 type Firestore = firestore.Firestore;
 
 // Bookings can carry a base64 letter of several MB; only read what the rules use.
-const BOOKING_FIELDS = [
+export const BOOKING_FIELDS = [
   'pemohon',
   'tipePemohon',
   'kontak',
@@ -93,7 +93,7 @@ const BOOKING_FIELDS = [
   'suratName',
 ];
 
-const SAFE_BOOKING_ID = /^[A-Za-z0-9_-]{1,120}$/;
+export const SAFE_BOOKING_ID = /^[A-Za-z0-9_-]{1,120}$/;
 
 export async function loadSimpelCatalog(
   db: Firestore,
@@ -129,7 +129,7 @@ export async function loadVenuePhotos(db: Firestore): Promise<VenuePhotos> {
   return buildVenuePhotos(snapshot.docs.map((document) => ({ id: document.id, data: document.data() })));
 }
 
-function bookingsOn(db: Firestore, waktu: string) {
+export function bookingsOn(db: Firestore, waktu: string) {
   return db
     .collection(SIMPEL_BOOKINGS_COLLECTION)
     .where('waktu', '==', waktu)
@@ -186,7 +186,7 @@ export async function listReservations(
     .map((booking) => toReservationView(booking, caller.role, caller.uid, undefined, caller.peerUids));
 }
 
-function notificationWrites(drafts: NotificationDraft[], now: Date) {
+export function notificationWrites(drafts: NotificationDraft[], now: Date) {
   // One millisecond apart so ids never collide within a batch.
   return drafts.map((draft, index) => buildSimpelNotification(draft, new Date(now.getTime() + index), randomInt(1000)));
 }
@@ -456,15 +456,17 @@ export async function recordReservationAudit(
   }
 }
 
-export async function loadBookingSurat(
-  db: Firestore,
-  caller: ReservationActor,
-  bookingId: string,
-): Promise<{
+export interface BookingSurat {
   suratName: string | null;
   suratBase64: string | null;
   files: Array<{ name: string; base64: string }>;
-}> {
+}
+
+/** The letter attached to a booking. The caller must already have checked who is asking. */
+export async function readBookingSurat(
+  db: Firestore,
+  bookingId: string,
+): Promise<{ surat: BookingSurat; sakuUid: unknown }> {
   if (!SAFE_BOOKING_ID.test(bookingId)) {
     throw new HttpError(400, 'ID reservasi tidak valid.');
   }
@@ -473,11 +475,6 @@ export async function loadBookingSurat(
     throw new HttpError(404, 'Reservasi tidak ditemukan di SIMPEL.');
   }
   const data = snapshot.data() || {};
-  const isOwner = isOwnReservation(data.sakuUid, caller);
-  const isSuperAdmin = caller.role === 'super_admin';
-  if (!isOwner && !isSuperAdmin) {
-    throw new HttpError(403, 'Anda tidak memiliki akses untuk melihat dokumen reservasi ini.');
-  }
   const rawFiles = Array.isArray(data.suratFiles) ? data.suratFiles : [];
   const files: Array<{ name: string; base64: string }> = rawFiles.length > 0
     ? rawFiles
@@ -488,8 +485,23 @@ export async function loadBookingSurat(
       : [];
 
   return {
-    suratName: typeof data.suratName === 'string' ? data.suratName : null,
-    suratBase64: typeof data.suratBase64 === 'string' ? data.suratBase64 : null,
-    files,
+    surat: {
+      suratName: typeof data.suratName === 'string' ? data.suratName : null,
+      suratBase64: typeof data.suratBase64 === 'string' ? data.suratBase64 : null,
+      files,
+    },
+    sakuUid: data.sakuUid,
   };
+}
+
+export async function loadBookingSurat(
+  db: Firestore,
+  caller: ReservationActor,
+  bookingId: string,
+): Promise<BookingSurat> {
+  const { surat, sakuUid } = await readBookingSurat(db, bookingId);
+  if (!isOwnReservation(sakuUid, caller) && caller.role !== 'super_admin') {
+    throw new HttpError(403, 'Anda tidak memiliki akses untuk melihat dokumen reservasi ini.');
+  }
+  return surat;
 }

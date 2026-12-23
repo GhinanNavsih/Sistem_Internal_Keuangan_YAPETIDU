@@ -43,6 +43,7 @@ import {
   getDateRangeList,
   globalEquipmentFor,
   isValidDateString,
+  isWholeBuilding,
   jamRange,
   MAX_KEGIATAN_LENGTH,
   MAX_MULTI_DAY_RANGE,
@@ -673,7 +674,12 @@ export default function VenueReservationDialog({
   const roomSchedule = useMemo(() => {
     if (!building || !room) return [];
     return schedule
-      .filter((entry) => occupiesRoom(entry) && sameName(entry.ruangan, room.nama) && bookingInBuilding(entry.gedung, building))
+      .filter(
+        (entry) =>
+          occupiesRoom(entry) &&
+          (isWholeBuilding(entry.ruangan) || sameName(entry.ruangan, room.nama)) &&
+          bookingInBuilding(entry.gedung, building),
+      )
       .sort((left, right) => left.waktu.localeCompare(right.waktu) || jamRange(left.jam).start - jamRange(right.jam).start);
   }, [building, room, schedule]);
 

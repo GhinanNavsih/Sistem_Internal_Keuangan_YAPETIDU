@@ -96,6 +96,9 @@ export interface SimpelBooking {
   suratFiles?: Array<{ name: string; base64: string }>;
   /** Set by the return check (SIMPEL's maintenance page or SAKU's Pemeriksaan Ruang). */
   checkInSelesai?: boolean;
+  /** What Biro Umum asked the applicant to confirm, and the equipment list before that. */
+  catatanRevisi?: string;
+  fasilitasOriginal?: string[];
 }
 
 /** The fields the availability rules need from a booking. */
@@ -243,6 +246,10 @@ export function normalizeSimpelBooking(id: string, raw: unknown): SimpelBooking 
     sakuGroupIndex: wholeNumber(data.sakuGroupIndex) ?? undefined,
     sakuGroupTotal: wholeNumber(data.sakuGroupTotal) ?? undefined,
     checkInSelesai: optionalFlag('checkInSelesai'),
+    catatanRevisi: optionalText('catatanRevisi'),
+    fasilitasOriginal: Array.isArray(data.fasilitasOriginal) ? textList(data.fasilitasOriginal) : undefined,
+    // Only the name: the letter itself is megabytes and is read on its own.
+    suratName: optionalText('suratName'),
   };
 }
 
@@ -591,19 +598,30 @@ export interface SlotRequest {
   ruangan: string;
 }
 
-/** Bookings that already hold this room at overlapping hours on that date. */
+/** A booking without a room takes the whole building; SIMPEL stores that as "" or "-". */
+export function isWholeBuilding(ruangan: string): boolean {
+  const room = ruangan.trim();
+  return room === '' || room === '-';
+}
+
+/**
+ * Bookings that already hold this room at overlapping hours on that date. A
+ * whole-building booking clashes with every room in the building, both ways,
+ * as in SIMPEL's `checkRoomConflict`.
+ */
 export function findRoomConflicts<T extends BookingSlot>(
   bookings: T[],
   request: SlotRequest,
   excludeId?: string,
 ): T[] {
   const room = lower(request.ruangan);
+  const wholeBuilding = isWholeBuilding(request.ruangan);
   return bookings.filter(
     (booking) =>
       booking.id !== excludeId &&
       occupiesRoom(booking) &&
       booking.waktu === request.waktu &&
-      lower(booking.ruangan) === room &&
+      (wholeBuilding || isWholeBuilding(booking.ruangan) || lower(booking.ruangan) === room) &&
       bookingInBuilding(booking.gedung, request.building) &&
       slotsOverlap(booking.jam, request.jam),
   );
@@ -1095,7 +1113,9 @@ export function isReservationAction(value: unknown): value is ReservationAction 
   return typeof value === 'string' && (RESERVATION_ACTIONS as readonly string[]).includes(value);
 }
 
-function handoverStarted(booking: LifecycleFields): boolean {
+export function handoverStarted(
+  booking: Pick<SimpelBooking, 'serahTerimaSelesai' | 'fasilitasDiserahkan'>,
+): boolean {
   return !!booking.serahTerimaSelesai || (booking.fasilitasDiserahkan?.length ?? 0) > 0;
 }
 
@@ -1214,6 +1234,8 @@ export function toReservationView(
 ): ReservationView {
   const isOwner = Boolean(viewerUid && isOwnReservation(booking.sakuUid, { uid: viewerUid, peerUids: viewerPeerUids }));
   const canAct = viewerRole === 'super_admin' || isOwner || (!viewerRole && !viewerUid);
+  // The letter opens only for these viewers, so nobody else is offered it.
+  const letter = canAct ? booking : null;
 
   return {
     id: booking.id,
@@ -1238,9 +1260,9 @@ export function toReservationView(
     groupIndex: booking.sakuGroupIndex ?? null,
     groupTotal: booking.sakuGroupTotal ?? null,
     isOwner: viewerUid ? isOwner : true,
-    suratName: booking.suratName ?? null,
-    hasSurat: Boolean(booking.suratName || booking.suratBase64 || (booking.suratFiles && booking.suratFiles.length > 0)),
-    suratCount: booking.suratFiles?.length || (booking.suratName || booking.suratBase64 ? 1 : 0),
+    suratName: letter?.suratName ?? null,
+    hasSurat: Boolean(letter?.suratName || letter?.suratBase64 || letter?.suratFiles?.length),
+    suratCount: letter?.suratFiles?.length || (letter?.suratName || letter?.suratBase64 ? 1 : 0),
   };
 }
 
@@ -1364,7 +1386,7 @@ export function buildSimpelNotification(
   };
 }
 
-function bookingDetails(booking: SimpelBooking) {
+export function bookingDetails(booking: SimpelBooking) {
   const items = [
     { label: 'Nomor PJM', value: booking.id },
     { label: 'Nama Pemohon', value: booking.pemohon },

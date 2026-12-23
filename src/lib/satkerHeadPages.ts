@@ -15,6 +15,7 @@ import { isDriverJourneySimulationPath, DRIVER_JOURNEY_SIMULATION_PATH } from '.
 import { hasSatkerHeadLoyalisAccess, normalizeUserRole } from './payroll/roles';
 import { isSocialInteractionPath, SOCIAL_INTERACTION_PATH } from './socialInteractions';
 import { isSuratMenyuratPath, SURAT_MENYURAT_PATH } from './surat-menyurat/constants';
+import { isVenueManagementPath, VENUE_MANAGEMENT_PATH } from './venueManagement';
 import { isVenueReservationPath, VENUE_RESERVATION_PATH } from './venueReservation';
 
 export type SatkerHeadRole = 'satker_head' | 'satker_head_loyalis';
@@ -40,6 +41,7 @@ export const SATKER_HEAD_PAGE_KEYS = [
   'presensi_pekarya',
   'kondisi_fasilitas',
   'pre_otorisasi',
+  'kelola_reservasi',
 ] as const;
 
 export type SatkerHeadPageKey = (typeof SATKER_HEAD_PAGE_KEYS)[number];
@@ -177,6 +179,14 @@ export const SATKER_HEAD_PAGES: readonly SatkerHeadPage[] = [
     uraianTabs: [],
     requiresAnyCategory: ['SOPIR'],
     matches: underPath('/dashboard/payroll/driver-journeys'),
+  },
+  {
+    key: 'kelola_reservasi',
+    role: 'satker_head',
+    label: 'Kelola Reservasi',
+    homePath: VENUE_MANAGEMENT_PATH,
+    uraianTabs: [],
+    matches: isVenueManagementPath,
   },
 ];
 

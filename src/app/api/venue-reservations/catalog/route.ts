@@ -1,14 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { VENUE_RESERVATION_ROLES } from '@/lib/payroll/roles';
 import {
   errorResponse,
   HttpError,
   requireAuthenticatedProfile,
-  requireSatkerHeadLoyalisOrRoles,
-  requireSatkerHeadPage,
 } from '@/lib/server/auth';
+import { requireSimpelConfigured, requireVenueBooking } from '@/lib/server/venueAccess';
 import { loadBookingsOnDates, loadSimpelCatalog } from '@/lib/server/venueReservations';
-import { isSimpelAdminConfigured, simpelAdminDb } from '@/lib/simpel-admin';
+import { simpelAdminDb } from '@/lib/simpel-admin';
 import {
   getDateRangeList,
   isValidDateString,
@@ -29,14 +27,8 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireSatkerHeadPage(actor, 'reservasi_ruang');
-    requireSatkerHeadLoyalisOrRoles(actor, VENUE_RESERVATION_ROLES);
-    if (!isSimpelAdminConfigured()) {
-      throw new HttpError(
-        503,
-        'Integrasi SIMPEL UNIPDU belum dikonfigurasi di server. Hubungi administrator sistem.',
-      );
-    }
+    requireVenueBooking(actor);
+    requireSimpelConfigured();
 
     const singleDate = request.nextUrl.searchParams.get('date')?.trim() || '';
     const datesParam = request.nextUrl.searchParams.get('dates')?.trim() || '';

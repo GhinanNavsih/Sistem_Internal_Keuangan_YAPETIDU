@@ -15,7 +15,7 @@ A SatKer can have several Kepala SatKer or Karyawan Loyalis accounts. Each accou
 | Role | Pages (key) |
 |---|---|
 | Kepala SatKer Loyalis | Vakasi Tambahan (`vakasi_karyawan`), Kegiatan SatKer (`kegiatan_satker`), Keuangan SatKer (`keuangan_satker`), Surat-Menyurat (`surat_menyurat`), Reservasi Ruang (`reservasi_ruang`), Simulasi Perjalanan (`simulasi_perjalanan`), Interaksi Sosmed (`interaksi_sosmed`) |
-| Kepala SatKer Pekarya | Review Kegiatan (`review_kegiatan`, including the Pekarya dashboard), Rekap Uraian (`rekap_uraian`, including Kegiatan SPJ), Presensi Pekarya (`presensi_pekarya`), Kondisi Fasilitas (`kondisi_fasilitas`), Pre-Otorisasi (`pre_otorisasi`) |
+| Kepala SatKer Pekarya | Review Kegiatan (`review_kegiatan`, including the Pekarya dashboard), Rekap Uraian (`rekap_uraian`, including Kegiatan SPJ), Presensi Pekarya (`presensi_pekarya`), Kondisi Fasilitas (`kondisi_fasilitas`), Pre-Otorisasi (`pre_otorisasi`), Kelola Reservasi (`kelola_reservasi`) |
 
 - **Which pages an account has.** The ticked pages are stored in `users/{uid}.allowedPages`. An account with no `allowedPages` has every page of its role, which is how every account worked before. Saving with all pages ticked deletes the field, so the account also gets pages added to the role later. At least one page must stay ticked. A role change deletes the field.
 - **Job categories still apply.** A tick does not grant a category. Review Kegiatan needs a reviewable category, Kondisi Fasilitas needs KEBERSIHAN or TEKNISI, and Pre-Otorisasi needs SOPIR. A ticked page the account lacks the category for stays out of the menu and is never its landing page.

@@ -19,6 +19,7 @@ import {
   PAYROLL_RECAP_PATH,
   SANTUNAN_REVIEW_PATH,
 } from '@/lib/payroll/roles';
+import { VENUE_MANAGEMENT_PATH } from '@/lib/venueManagement';
 import { VENUE_RESERVATION_PATH } from '@/lib/venueReservation';
 import { DRIVER_JOURNEY_SIMULATION_PATH } from '@/lib/driverJourneySimulation';
 import { SURAT_MENYURAT_PATH } from '@/lib/surat-menyurat/constants';
@@ -349,6 +350,13 @@ export default function Sidebar() {
       path: `/dashboard/payroll/uraian/rekap-pekarya${withPeriod('')}`,
       icon: ScanLine,
       activePattern: '/dashboard/payroll/uraian/rekap-pekarya',
+    },
+    {
+      name: 'Kelola Reservasi',
+      pageKey: 'kelola_reservasi',
+      path: VENUE_MANAGEMENT_PATH,
+      icon: CalendarCheck,
+      activePattern: VENUE_MANAGEMENT_PATH,
     },
   ];
 

@@ -22,7 +22,7 @@ Next.js 16 (App Router), React 19, TypeScript, Tailwind 4, shadcn/ui, Firebase (
 
 - **Primary** (`db` / `adminDb`): the default. Collections: `docs/firestore-collections.md`.
 - **Koperasi Unipdu** (`secondaryDb` on the client, `koperasiAdminDb()` on the server): write only through `koperasiAdminDb()`. See `docs/features/koperasi.md`.
-- **SIMPEL UNIPDU** (`simpelAdminDb()`, server-only): the key decides the project, so a scratch key means a scratch project. SAKU never changes bookings SIMPEL made itself. See `docs/features/venue-reservations.md`.
+- **SIMPEL UNIPDU** (`simpelAdminDb()`, server-only): the key decides the project, so a scratch key means a scratch project. SAKU changes bookings SIMPEL made itself only from Pemeriksaan Ruang and Kelola Reservasi. See `docs/features/venue-reservations.md`.
 
 ## Roles and access
 
@@ -55,6 +55,7 @@ There is no generic `employee` role.
 Read the linked doc before changing the area.
 
 - Venue reservations, `/dashboard/reservasi-ruang`: `docs/features/venue-reservations.md`
+- Venue management (Kepala SatKer Pekarya decides SIMPEL's bookings and hands over), `/dashboard/kelola-reservasi`: `docs/features/venue-management.md`
 - Venue return checks, `/dashboard/pemeriksaan-ruang`: `docs/features/venue-inspections.md`
 - Driver cost simulation, `/dashboard/simulasi-perjalanan`: `docs/features/simulasi-perjalanan.md`
 - Santunan (Ajuan Duka / Melahirkan): `docs/features/santunan-bansos.md`

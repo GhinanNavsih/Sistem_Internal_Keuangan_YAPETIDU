@@ -1,14 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
-import { VENUE_RESERVATION_ROLES } from '@/lib/payroll/roles';
 import {
   errorResponse,
   HttpError,
   requireAuthenticatedProfile,
-  requireSatkerHeadLoyalisOrRoles,
-  requireSatkerHeadPage,
   type AuthenticatedProfile,
 } from '@/lib/server/auth';
+import { requireSimpelConfigured, requireVenueBooking } from '@/lib/server/venueAccess';
 import { saveReservationContact } from '@/lib/server/venueContact';
 import { satkerPeerUids } from '@/lib/server/satkerMaster';
 import {
@@ -17,7 +15,7 @@ import {
   performReservationAction,
   recordReservationAudit,
 } from '@/lib/server/venueReservations';
-import { isSimpelAdminConfigured, simpelAdminDb } from '@/lib/simpel-admin';
+import { simpelAdminDb } from '@/lib/simpel-admin';
 import {
   isReservationAction,
   parseReservationRequest,
@@ -38,14 +36,8 @@ export const dynamic = 'force-dynamic';
 
 async function authorize(request: NextRequest): Promise<AuthenticatedProfile> {
   const actor = await requireAuthenticatedProfile(request);
-  requireSatkerHeadPage(actor, 'reservasi_ruang');
-  requireSatkerHeadLoyalisOrRoles(actor, VENUE_RESERVATION_ROLES);
-  if (!isSimpelAdminConfigured()) {
-    throw new HttpError(
-      503,
-      'Integrasi SIMPEL UNIPDU belum dikonfigurasi di server. Hubungi administrator sistem.',
-    );
-  }
+  requireVenueBooking(actor);
+  requireSimpelConfigured();
   return actor;
 }
 

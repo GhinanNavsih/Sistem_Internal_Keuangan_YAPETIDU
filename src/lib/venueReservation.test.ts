@@ -241,6 +241,15 @@ test('room conflicts: pending requests hold the room, finished ones do not', () 
   }
 });
 
+test('room conflicts: a whole-building booking holds every room in that building', () => {
+  const request = { waktu: '2026-10-01', jam: '09:00 - 11:00', building: GOR, ruangan: 'Lapangan Utama Futsal & Badminton' };
+  for (const ruangan of ['', '-']) {
+    assert.equal(findRoomConflicts([slot({ ruangan })], request).length, 1, `booked as "${ruangan}"`);
+    assert.equal(findRoomConflicts([slot({})], { ...request, ruangan }).length, 1, `asked as "${ruangan}"`);
+  }
+  assert.equal(findRoomConflicts([slot({ ruangan: '-', gedung: GKB.nama })], request).length, 0, 'another building');
+});
+
 test('room conflicts: older bookings that use a short building name still count', () => {
   const gor = { waktu: '2026-10-01', jam: '09:00 - 11:00', building: GOR, ruangan: 'Lapangan Utama Futsal & Badminton' };
   assert.equal(findRoomConflicts([slot({ gedung: 'GOR Unipdu' })], gor).length, 1);
@@ -943,4 +952,16 @@ test('venue reservation handles multiple uploaded confirmation/proof files (sura
   assert.equal(view.hasSurat, true);
   assert.equal(view.suratCount, 2);
   assert.equal(view.suratName, 'SK_Peminjaman.pdf');
+});
+
+test('a stored letter is offered to the owner and Super Admin only', () => {
+  const stored = normalizeSimpelBooking('SK-1', {
+    status: 'disetujui', waktu: '2026-10-01', jam: '08:00 - 10:00', sakuUid: 'owner', suratName: 'SK.pdf', suratBase64: 'data:application/pdf;base64,AA',
+  });
+  assert.equal(stored.suratName, 'SK.pdf');
+  assert.equal(stored.suratBase64, undefined, 'the file itself never travels with a list');
+  assert.equal(toReservationView(stored, 'satker_head_loyalis', 'owner').hasSurat, true);
+  assert.equal(toReservationView(stored, 'super_admin', 'admin').suratName, 'SK.pdf');
+  const other = toReservationView(stored, 'satker_head_loyalis', 'someone-else');
+  assert.deepEqual([other.suratName, other.hasSurat, other.suratCount], [null, false, 0]);
 });

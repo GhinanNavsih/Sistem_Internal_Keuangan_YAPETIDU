@@ -1,16 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { VENUE_RESERVATION_ROLES } from '@/lib/payroll/roles';
 import {
   errorResponse,
   HttpError,
   requireAuthenticatedProfile,
-  requireSatkerHeadLoyalisOrRoles,
-  requireSatkerHeadPage,
   type AuthenticatedProfile,
 } from '@/lib/server/auth';
+import { requireSimpelConfigured, requireVenueBooking } from '@/lib/server/venueAccess';
 import { loadBookingSurat } from '@/lib/server/venueReservations';
 import { satkerPeerUids } from '@/lib/server/satkerMaster';
-import { isSimpelAdminConfigured, simpelAdminDb } from '@/lib/simpel-admin';
+import { simpelAdminDb } from '@/lib/simpel-admin';
 import type { ReservationActor } from '@/lib/venueReservation';
 
 export const dynamic = 'force-dynamic';
@@ -28,14 +26,8 @@ async function reservationActor(actor: AuthenticatedProfile): Promise<Reservatio
 export async function GET(request: NextRequest) {
   try {
     const actor = await requireAuthenticatedProfile(request);
-    requireSatkerHeadPage(actor, 'reservasi_ruang');
-    requireSatkerHeadLoyalisOrRoles(actor, VENUE_RESERVATION_ROLES);
-    if (!isSimpelAdminConfigured()) {
-      throw new HttpError(
-        503,
-        'Integrasi SIMPEL UNIPDU belum dikonfigurasi di server. Hubungi administrator sistem.',
-      );
-    }
+    requireVenueBooking(actor);
+    requireSimpelConfigured();
     const bookingId = request.nextUrl.searchParams.get('id') || '';
     if (!bookingId) {
       throw new HttpError(400, 'Parameter id reservasi wajib disertakan.');

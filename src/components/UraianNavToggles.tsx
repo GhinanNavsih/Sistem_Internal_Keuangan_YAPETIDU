@@ -7,6 +7,7 @@ import { usePendingFacilityReportsCount } from '@/lib/usePendingFacilityReportsC
 import { ALL_BLUE_COLLAR_CATEGORY } from '@/lib/payroll/pekaryaSpj';
 import { VENUE_RESERVATION_PATH } from '@/lib/venueReservation';
 import { VENUE_INSPECTION_PATH } from '@/lib/venueInspection';
+import { VENUE_MANAGEMENT_PATH } from '@/lib/venueManagement';
 import {
   ScanLine,
   Banknote,
@@ -54,6 +55,7 @@ export default function UraianNavToggles() {
     if (pathname.includes('/activity-review')) return 'activity_review';
     if (pathname.includes('/driver-journeys')) return 'driver_journeys';
     if (pathname.includes('/facility-reports')) return 'facility_reports';
+    if (pathname === VENUE_MANAGEMENT_PATH) return 'kelola_reservasi';
     return '';
   }, [pathname]);
 
@@ -240,6 +242,15 @@ export default function UraianNavToggles() {
               >
                 <CalendarCheck className="w-4 h-4" />
                 Reservasi Ruang
+              </button>
+            )}
+            {role === 'super_admin' && (
+              <button
+                onClick={() => router.push(VENUE_MANAGEMENT_PATH)}
+                className={btnCls(activeTab === 'kelola_reservasi')}
+              >
+                <CalendarCheck className="w-4 h-4" />
+                Kelola Reservasi
               </button>
             )}
             {role === 'super_admin' && (

@@ -26,7 +26,7 @@ test('every page key has exactly one catalog entry', () => {
 
 test('an account without allowedPages keeps every page of its role', () => {
   assert.equal(allowedSatkerHeadPages(loyalisHead)?.length, 7);
-  assert.equal(allowedSatkerHeadPages(pekaryaHead)?.length, 5);
+  assert.equal(allowedSatkerHeadPages(pekaryaHead)?.length, 6);
   for (const path of [
     '/dashboard/payroll/uraian/vakasi-karyawan',
     '/dashboard/payroll/uraian/kegiatan-satker',
@@ -47,11 +47,12 @@ test('an account without allowedPages keeps every page of its role', () => {
     '/dashboard/payroll/uraian/spj-pekarya',
     '/dashboard/payroll/facility-reports',
     '/dashboard/payroll/driver-journeys',
+    '/dashboard/kelola-reservasi',
   ]) assert.equal(isSatkerHeadPathAllowed(pekaryaHead, path), true, path);
 });
 
 test('each role stays out of the other role’s pages and the rest of the dashboard', () => {
-  for (const path of ['/dashboard/payroll/activity-review', '/dashboard/payroll/uraian/rekap-pekarya', '/dashboard/payroll/uraian/kjm', '/dashboard/users']) {
+  for (const path of ['/dashboard/payroll/activity-review', '/dashboard/payroll/uraian/rekap-pekarya', '/dashboard/payroll/uraian/kjm', '/dashboard/kelola-reservasi', '/dashboard/users']) {
     assert.equal(isSatkerHeadPathAllowed(loyalisHead, path), false, path);
   }
   for (const path of ['/dashboard/satker-finance', '/dashboard/payroll/uraian/vakasi-karyawan', '/dashboard/payroll']) {
@@ -97,7 +98,7 @@ test('a page needing a job category is not the landing page without it', () => {
 
 test('a Pekarya head without a review category lands on the rekap, as before', () => {
   assert.equal(satkerHeadHomePath(pekaryaHeadWithoutReview), '/dashboard/payroll/uraian/rekap-pekarya');
-  assert.deepEqual(visibleSatkerHeadPages(pekaryaHeadWithoutReview)?.map((page) => page.key), ['rekap_uraian', 'presensi_pekarya']);
+  assert.deepEqual(visibleSatkerHeadPages(pekaryaHeadWithoutReview)?.map((page) => page.key), ['rekap_uraian', 'presensi_pekarya', 'kelola_reservasi']);
   assert.deepEqual(visibleSatkerHeadPages({ ...pekaryaHeadWithoutReview, allowedPages: ['review_kegiatan'] }), []);
 });
 
