@@ -28,6 +28,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { CLASS_SCHEDULE_UNAVAILABLE, CLASS_STATUS } from '@/lib/classSchedule';
 import { ApiError, authenticatedJson } from '@/lib/payroll/client';
 import { cn } from '@/lib/utils';
 import {
@@ -93,6 +94,8 @@ interface CatalogResponse {
   date: string | null;
   dates?: string[];
   schedule: ScheduleEntry[];
+  /** False when SIAKAD's class schedule could not be read. */
+  classesChecked: boolean;
   today: string;
   nowMinutes: number;
 }
@@ -103,6 +106,7 @@ const SCHEDULE_STATUS_LABELS: Record<string, string> = {
   menunggu_biro_umum: 'Menunggu Biro Umum',
   menunggu_konfirmasi_mhs: 'Menunggu Konfirmasi',
   direvisi_mhs: 'Direvisi',
+  [CLASS_STATUS]: 'Kuliah',
 };
 
 // The field look of the employee "Lapor Kegiatan Baru" dialog: tall boxes, bold sentence-case labels.
@@ -228,6 +232,15 @@ function GroupLabel({ id, children, done }: { id: string; children: React.ReactN
       </p>
       {done && <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-hidden="true" />}
     </div>
+  );
+}
+
+function ClassScheduleNotice() {
+  return (
+    <p className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs font-medium text-amber-800">
+      <AlertTriangle className="mt-px h-4 w-4 shrink-0" aria-hidden="true" />
+      {CLASS_SCHEDULE_UNAVAILABLE}
+    </p>
   );
 }
 
@@ -657,6 +670,7 @@ export default function VenueReservationDialog({
   }, [catalog, dates]);
 
   const schedule = useMemo(() => (scheduleReady && catalog ? catalog.schedule : []), [catalog, scheduleReady]);
+  const classesUnchecked = scheduleReady && catalog?.classesChecked === false;
 
   // One building, or one bookable room, is picked for the user (a decision saved).
   const effectiveGedungId = gedungId || (buildings.length === 1 ? buildings[0].id : '');
@@ -1440,6 +1454,7 @@ export default function VenueReservationDialog({
                                   : `Tidak bentrok dengan jadwal di atas${isMultiDay && dates.length > 1 ? ` pada seluruh ${dates.length} hari.` : '.'}`}
                               </p>
                             )}
+                            {classesUnchecked && <ClassScheduleNotice />}
                           </>
                         )}
                       </div>
@@ -1525,6 +1540,8 @@ export default function VenueReservationDialog({
                       </div>
                     </div>
                   )}
+
+                  {classesUnchecked && <ClassScheduleNotice />}
 
                   <dl className="divide-y divide-slate-100 rounded-md border border-slate-200">
                     {summaryRows.map((row) => (

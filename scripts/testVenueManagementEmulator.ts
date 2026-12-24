@@ -160,6 +160,41 @@ async function main() {
   assert.match((await read('S-2')).alasanPenolakan, /^Dibatalkan bersama rangkaian/);
   assert.equal((await read('S-3')).status, 'disetujui');
 
+  // 9. A class in SIAKAD refuses an approval and a new reservation; no answer from SIAKAD stops neither.
+  await seed('PJM-5', { waktu: '2027-01-06', fasilitasTambahan: [] });
+  const lecture = {
+    buildingId: 'GDG-03', room: 'theater room', type: 'kuliah', day: 3, from: '2026-09-01', until: '2027-01-31',
+    start: '09:00', end: '10:30', name: 'Statistika (A)',
+  };
+  const asked: string[][] = [];
+  const withClass = async (from: string, until: string) => { asked.push([from, until]); return [lecture]; };
+  const siakadDown = async () => null;
+  const decide = (action: Action, body: Record<string, unknown>, loader: typeof withClass | typeof siakadDown) =>
+    performManagementAction(db, head, action, parseManagementRequest({ bookingId: 'PJM-5', ...body }), now, loader);
+  const book = (waktu: string, loader: typeof withClass | typeof siakadDown) =>
+    createReservation(
+      db,
+      { uid: 'head-1', role: 'satker_head', email: null, displayName: 'Kepala Pekarya' },
+      parseReservationRequest({
+        gedungId: 'GDG-03', ruangan: 'Theater Room', waktu, jamMulai: '10:00', jamSelesai: '11:00',
+        kegiatan: 'Rapat', pemohon: 'SatKer Pekarya', kontak: '081234567890', equipment: [],
+      }),
+      now,
+      loader,
+    );
+  await assert.rejects(decide('approve', {}, withClass), refused(409, /jadwal SIAKAD: Kuliah Statistika/));
+  await assert.rejects(
+    decide('reject', { note: 'Ada kuliah.', alternatives: [{ waktu: '2027-01-13', jam: '08:00 - 10:00' }] }, withClass),
+    refused(409, /baru saja terisi/),
+  );
+  assert.equal((await read('PJM-5')).status, 'menunggu_biro_umum');
+  await assert.rejects(book('2027-01-13', withClass), refused(409, /dipakai kuliah pada 2027-01-13/));
+  assert.deepEqual(asked.at(-1), ['2027-01-13', '2027-01-13']);
+  assert.equal((await book('2027-01-14', withClass)).length, 1, 'another weekday is free');
+  assert.equal((await book('2027-01-13', siakadDown)).length, 1);
+  await decide('approve', {}, siakadDown);
+  assert.equal((await read('PJM-5')).status, 'disetujui');
+
   await assert.rejects(act('approve', { bookingId: 'tidak-ada' }), refused(404));
   await assert.rejects(act('approve', { bookingId: '../x' }), refused(400));
 

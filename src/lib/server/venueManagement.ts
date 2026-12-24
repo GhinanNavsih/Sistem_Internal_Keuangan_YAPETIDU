@@ -1,6 +1,8 @@
 import type { firestore } from 'firebase-admin';
 import { adminDb } from '@/lib/firebase-admin';
+import { classEntriesOn } from '@/lib/classSchedule';
 import { HttpError } from '@/lib/server/auth';
+import { loadClassSessions, type ClassLoader } from '@/lib/server/classSchedule';
 import {
   BOOKING_FIELDS,
   bookingsOn,
@@ -41,10 +43,13 @@ import {
   type ManagementRequest,
 } from '@/lib/venueManagement';
 import {
+  addDays,
   isValidDateString,
   jakartaNow,
   normalizeSimpelBooking,
+  RESERVATION_HORIZON_DAYS,
   type NotificationDraft,
+  type ScheduleEntry,
   type SimpelBooking,
 } from '@/lib/venueReservation';
 
@@ -60,18 +65,39 @@ type Transaction = firestore.Transaction;
 
 const MANAGED_FIELDS = [...BOOKING_FIELDS, 'catatanRevisi', 'fasilitasOriginal'];
 
+/** A booking can be a year ahead, and a refusal offers hours in the week after it. */
+const lastClassDate = (today: string) => addDays(today, RESERVATION_HORIZON_DAYS + 7);
+
 export async function listManagedBookings(
   db: Firestore,
   viewerRole: string,
   now: Date = new Date(),
-): Promise<{ bookings: ManagedBookingView[]; catalog: ManagementCatalog; today: string }> {
-  const [catalog, snapshot] = await Promise.all([
+  loadClasses: ClassLoader = loadClassSessions,
+): Promise<{ bookings: ManagedBookingView[]; catalog: ManagementCatalog; today: string; classesChecked: boolean }> {
+  const clock = jakartaNow(now);
+  const [catalog, snapshot, classes] = await Promise.all([
     loadSimpelCatalog(db),
     db.collection(SIMPEL_BOOKINGS_COLLECTION).select(...MANAGED_FIELDS).get(),
+    loadClasses(clock.date, lastClassDate(clock.date)),
   ]);
-  const clock = jakartaNow(now);
   const bookings = snapshot.docs.map((document) => normalizeSimpelBooking(document.id, document.data()));
-  return { bookings: toManagedBookingViews(bookings, catalog, viewerRole, clock), catalog, today: clock.date };
+  return {
+    bookings: toManagedBookingViews(bookings, catalog, viewerRole, clock, classes),
+    catalog,
+    today: clock.date,
+    classesChecked: classes !== null,
+  };
+}
+
+/** The classes of one week for the schedule view; null when SIAKAD did not answer. */
+export async function listWeekClasses(
+  db: Firestore,
+  monday: string,
+  loadClasses: ClassLoader = loadClassSessions,
+): Promise<ScheduleEntry[] | null> {
+  const [{ buildings }, classes] = await Promise.all([loadSimpelCatalog(db), loadClasses(monday, addDays(monday, 6))]);
+  if (!classes) return null;
+  return Array.from({ length: 7 }, (_, index) => classEntriesOn(classes, buildings, addDays(monday, index))).flat();
 }
 
 async function readBookingsOn(db: Firestore, transaction: Transaction, waktu: string): Promise<SimpelBooking[]> {
@@ -92,7 +118,8 @@ export interface ManagementResult {
  * inside it, so a decision SIMPEL's staff took a moment ago is respected, and
  * only the fields the decision owns are written. An approval also takes the
  * date's lock, the same one a new SAKU reservation takes, so the last free
- * slot or item cannot go to both.
+ * slot or item cannot go to both. Classes come from SIAKAD just before that; if
+ * it does not answer, the decision stands without them (the page says so).
  */
 export async function performManagementAction(
   db: Firestore,
@@ -100,14 +127,20 @@ export async function performManagementAction(
   action: ManagementAction,
   request: ManagementRequest,
   now: Date = new Date(),
+  loadClasses: ClassLoader = loadClassSessions,
 ): Promise<ManagementResult> {
   if (!SAFE_BOOKING_ID.test(request.bookingId)) throw new HttpError(400, 'ID peminjaman tidak valid.');
   const noteError = managementNoteError(action, request.note);
   if (noteError) throw new HttpError(400, noteError);
 
   // The catalog changes rarely; reading it outside the transaction keeps locks off SIMPEL's building documents.
-  const catalog = await loadSimpelCatalog(db);
   const clock = jakartaNow(now);
+  const needsClasses = action === 'approve' || request.alternatives.length > 0;
+  const [catalog, sessions] = await Promise.all([
+    loadSimpelCatalog(db),
+    needsClasses ? loadClasses(clock.date, lastClassDate(clock.date)) : null,
+  ]);
+  const classesOn = (date: string) => classEntriesOn(sessions ?? [], catalog.buildings, date);
   const bookingRef = db.collection(SIMPEL_BOOKINGS_COLLECTION).doc(request.bookingId);
 
   return db.runTransaction(async (transaction) => {
@@ -140,7 +173,7 @@ export async function performManagementAction(
         const lockRef = db.collection(SIMPEL_RESERVATION_LOCKS_COLLECTION).doc(booking.waktu);
         await transaction.get(lockRef);
         const sameDay = await readBookingsOn(db, transaction, booking.waktu);
-        const problems = approvalProblems(booking, catalog, sameDay, clock);
+        const problems = approvalProblems(booking, catalog, [...sameDay, ...classesOn(booking.waktu)], clock);
         if (problems.length > 0) {
           throw new HttpError(409, problems.map((problem) => problem.message).join(' '));
         }
@@ -157,7 +190,8 @@ export async function performManagementAction(
           const offered = new Set(request.alternatives.map((slot) => slot.waktu));
           const dates = alternativeDates(booking, clock).filter((date) => offered.has(date));
           const bookings = (await Promise.all(dates.map((date) => readBookingsOn(db, transaction, date)))).flat();
-          const error = alternativesError(booking, request.alternatives, catalog.buildings, bookings, clock);
+          const held = [...bookings, ...dates.flatMap(classesOn)];
+          const error = alternativesError(booking, request.alternatives, catalog.buildings, held, clock);
           if (error) throw new HttpError(409, error);
         }
         return finish(rejectionPatch(request.note, request.alternatives), (updated) =>

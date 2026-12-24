@@ -4,6 +4,8 @@ import {
   HttpError,
   requireAuthenticatedProfile,
 } from '@/lib/server/auth';
+import { classEntriesOn } from '@/lib/classSchedule';
+import { loadClassSessions } from '@/lib/server/classSchedule';
 import { requireSimpelConfigured, requireVenueBooking } from '@/lib/server/venueAccess';
 import { loadBookingsOnDates, loadSimpelCatalog } from '@/lib/server/venueReservations';
 import { simpelAdminDb } from '@/lib/simpel-admin';
@@ -22,7 +24,8 @@ export const dynamic = 'force-dynamic';
  * What the reservation form needs: SIMPEL's buildings, rooms and equipment,
  * plus every booking on `?date=YYYY-MM-DD` or multiple dates (`?dates=...` or
  * `?startDate=...&endDate=...`) so the page can show a room's schedule and
- * count remaining equipment with the same rules the server uses.
+ * count remaining equipment with the same rules the server uses. The schedule
+ * includes SIAKAD's classes; `classesChecked` is false when SIAKAD did not answer.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -54,11 +57,16 @@ export async function GET(request: NextRequest) {
     }
 
     const db = simpelAdminDb();
-    const [catalog, dayBookings] = await Promise.all([
+    const sortedDates = [...dates].sort();
+    const [catalog, dayBookings, classes] = await Promise.all([
       loadSimpelCatalog(db),
       dates.length > 0 ? loadBookingsOnDates(db, dates) : Promise.resolve([]),
+      dates.length > 0 ? loadClassSessions(sortedDates[0], sortedDates[sortedDates.length - 1]) : Promise.resolve([]),
     ]);
-    const schedule: ScheduleEntry[] = dayBookings.map(toScheduleEntry);
+    const schedule: ScheduleEntry[] = [
+      ...dayBookings.map(toScheduleEntry),
+      ...dates.flatMap((date) => classEntriesOn(classes ?? [], catalog.buildings, date)),
+    ];
     const clock = jakartaNow();
 
     return NextResponse.json({
@@ -67,6 +75,7 @@ export async function GET(request: NextRequest) {
       date: dates[0] || singleDate || null,
       dates,
       schedule,
+      classesChecked: classes !== null,
       today: clock.date,
       nowMinutes: clock.minutes,
     });

@@ -1,7 +1,9 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { firestore } from 'firebase-admin';
 import { adminDb } from '@/lib/firebase-admin';
+import { CLASS_STATUS, classEntriesOn } from '@/lib/classSchedule';
 import { HttpError } from '@/lib/server/auth';
+import { loadClassSessions, type ClassLoader } from '@/lib/server/classSchedule';
 import {
   SIMPEL_BOOKINGS_COLLECTION,
   SIMPEL_BUILDINGS_COLLECTION,
@@ -194,13 +196,15 @@ export function notificationWrites(drafts: NotificationDraft[], now: Date) {
 /**
  * Checks and writes in one transaction on SIMPEL's database. Supports single-day
  * or multi-day batch reservations. The per-date lock documents make concurrent
- * SAKU reservations run in serial order, preventing double bookings.
+ * SAKU reservations run in serial order, preventing double bookings. SIAKAD's
+ * class schedule is asked first; when it cannot be read the booking goes on.
  */
 export async function createReservation(
   db: Firestore,
   caller: ReservationActor,
   request: VenueReservationRequest,
   now: Date = new Date(),
+  loadClasses: ClassLoader = loadClassSessions,
 ): Promise<SimpelBooking[]> {
   const clock = jakartaNow(now);
   // The catalog changes rarely, so it is read outside the transaction to avoid
@@ -215,6 +219,7 @@ export async function createReservation(
 
   // Sorting dates chronologically avoids deadlock between concurrent multi-day locks
   const sortedDates = [...dates].sort();
+  const classes = (await loadClasses(sortedDates[0], sortedDates[sortedDates.length - 1])) ?? [];
   const createdBookings: SimpelBooking[] = [];
 
   await db.runTransaction(async (transaction) => {
@@ -237,7 +242,8 @@ export async function createReservation(
     // 3. Validation: check room conflicts and equipment shortages on every date
     for (const date of dates) {
       const dayBookings = bookingsByDate.get(date) || [];
-      const conflicts = findRoomConflicts(dayBookings, {
+      const held = [...dayBookings, ...classEntriesOn(classes, catalog.buildings, date)];
+      const conflicts = findRoomConflicts(held, {
         waktu: date,
         jam: reservation.jam,
         building: reservation.building,
@@ -249,7 +255,7 @@ export async function createReservation(
           .join('; ');
         throw new HttpError(
           409,
-          `Ruangan ${reservation.room.nama} sudah terpakai pada ${date} jam ${taken}. Pilih jam atau ruangan lain.`,
+          `Ruangan ${reservation.room.nama} ${conflicts.every((entry) => entry.status === CLASS_STATUS) ? 'dipakai kuliah' : 'sudah terpakai'} pada ${date} jam ${taken}. Pilih jam atau ruangan lain.`,
         );
       }
 

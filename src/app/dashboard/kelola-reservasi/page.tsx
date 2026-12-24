@@ -27,12 +27,14 @@ import { BookingDetails, BookingStatusBadge, SOFT_BUTTON } from '@/components/ve
 import VenueReservationDialog from '@/components/venue/VenueReservationDialog';
 import VenueWeekSchedule from '@/components/venue/VenueWeekSchedule';
 import { Button } from '@/components/ui/button';
+import { Callout } from '@/components/ui/callout';
 import { Card } from '@/components/ui/card';
 import { FloatingSnackbar, type SnackbarMessage } from '@/components/ui/floating-snackbar';
 import { Input } from '@/components/ui/input';
 import { OptionSelect } from '@/components/ui/option-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuth } from '@/lib/AuthContext';
+import { CLASS_SCHEDULE_UNAVAILABLE } from '@/lib/classSchedule';
 import { authenticatedJson } from '@/lib/payroll/client';
 import { canManageVenues } from '@/lib/payroll/roles';
 import { cn } from '@/lib/utils';
@@ -45,7 +47,7 @@ import {
   type ManagedTab,
   type ManagementCatalog,
 } from '@/lib/venueManagement';
-import { bookingInBuilding, isWholeBuilding, jakartaNow, type ReservationView } from '@/lib/venueReservation';
+import { bookingInBuilding, isWholeBuilding, jakartaNow, type ReservationView, type ScheduleEntry } from '@/lib/venueReservation';
 
 /**
  * Kelola Reservasi: the Kepala SatKer Pekarya decides SIMPEL's bookings and
@@ -58,6 +60,8 @@ interface ListResponse {
   bookings: ManagedBookingView[];
   catalog: ManagementCatalog;
   today: string;
+  /** False when SIAKAD's class schedule could not be read. */
+  classesChecked: boolean;
 }
 
 type StatusFilter = ManagedTab | 'all';
@@ -301,6 +305,7 @@ function VenueManagementContent() {
   const [search, setSearch] = useState('');
   const [building, setBuilding] = useState(ALL_BUILDINGS);
   const [week, setWeek] = useState(() => mondayOf(jakartaNow().date));
+  const [weekClasses, setWeekClasses] = useState<{ week: string; classes: ScheduleEntry[] | null } | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [opened, setOpened] = useState<{ id: string; step: BookingStep } | null>(null);
   const [letterId, setLetterId] = useState<string | null>(null);
@@ -330,16 +335,28 @@ function VenueManagementContent() {
     return () => window.clearTimeout(timer);
   }, [load]);
 
-  const filtered = useMemo(() => {
+  // Classes are only needed by the schedule, one week at a time.
+  useEffect(() => {
+    if (!allowed || view !== 'jadwal') return;
+    let cancelled = false;
+    authenticatedJson<{ classes: ScheduleEntry[] | null }>(`/api/venue-management/kelas?week=${week}`)
+      .then(({ classes }) => classes)
+      .catch(() => null)
+      .then((classes) => { if (!cancelled) setWeekClasses({ week, classes }); });
+    return () => { cancelled = true; };
+  }, [allowed, view, week, data]);
+
+  const matches = useMemo(() => {
     const needle = search.trim().toLowerCase();
     const place = data?.catalog.buildings.find((item) => item.id === building);
-    return (data?.bookings ?? []).filter(
-      (booking) =>
-        (!place || bookingInBuilding(booking.gedung, place)) &&
-        (!needle ||
-          [booking.kegiatan, booking.pemohon, booking.ruangan, booking.gedung].some((value) => value.toLowerCase().includes(needle))),
-    );
+    return (entry: { gedung: string; ruangan: string; kegiatan: string; pemohon: string }) =>
+      (!place || bookingInBuilding(entry.gedung, place)) &&
+      (!needle ||
+        [entry.kegiatan, entry.pemohon, entry.ruangan, entry.gedung].some((value) => value.toLowerCase().includes(needle)));
   }, [data, search, building]);
+  const filtered = useMemo(() => (data?.bookings ?? []).filter(matches), [data, matches]);
+  const shownClasses = weekClasses?.week === week ? weekClasses.classes : [];
+  const classesUnchecked = view === 'jadwal' ? shownClasses === null : data?.classesChecked === false;
 
   if (!allowed) {
     return (
@@ -453,6 +470,10 @@ function VenueManagementContent() {
           </div>
         )}
 
+        {classesUnchecked && (
+          <Callout tone="warning" className="rounded-md bg-amber-50">{CLASS_SCHEDULE_UNAVAILABLE}</Callout>
+        )}
+
         {view === 'daftar' && (
           <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-5">
             {TILES.map((tile) => {
@@ -484,6 +505,7 @@ function VenueManagementContent() {
             ) : view === 'jadwal' ? (
               <VenueWeekSchedule
                 bookings={filtered}
+                classes={(shownClasses ?? []).filter(matches)}
                 week={week}
                 today={data.today}
                 onWeekChange={setWeek}

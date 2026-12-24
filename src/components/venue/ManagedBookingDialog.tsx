@@ -263,6 +263,9 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
               ? `${inspectionLocationLabel(booking)} dijadwalkan pada ${bookingWhen(booking)}. Pemohon dan Pekarya diberi tahu di SIMPEL.`
               : 'Pengajuan diteruskan untuk persetujuan jadwal dan fasilitas.'}
           </p>
+          {step === 'approve' && booking.cautions.map((caution) => (
+            <Callout key={caution} tone="warning" className="rounded-md">{caution}</Callout>
+          ))}
           <NoteField label="Catatan Untuk Pemohon" value={note} onChange={setNote} placeholder="Contoh: Ambil kunci di kantor Biro Umum." />
         </div>
       );

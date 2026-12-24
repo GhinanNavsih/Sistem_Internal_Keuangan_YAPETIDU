@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { CLASS_SCHEDULE_UNAVAILABLE, type ClassSession } from './classSchedule';
 import { canManageVenues, VENUE_MANAGEMENT_ROLES } from './payroll/roles';
 import {
   allowedManagementActions,
@@ -307,6 +308,28 @@ test('the page gets problems, other hours and series dates worked out', () => {
   assert.deepEqual(handedOver.cancellableDates, []);
   assert.equal(handedOver.handover.waiting, false);
   assert.deepEqual(sortManagedBookings(views, 'latest').map((view) => view.id), ['S-2', 'S-1', 'S-0', 'PJM-1']);
+});
+
+test('a class in SIAKAD blocks the approval, flags an approved booking and is skipped in other hours', () => {
+  // Every day of the week, 09:00–11:30, in the room the booking asks for.
+  const classes: ClassSession[] = Array.from({ length: 7 }, (_, day) => ({
+    buildingId: 'GDG-01', room: 'ruang seminar', type: 'kuliah', day, from: '2026-09-01', until: '2027-01-31',
+    start: '09:00', end: '11:30', name: 'Statistika (A)',
+  }));
+  const approved = booking({ id: 'PJM-2', waktu: '2027-01-05', status: 'disetujui' });
+  const past = booking({ id: 'PJM-3', waktu: '2026-12-01', status: 'disetujui' });
+  const [pending, clashing, over] = toManagedBookingViews([booking(), approved, past], CATALOG, 'satker_head', CLOCK, classes);
+  assert.deepEqual(pending.problems, [
+    { short: 'Ada kuliah', message: 'Ruangan bentrok dengan jadwal SIAKAD: Kuliah Statistika (A) (09:00 - 11:30).' },
+  ]);
+  assert.deepEqual(clashing.problems.map((problem) => problem.short), ['Ada kuliah']);
+  assert.deepEqual(over.problems, []);
+  assert.ok(pending.alternatives.length > 0);
+  assert.ok(pending.alternatives.every((slot) => !['08:00 - 10:00', '10:00 - 12:00'].includes(slot.jam)));
+
+  const [unchecked] = toManagedBookingViews([booking()], CATALOG, 'satker_head', CLOCK, null);
+  assert.deepEqual(unchecked.problems, [], 'an unanswered SIAKAD does not block');
+  assert.ok(unchecked.cautions.includes(CLASS_SCHEDULE_UNAVAILABLE));
 });
 
 test('hours and weeks for display', () => {

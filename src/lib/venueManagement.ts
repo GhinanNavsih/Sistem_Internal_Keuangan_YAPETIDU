@@ -8,13 +8,15 @@
  *
  * The data stays SIMPEL's: every action writes the same fields SIMPEL's own
  * pages write, so either app can take the next step. Differences, all on the
- * safe side: a request whose hours have passed cannot be approved, a clash is
- * refused instead of leaving it to the reviewer, and other free hours are never
+ * safe side: a request whose hours have passed cannot be approved, a clash (with
+ * a booking or a class in SIAKAD) is refused instead of leaving it to the
+ * reviewer, and other free hours are never
  * in the past.
  *
  * Firebase-free: shared by the API route and the page, and unit-tested.
  */
 
+import { CLASS_SCHEDULE_UNAVAILABLE, CLASS_STATUS, classEntriesOn, type ClassSession } from '@/lib/classSchedule';
 import {
   borrowerNotificationEmail,
   isBookingEnded,
@@ -41,6 +43,7 @@ import {
   textFieldError,
   type BookingSlot,
   type NotificationDraft,
+  type ScheduleEntry,
   type SimpelBooking,
   type SimpelBuilding,
   type SimpelEquipment,
@@ -226,8 +229,9 @@ export interface BookingProblem {
 }
 
 /**
- * What stands in the way of approving a request: hours already passed, a room
- * already given to an approved booking, or equipment that is out. As in SIMPEL,
+ * What stands in the way of approving a request: hours already passed, a class
+ * in the room, a room already given to an approved booking, or equipment that is
+ * out. `bookings` is that day's bookings with its classes (`classEntriesOn`). As in SIMPEL,
  * other pending requests do not block: approving one of them is the decision.
  */
 export function approvalProblems(
@@ -242,7 +246,7 @@ export function approvalProblems(
   if (hoursPassed(booking, clock)) {
     return [{ short: 'Waktu sudah lewat', message: 'Waktu kegiatan ini sudah lewat.' }];
   }
-  const problems: BookingProblem[] = [];
+  const problems = classProblems(booking, catalog.buildings, bookings);
   const approved = bookings.filter((other) => other.status === 'disetujui');
   const conflicts = findRoomConflicts(approved, slotRequest(booking, catalog.buildings), booking.id);
   if (conflicts.length > 0) {
@@ -267,6 +271,23 @@ export function approvalProblems(
     problems.push({ short: 'Stok kurang', message: `Stok fasilitas tidak cukup: ${describeShortages(shortages)}.` });
   }
   return problems;
+}
+
+/** Classes SIAKAD has in the room at those hours. */
+function classProblems(
+  booking: SimpelBooking,
+  buildings: SimpelBuilding[],
+  bookings: readonly (BookingSlot & { kegiatan?: string })[],
+): BookingProblem[] {
+  const classes = findRoomConflicts(
+    bookings.filter((other) => other.status === CLASS_STATUS),
+    slotRequest(booking, buildings),
+  );
+  if (classes.length === 0) return [];
+  const place = isWholeBuilding(booking.ruangan) ? 'Gedung' : 'Ruangan';
+  const named = classes.slice(0, 3).map((entry) => `${entry.kegiatan} (${entry.jam})`).join('; ');
+  const rest = classes.length > 3 ? `; dan ${classes.length - 3} kelas lain` : '';
+  return [{ short: 'Ada kuliah', message: `${place} bentrok dengan jadwal SIAKAD: ${named}${rest}.` }];
 }
 
 /** Things worth knowing before deciding that do not block an approval. */
@@ -325,6 +346,7 @@ export function alternativeDates(booking: Pick<SimpelBooking, 'waktu'>, clock: C
 export function alternativeSlots(
   booking: SimpelBooking,
   buildings: SimpelBuilding[],
+  /** Bookings and classes. */
   bookings: readonly BookingSlot[],
   clock: CampusClock = jakartaNow(),
 ): AlternativeSlot[] {
@@ -802,7 +824,15 @@ export function toManagedBookingViews(
   catalog: ManagementCatalog,
   viewerRole: string,
   clock: CampusClock = jakartaNow(),
+  /** SIAKAD's classes, or null when they could not be read. */
+  classes: readonly ClassSession[] | null = [],
 ): ManagedBookingView[] {
+  const classesByDate = new Map<string, ScheduleEntry[]>();
+  const classesOn = (date: string) => {
+    let entries = classesByDate.get(date);
+    if (!entries) classesByDate.set(date, (entries = classEntriesOn(classes ?? [], catalog.buildings, date)));
+    return entries;
+  };
   const byDate = new Map<string, SimpelBooking[]>();
   for (const booking of bookings) {
     const sameDay = byDate.get(booking.waktu);
@@ -812,7 +842,9 @@ export function toManagedBookingViews(
   return bookings.map((booking) => {
     const sameDay = byDate.get(booking.waktu) ?? [];
     const actions = allowedManagementActions(booking, viewerRole, clock);
+    const tab = managedTab(booking, clock);
     const undecided = REVIEWABLE_STATUSES.includes(booking.status) || booking.status === 'menunggu_bak';
+    const held = undecided || tab === 'disetujui' ? [...sameDay, ...classesOn(booking.waktu)] : sameDay;
     const cancellableDates = !actions.includes('cancel')
       ? []
       : booking.sakuGroupId
@@ -835,7 +867,7 @@ export function toManagedBookingViews(
       kontak: booking.kontak,
       ownerName: booking.sakuDisplayName ?? null,
       submittedOn: booking.tanggalDibuat || null,
-      tab: managedTab(booking, clock),
+      tab,
       statusView: managedStatus(booking, clock),
       fasilitasOriginal: booking.fasilitasOriginal ?? null,
       revisionNote: booking.catatanRevisi ?? null,
@@ -844,9 +876,21 @@ export function toManagedBookingViews(
       groupIndex: booking.sakuGroupIndex ?? null,
       groupTotal: booking.sakuGroupTotal ?? null,
       cancellableDates,
-      problems: undecided ? approvalProblems(booking, catalog, sameDay, clock) : [],
-      cautions: undecided ? approvalCautions(booking, catalog, sameDay) : [],
-      alternatives: actions.includes('reject') ? alternativeSlots(booking, catalog.buildings, bookings, clock) : [],
+      problems: undecided
+        ? approvalProblems(booking, catalog, held, clock)
+        // Approved before the class was scheduled, or in SIMPEL, which does not look at classes.
+        : tab === 'disetujui' ? classProblems(booking, catalog.buildings, held) : [],
+      cautions: undecided
+        ? [...approvalCautions(booking, catalog, sameDay), ...(classes ? [] : [CLASS_SCHEDULE_UNAVAILABLE])]
+        : [],
+      alternatives: actions.includes('reject')
+        ? alternativeSlots(
+            booking,
+            catalog.buildings,
+            [...bookings, ...alternativeDates(booking, clock).flatMap(classesOn)],
+            clock,
+          )
+        : [],
       handover: {
         items: booking.status === 'disetujui' ? handoverItems(booking, catalog.buildings) : [],
         delivered: booking.fasilitasDiserahkan ?? [],
