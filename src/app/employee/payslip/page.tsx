@@ -7,6 +7,7 @@ import { useAuth } from '@/lib/AuthContext';
 import { useConfirmLogout } from '@/components/LogoutConfirmProvider';
 import { jobCategoryForPayrollPeriod } from '@/lib/payroll/blueCollarCategory';
 import EmployeeNavigationMenu from '@/components/EmployeeNavigationMenu';
+import YearlyPayslipReport from '@/components/employee/YearlyPayslipReport';
 import { db, secondaryDb } from '@/lib/firebase';
 import {
   doc,
@@ -106,6 +107,11 @@ interface PekaryaDocItem {
     rows: string[][];
   };
 }
+
+/** Slips exist from January 2026; January to May were imported as settled history. */
+const FIRST_SLIP_YEAR = 2026;
+const YEARLY_OPTION = 'tahunan';
+const isImportedPeriod = (period: string) => period < '2026-06';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -404,23 +410,19 @@ export default function EmployeePayslipPage() {
   const requestLogout = useConfirmLogout();
   const profile = activeProfile || rawProfile;
 
-  // Period dropdown state (defaults to last month or June 2026 minimum)
+  // Period dropdown state (defaults to last month)
   const [month, setMonth] = useState(() => {
     const d = new Date();
     d.setMonth(d.getMonth() - 1);
-    const m = d.getMonth() + 1;
-    const y = d.getFullYear();
-    if (y < 2026 || (y === 2026 && m < 6)) {
-      return 6;
-    }
-    return m;
+    return d.getMonth() + 1;
   });
   const [year, setYear] = useState(() => {
     const d = new Date();
     d.setMonth(d.getMonth() - 1);
-    const y = d.getFullYear();
-    return Math.max(2026, y);
+    return Math.max(FIRST_SLIP_YEAR, d.getFullYear());
   });
+  // "Tahunan" in the month picker: the whole year instead of one slip.
+  const [isYearly, setIsYearly] = useState(false);
   const [isDefaultPeriodSet, setIsDefaultPeriodSet] = useState(false);
   const [showDoc, setShowDoc] = useState(false);
   const [koperasiLoansInfo, setKoperasiLoansInfo] = useState<any[]>([]);
@@ -549,27 +551,26 @@ export default function EmployeePayslipPage() {
 
 
 
-  // Selectable years: from current year down to 2026
+  // Selectable years: from current year down to the first year with slips
   const availableYears = useMemo(() => {
     const currentYear = new Date().getFullYear();
     const years = [];
-    for (let y = currentYear; y >= 2026; y--) {
+    for (let y = currentYear; y >= FIRST_SLIP_YEAR; y--) {
       years.push(y);
     }
     return years;
   }, []);
 
-  // Selectable months: depends on selected year (limited from June 2026 to maximum current month)
+  // Selectable months: January up to the current month of the current year
   const availableMonths = useMemo(() => {
     const now = new Date();
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth() + 1;
 
     const months = [];
-    const startMonth = year === 2026 ? 6 : 1;
     const endMonth = year === currentYear ? currentMonth : 12;
 
-    for (let m = startMonth; m <= endMonth; m++) {
+    for (let m = 1; m <= endMonth; m++) {
       months.push({
         value: m,
         label: MONTHS_ID[m - 1]
@@ -584,9 +585,7 @@ export default function EmployeePayslipPage() {
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth() + 1;
 
-    if (year === 2026 && month < 6) {
-      setMonth(6);
-    } else if (year === currentYear && month > currentMonth) {
+    if (year === currentYear && month > currentMonth) {
       setMonth(currentMonth);
     }
   }, [year, month]);
@@ -619,8 +618,8 @@ export default function EmployeePayslipPage() {
         );
         const finalSlipDocs = querySnapshots.flatMap((snapshot) => snapshot.docs);
 
-        let targetYear = 2026;
-        let targetMonth = 6;
+        let targetYear = FIRST_SLIP_YEAR;
+        let targetMonth = 1;
         let foundLocked = false;
 
         if (finalSlipDocs.length > 0) {
@@ -648,14 +647,8 @@ export default function EmployeePayslipPage() {
         if (!foundLocked) {
           const d = new Date();
           d.setMonth(d.getMonth() - 1);
-          let fallbackYear = d.getFullYear();
-          let fallbackMonth = d.getMonth() + 1;
-          if (fallbackYear < 2026 || (fallbackYear === 2026 && fallbackMonth < 6)) {
-            fallbackYear = 2026;
-            fallbackMonth = 6;
-          }
-          targetYear = fallbackYear;
-          targetMonth = fallbackMonth;
+          targetYear = d.getFullYear();
+          targetMonth = d.getMonth() + 1;
         }
 
         setYear(targetYear);
@@ -669,14 +662,8 @@ export default function EmployeePayslipPage() {
         } else {
           const d = new Date();
           d.setMonth(d.getMonth() - 1);
-          let fallbackYear = d.getFullYear();
-          let fallbackMonth = d.getMonth() + 1;
-          if (fallbackYear < 2026 || (fallbackYear === 2026 && fallbackMonth < 6)) {
-            fallbackYear = 2026;
-            fallbackMonth = 6;
-          }
-          setYear(fallbackYear);
-          setMonth(fallbackMonth);
+          setYear(d.getFullYear());
+          setMonth(d.getMonth() + 1);
           setIsDefaultPeriodSet(true);
         }
       }
@@ -913,7 +900,7 @@ export default function EmployeePayslipPage() {
   // Load employee data & payslip details
   useEffect(() => {
     if (!profile?.linkedEmployeeId) return;
-    if (!isDefaultPeriodSet) return;
+    if (!isDefaultPeriodSet || isYearly) return;
 
     let cancelled = false;
     const controller = new AbortController();
@@ -1117,6 +1104,21 @@ export default function EmployeePayslipPage() {
         let hasCurrentPekaryaAttendance = false;
         let loadedPekaryaAttendanceLogs: PekaryaAttendanceLog[] | null = null;
 
+        // Check for saved slip in PayrollSlipStates (Format: {periodKey}_{linkedEmployeeId})
+        const slipDocId = `${periodKey}_${empId}`;
+        const slipRef = doc(db, 'PayrollSlipStates', slipDocId);
+        const slipSnap = await getDocFromServer(slipRef);
+        if (cancelled) return;
+
+        // A Loyalis sees a slip only once it is final. Stop here so no draft
+        // figures are loaded; the render shows a "not available" notice. Imported
+        // months work the same way for Pekarya: without a saved slip there was
+        // no payment, so never calculate one from today's data.
+        if ((roleStr === 'loyalis' || isImportedPeriod(periodToken)) && !isTransferEligibleStatus(slipSnap.data()?.status)) {
+          setLoading(false);
+          return;
+        }
+
         if (!isLoyalis) {
           // Earnings come from /api/payroll/slip-preview — the very same
           // calculation the Finance dashboard renders — so this page and
@@ -1191,19 +1193,6 @@ export default function EmployeePayslipPage() {
             { label: 'Potongan Bonus Presensi', amount: 0 },
             { label: 'Iuran Wajib Kop. UNIPDU', amount: koperasiSaving },
           );
-        }
-
-        // Check for saved slip in PayrollSlipStates (Format: {periodKey}_{linkedEmployeeId})
-        const slipDocId = `${periodKey}_${empId}`;
-        const slipRef = doc(db, 'PayrollSlipStates', slipDocId);
-        const slipSnap = await getDocFromServer(slipRef);
-        if (cancelled) return;
-
-        // A Loyalis sees a slip only once it is final. Stop here so no draft
-        // figures are loaded; the render shows a "not available yet" notice.
-        if (roleStr === 'loyalis' && !isTransferEligibleStatus(slipSnap.data()?.status)) {
-          setLoading(false);
-          return;
         }
 
         // LoyalisPresence and the salary matrices are institution-owned data.
@@ -1447,6 +1436,7 @@ export default function EmployeePayslipPage() {
     periodEndDate,
     targetDate,
     isDefaultPeriodSet,
+    isYearly,
   ]);
 
   // Compiled earnings & deductions based on finalized status
@@ -1855,13 +1845,31 @@ export default function EmployeePayslipPage() {
             <span className="text-sm font-semibold text-black">Periode:</span>
           </div>
           <div className="grid grid-cols-2 gap-3 w-full md:flex md:w-auto md:items-center">
-            <Select value={String(month)} onValueChange={(v) => v && setMonth(parseInt(v))}>
-              <SelectTrigger className="text-sm font-bold text-black bg-white rounded-sm border border-slate-200 h-10 px-4 w-full md:w-40 focus:ring-indigo-500/20">
+            <Select
+              value={isYearly ? YEARLY_OPTION : String(month)}
+              onValueChange={(v) => {
+                if (!v) return;
+                setIsYearly(v === YEARLY_OPTION);
+                if (v !== YEARLY_OPTION) setMonth(parseInt(v));
+              }}
+            >
+              <SelectTrigger
+                className={`text-sm font-bold rounded-sm border h-10 px-4 w-full md:w-40 focus:ring-indigo-500/20 ${isYearly
+                  ? 'border-slate-900 bg-slate-900 text-white [&_svg]:!text-amber-300'
+                  : 'border-slate-200 bg-white text-black'}`}
+              >
                 <SelectValue>
-                  {availableMonths.find((m) => m.value === month)?.label || MONTHS_ID[month - 1]}
+                  {isYearly ? 'Tahunan' : availableMonths.find((m) => m.value === month)?.label || MONTHS_ID[month - 1]}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent className="rounded-md border-slate-100 shadow-lg bg-white z-40">
+                <SelectItem
+                  value={YEARLY_OPTION}
+                  className="mb-1 rounded-sm bg-slate-900 py-2 pl-2.5 text-white focus:bg-slate-800 focus:text-white not-data-[variant=destructive]:focus:**:text-white"
+                >
+                  <span className="font-semibold">Tahunan</span>
+                  <span className="tabular-nums !text-amber-300">{year}</span>
+                </SelectItem>
                 {availableMonths.map((m) => (
                   <SelectItem key={m.value} value={String(m.value)}>
                     {m.label}
@@ -1884,8 +1892,18 @@ export default function EmployeePayslipPage() {
           </div>
         </div>
 
-        {/* ── Skeleton Loader ── */}
-        {loading ? (
+        {isYearly ? (
+          <YearlyPayslipReport
+            employeeId={profile.linkedEmployeeId}
+            isLoyalis={profile.role !== 'honorer' && profile.role !== 'ketua_shift_satpam'}
+            fallbackName={profile.displayName || 'Karyawan'}
+            year={year}
+            onOpenMonth={(openedMonth) => {
+              setMonth(openedMonth);
+              setIsYearly(false);
+            }}
+          />
+        ) : loading ? (
           <PayslipBodySkeleton />
         ) : !employeeData ? (
           <div className="py-16 text-center text-black bg-slate-50/50 rounded-md border border-slate-100">
@@ -1913,13 +1931,16 @@ export default function EmployeePayslipPage() {
               Coba Lagi
             </Button>
           </div>
-        ) : profile.role === 'loyalis' && !isConfirmed ? (
+        ) : (profile.role === 'loyalis' || isImportedPeriod(periodToken)) && !isConfirmed ? (
           <div className="py-16 px-6 text-center text-black bg-slate-50/50 rounded-md border border-slate-100">
             <Lock className="w-12 h-12 text-slate-400 mx-auto mb-4" />
-            <p className="text-base font-bold">Slip Gaji Belum Tersedia</p>
+            <p className="text-base font-bold">
+              {isImportedPeriod(periodToken) ? 'Slip Gaji Tidak Tersedia' : 'Slip Gaji Belum Tersedia'}
+            </p>
             <p className="mt-2 mx-auto max-w-lg text-sm text-slate-600">
-              Slip gaji periode {periodText} belum difinalkan dan dikunci oleh BAK.
-              Slip akan muncul di sini setelah dikunci.
+              {isImportedPeriod(periodToken)
+                ? `Tidak ada slip gaji final atas nama Anda untuk periode ${periodText}. Hubungi BAK jika Anda menerima gaji pada periode tersebut.`
+                : `Slip gaji periode ${periodText} belum difinalkan dan dikunci oleh BAK. Slip akan muncul di sini setelah dikunci.`}
             </p>
           </div>
         ) : (
