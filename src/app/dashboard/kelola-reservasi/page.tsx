@@ -25,7 +25,7 @@ import BookingLetterDialog from '@/components/venue/BookingLetterDialog';
 import ManagedBookingDialog, { type BookingStep, type ManagementOutcome } from '@/components/venue/ManagedBookingDialog';
 import { BookingDetails, BookingStatusBadge, SOFT_BUTTON } from '@/components/venue/ManagedBookingParts';
 import VenueReservationDialog from '@/components/venue/VenueReservationDialog';
-import VenueWeekSchedule from '@/components/venue/VenueWeekSchedule';
+import VenueSchedule from '@/components/venue/VenueSchedule';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { Card } from '@/components/ui/card';
@@ -346,16 +346,22 @@ function VenueManagementContent() {
     return () => { cancelled = true; };
   }, [allowed, view, week, data]);
 
+  const place = useMemo(() => data?.catalog.buildings.find((item) => item.id === building), [data, building]);
+  const inPlace = useCallback((entry: { gedung: string }) => !place || bookingInBuilding(entry.gedung, place), [place]);
   const matches = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    const place = data?.catalog.buildings.find((item) => item.id === building);
+    if (!needle) return null;
     return (entry: { gedung: string; ruangan: string; kegiatan: string; pemohon: string }) =>
-      (!place || bookingInBuilding(entry.gedung, place)) &&
-      (!needle ||
-        [entry.kegiatan, entry.pemohon, entry.ruangan, entry.gedung].some((value) => value.toLowerCase().includes(needle)));
-  }, [data, search, building]);
-  const filtered = useMemo(() => (data?.bookings ?? []).filter(matches), [data, matches]);
-  const shownClasses = weekClasses?.week === week ? weekClasses.classes : [];
+      [entry.kegiatan, entry.pemohon, entry.ruangan, entry.gedung].some((value) => value.toLowerCase().includes(needle));
+  }, [search]);
+  const placed = useMemo(() => (data?.bookings ?? []).filter(inPlace), [data, inPlace]);
+  const filtered = useMemo(() => (matches ? placed.filter(matches) : placed), [placed, matches]);
+  const classesLoaded = weekClasses?.week === week;
+  const shownClasses = classesLoaded ? weekClasses.classes : [];
+  const placedClasses = useMemo(
+    () => (weekClasses?.week === week ? weekClasses.classes ?? [] : []).filter(inPlace),
+    [weekClasses, week, inPlace],
+  );
   const classesUnchecked = view === 'jadwal' ? shownClasses === null : data?.classesChecked === false;
 
   if (!allowed) {
@@ -503,11 +509,14 @@ function VenueManagementContent() {
             {!data ? (
               <div className="p-3 sm:p-4"><FacilityReportRowsSkeleton count={3} /></div>
             ) : view === 'jadwal' ? (
-              <VenueWeekSchedule
-                bookings={filtered}
-                classes={(shownClasses ?? []).filter(matches)}
+              <VenueSchedule
+                buildings={place ? [place] : data.catalog.buildings}
+                bookings={placed}
+                classes={placedClasses}
+                classesKnown={classesLoaded && shownClasses !== null}
+                matches={matches}
                 week={week}
-                today={data.today}
+                now={jakartaNow()}
                 onWeekChange={setWeek}
                 onOpen={(item) => setOpened({ id: item.id, step: 'detail' })}
               />
