@@ -167,22 +167,34 @@ async function main() {
   assert.match((await post(saveSlip, { ...staleSave, requestId: 'stale-policy-existing-slip' }, 409)).error, /aturan scan/);
   assert.match((await post(propagate, { scope: 'pekarya', period, jobCategory: 'TEKNISI', requestId: 'stale-policy-propagation' }, 409)).error, /aturan scan/);
   await db.doc('LoyalisPresence/2026_09').set({ sourceImportRevision: 1, sourceCalendarRevision: 1 });
-  await db.doc(`PayrollPeriods/${period}`).update({ calendarReconciliationStatus: 'complete' });
-  assert.match((await post(closePeriod, { period, attendanceStatus: 'closed' }, 409)).error, /aturan scan/);
-  // The same refusal as a progress stream: finished steps count up, then the error.
+  const periodRef = db.doc(`PayrollPeriods/${period}`);
+  await periodRef.update({ calendarReconciliationStatus: 'complete' });
+  const closeRequest = { period, attendanceStatus: 'closed' };
+  const refusal = await post(closePeriod, closeRequest, 409);
+  assert.match(refusal.error, /aturan scan/);
+
+  // Koperasi validation starts the close and reports its own item count.
+  // The outer count advances only when the next close step starts.
   const streamed = await closePeriod(new NextRequest('http://localhost/test', {
     method: 'POST',
     headers: { ...headers, 'x-progress-stream': '1' },
-    body: JSON.stringify({ period, attendanceStatus: 'closed' }),
+    body: JSON.stringify(closeRequest),
   }));
   assert.match(streamed.headers.get('content-type') || '', /application\/x-ndjson/);
   const events = (await streamed.text()).trim().split('\n').map((line) => JSON.parse(line));
-  const steps = events.filter((event) => event.type === 'progress');
-  assert.deepEqual(steps.map((event) => event.completed), [0, 1, 2], 'one step finished per event');
-  assert.ok(steps.every((event) => event.total === 5 && event.label));
-  assert.equal(events.at(-1).type, 'error');
-  assert.equal(events.at(-1).status, 409);
-  assert.match(events.at(-1).message, /aturan scan/);
+  const progress = events.filter((event) => event.type === 'progress');
+  const steps = progress.filter((event) => event.stepTotal === undefined);
+  assert.deepEqual(steps.map((event) => event.completed), [0, 1, 2, 3]);
+  assert.ok(progress.every((event) => event.total === 6 && event.label));
+  assert.match(steps[0].label, /Koperasi/);
+  assert.match(steps.at(-1).label, /publikasi presensi/);
+  assert.deepEqual(progress.filter((event) => event.stepTotal !== undefined), [
+    { ...steps[0], stepCompleted: 0, stepTotal: 0 },
+  ]);
+  assert.deepEqual(events.at(-1), { type: 'error', status: 409, message: refusal.error });
+  const refusedPeriod = (await periodRef.get()).data();
+  assert.equal(refusedPeriod?.attendanceStatus, 'open');
+  assert.equal(refusedPeriod?.payrollRosterSeal, undefined);
   await post(publish, { period, category: 'TEKNISI' }, 200);
   assert.equal((await getView('TEKNISI')).publication.stale, false);
 
