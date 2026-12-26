@@ -615,6 +615,12 @@ export function isWholeBuilding(ruangan: string): boolean {
   return room === '' || room === '-';
 }
 
+/** One SIMPEL booking can hold several rooms: "Lapangan 1, Lapangan 2" (its `roomsOverlap`). */
+function sharesRoom(a: string, b: string): boolean {
+  const rooms = lower(b).split(',').map((room) => room.trim());
+  return lower(a).split(',').some((room) => room.trim() !== '' && rooms.includes(room.trim()));
+}
+
 /**
  * Bookings that already hold this room at overlapping hours on that date. A
  * whole-building booking clashes with every room in the building, both ways,
@@ -625,14 +631,13 @@ export function findRoomConflicts<T extends BookingSlot>(
   request: SlotRequest,
   excludeId?: string,
 ): T[] {
-  const room = lower(request.ruangan);
   const wholeBuilding = isWholeBuilding(request.ruangan);
   return bookings.filter(
     (booking) =>
       booking.id !== excludeId &&
       occupiesRoom(booking) &&
       booking.waktu === request.waktu &&
-      (wholeBuilding || isWholeBuilding(booking.ruangan) || lower(booking.ruangan) === room) &&
+      (wholeBuilding || isWholeBuilding(booking.ruangan) || sharesRoom(booking.ruangan, request.ruangan)) &&
       bookingInBuilding(booking.gedung, request.building) &&
       slotsOverlap(booking.jam, request.jam),
   );

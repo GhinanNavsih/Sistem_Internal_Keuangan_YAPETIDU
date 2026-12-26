@@ -225,6 +225,7 @@ test('equipment lines round-trip in SIMPEL format', () => {
 test('room conflicts: same room, same date, overlapping hours', () => {
   const request = { waktu: '2026-10-01', jam: '09:00 - 11:00', building: GOR, ruangan: 'Lapangan Utama Futsal & Badminton' };
   assert.equal(findRoomConflicts([slot({})], request).length, 1);
+  assert.equal(findRoomConflicts([slot({ ruangan: `Ruang Lain, ${request.ruangan}` })], request).length, 1, 'one of several rooms');
   assert.equal(findRoomConflicts([slot({ jam: '11:00 - 12:00' })], request).length, 0, 'different hours');
   assert.equal(findRoomConflicts([slot({ waktu: '2026-10-02' })], request).length, 0, 'different date');
   assert.equal(findRoomConflicts([slot({ ruangan: 'Ruang Media & Sekretariat' })], request).length, 0, 'different room');
