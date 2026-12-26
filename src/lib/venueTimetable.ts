@@ -2,7 +2,7 @@
  * One day of Jadwal as a timetable: a row per room, a block per class or
  * booking. Pure and tested; `VenueDayTimetable` draws it.
  */
-import { findBuilding, isWholeBuilding, parseJam, WHOLE_DAY, type SimpelBuilding } from './venueReservation';
+import { findBuilding, isWholeBuilding, parseJam, roomNames, WHOLE_DAY, type SimpelBuilding } from './venueReservation';
 
 export interface TimetableEntry {
   id: string;
@@ -60,7 +60,7 @@ function toRow<T extends TimetableEntry>(room: string, entries: T[]): TimetableR
   return { room, lanes: Math.max(1, laneEnds.length), blocks };
 }
 
-/** `entries` are one day's activities. A whole-building booking appears in every room of the building. */
+/** `entries` are one day's activities. A booking appears in each room it holds, a whole-building one in every room. */
 export function dayTimetable<T extends TimetableEntry>(buildings: SimpelBuilding[], entries: readonly T[]): DayTimetable<T> {
   const groups = new Map<string, { rooms: string[]; whole: T[]; byRoom: Map<string, T[]> }>();
   for (const building of buildings) {
@@ -74,11 +74,12 @@ export function dayTimetable<T extends TimetableEntry>(buildings: SimpelBuilding
       group.whole.push(entry);
       continue;
     }
-    const wanted = entry.ruangan.trim();
-    let room = group.rooms.find((candidate) => candidate.trim().toLowerCase() === wanted.toLowerCase());
-    // A room SIMPEL no longer lists still shows what is booked in it.
-    if (!room) group.rooms.push((room = wanted));
-    group.byRoom.set(room, [...(group.byRoom.get(room) ?? []), entry]);
+    for (const wanted of roomNames(entry.ruangan, group.rooms)) {
+      let room = group.rooms.find((candidate) => candidate.trim().toLowerCase() === wanted.toLowerCase());
+      // A room SIMPEL no longer lists still shows what is booked in it.
+      if (!room) group.rooms.push((room = wanted));
+      group.byRoom.set(room, [...(group.byRoom.get(room) ?? []), entry]);
+    }
   }
 
   const hours = entries.flatMap((entry) => parseJam(entry.jam) ?? []);

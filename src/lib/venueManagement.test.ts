@@ -210,6 +210,35 @@ test('handover lists the same strings SIMPEL compares', () => {
   assert.deepEqual(describeHandoverItem('2x Papan Tulis (Bawaan Ruangan)', booking()), { name: 'Papan Tulis', qty: 2, builtIn: true });
 });
 
+test('a booking for several rooms gets the fixtures and warnings of each', () => {
+  const courts: ManagementCatalog = {
+    ...CATALOG,
+    buildings: [{
+      ...CATALOG.buildings[0],
+      ruanganList: [
+        { nama: 'Lapangan 1', tipe: 'Lapangan', kapasitas: 10, lantai: 1, status: 'Tersedia', fasilitasBawaan: ['Net (1)', '2x Bangku'] },
+        { nama: 'Lapangan 2', tipe: 'Lapangan', kapasitas: 10, lantai: 1, status: 'Maintenance', fasilitasBawaan: ['Net (1)', '2x Bangku', 'Mic Wireless'] },
+        { nama: 'Aula, Lantai 2', tipe: 'Aula', kapasitas: 10, lantai: 2, status: 'Tersedia', fasilitasBawaan: ['Papan Tulis'] },
+      ],
+    }],
+  };
+  const both = booking({ ruangan: 'Lapangan 1, Lapangan 2', fasilitasTambahan: [] });
+  assert.deepEqual(handoverItems(both, courts.buildings), [
+    '1x Net (2) (Bawaan Ruangan)',
+    '4x Bangku (Bawaan Ruangan)',
+    '1x Mic Wireless (1) (Bawaan Ruangan)',
+  ], 'the strings SIMPEL writes');
+  assert.deepEqual(approvalCautions(both, courts, []), ['Lapangan 2 sedang dalam perawatan.']);
+  assert.deepEqual(
+    approvalProblems({ ...both, fasilitasTambahan: ['9x Mic Wireless'] }, courts, [], CLOCK), [], 'built into one of the rooms',
+  );
+  assert.deepEqual(
+    handoverItems(booking({ ruangan: 'Aula, Lantai 2', fasilitasTambahan: [] }), courts.buildings),
+    ['1x Papan Tulis (Bawaan Ruangan)'],
+    'a comma can be part of one room’s name',
+  );
+});
+
 test('a handover can be saved halfway and finishes only when complete', () => {
   const approved = booking({ status: 'disetujui' });
   const items = handoverItems(approved, CATALOG.buildings);

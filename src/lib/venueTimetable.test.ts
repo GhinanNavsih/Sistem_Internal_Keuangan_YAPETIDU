@@ -36,6 +36,12 @@ test('a whole-building booking fills every room, so none is listed as free', () 
   assert.deepEqual(campus.free, []);
 });
 
+test('a booking for several rooms fills a row in each', () => {
+  const campus = day(entry('a', '08:00 - 10:00', 'Ruang 101, Ruang 210')).buildings[1];
+  assert.deepEqual(campus.rows.map((row) => [row.room, row.blocks.length]), [['Ruang 101', 1], ['Ruang 210', 1]]);
+  assert.deepEqual(campus.free, ['Ruang 202']);
+});
+
 test('places SIMPEL does not list are still shown', () => {
   const { buildings } = day(entry('a', '08:00 - 09:00', 'Ruang Lama'), entry('b', '08:00 - 09:00', '-', 'Lapangan'));
   assert.deepEqual(buildings.map(({ name, rows }) => [name, rows.map((row) => row.room)]), [

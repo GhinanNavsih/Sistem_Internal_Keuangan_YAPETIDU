@@ -571,6 +571,47 @@ export function findRoom(building: SimpelBuilding | undefined, roomName: string)
 }
 
 /**
+ * The names in a booking's `ruangan`: SIMPEL stores several rooms as one text,
+ * "Lapangan 1, Lapangan 2". A listed room may have a comma in its own name.
+ * Empty for a whole-building booking.
+ */
+export function roomNames(ruangan: string, listed: readonly string[]): string[] {
+  if (isWholeBuilding(ruangan)) return [];
+  if (listed.some((name) => lower(name) === lower(ruangan))) return [ruangan.trim()];
+  return ruangan.split(',').map((name) => name.trim()).filter((name) => !isWholeBuilding(name));
+}
+
+/** The listed rooms a booking holds, in the building's order. Port of SIMPEL's `getMatchingRooms`. */
+export function findRooms(building: SimpelBuilding | undefined, ruangan: string): SimpelRoom[] {
+  if (!building) return [];
+  const names = roomNames(ruangan, building.ruanganList.map((room) => room.nama)).map(lower);
+  if (names.length === 1) return building.ruanganList.filter((room) => lower(room.nama) === names[0]).slice(0, 1);
+  return building.ruanganList.filter((room) => names.includes(lower(room.nama)));
+}
+
+/**
+ * The fixtures of a booking's rooms, added up: "Net (1)" twice is "Net (2)".
+ * Port of SIMPEL's `combineRoomsBuiltInFacilities`, quirks included, because
+ * both apps compare these strings at the handover.
+ */
+export function combinedFixtures(rooms: readonly SimpelRoom[]): string[] {
+  if (rooms.length < 2) return rooms[0]?.fasilitasBawaan ?? [];
+  const totals = new Map<string, { name: string; qty: number; prefixed: boolean }>();
+  for (const line of rooms.flatMap((room) => room.fasilitasBawaan)) {
+    const clean = line.trim();
+    if (!clean) continue;
+    const suffix = clean.match(/^(.*?)\s*\((\d+)\)$/);
+    const prefix = suffix ? null : clean.match(/^(\d+)x\s*(.*)$/i);
+    const name = suffix ? suffix[1].trim() : prefix ? prefix[2].trim() : clean;
+    const qty = parseInt(suffix?.[2] ?? prefix?.[1] ?? '1', 10) || 1;
+    const total = totals.get(lower(name));
+    if (total) total.qty += qty;
+    else totals.set(lower(name), { name, qty, prefixed: !!prefix });
+  }
+  return [...totals.values()].map(({ name, qty, prefixed }) => (prefixed ? `${qty}x ${name}` : `${name} (${qty})`));
+}
+
+/**
  * Whether a booking's `gedung` refers to this building. Older SIMPEL bookings
  * use short names ("GOR Unipdu", "Gedung GKB A"), so besides SIMPEL's own
  * contains-either-way rule this also accepts the abbreviation. Matching too
@@ -615,8 +656,8 @@ export function isWholeBuilding(ruangan: string): boolean {
   return room === '' || room === '-';
 }
 
-/** One SIMPEL booking can hold several rooms: "Lapangan 1, Lapangan 2" (its `roomsOverlap`). */
-function sharesRoom(a: string, b: string): boolean {
+/** Whether two `ruangan` texts name a room in common. Port of SIMPEL's `roomsOverlap`. */
+export function sharesRoom(a: string, b: string): boolean {
   const rooms = lower(b).split(',').map((room) => room.trim());
   return lower(a).split(',').some((room) => room.trim() !== '' && rooms.includes(room.trim()));
 }
@@ -682,8 +723,8 @@ export function equipmentAvailability(
   if (!wanted) return null;
 
   const building = findBuilding(context.buildings, context.gedung);
-  const room = findRoom(building, context.ruangan);
-  if (room?.fasilitasBawaan.some((builtIn) => eitherContains(lower(builtIn), wanted))) {
+  const fixtures = findRooms(building, context.ruangan).flatMap((room) => room.fasilitasBawaan);
+  if (fixtures.some((builtIn) => eitherContains(lower(builtIn), wanted))) {
     return {
       name: parseFacility(line).name,
       source: 'room',
@@ -722,12 +763,13 @@ export function equipmentAvailability(
     const sameBuilding = !!building && eitherContains(lower(booking.gedung), lower(building.nama));
     if (!isGlobal && !sameBuilding) continue;
 
-    const bookingRoom = findRoom(findBuilding(context.buildings, booking.gedung), booking.ruangan);
+    const bookingFixtures = findRooms(findBuilding(context.buildings, booking.gedung), booking.ruangan)
+      .flatMap((room) => room.fasilitasBawaan);
     for (const bookedLine of booking.fasilitasTambahan) {
       const booked = withoutQuantity(bookedLine);
       if (!booked) continue;
       // Built into that booking's room, so it never came out of shared stock.
-      if (bookingRoom?.fasilitasBawaan.some((builtIn) => eitherContains(lower(builtIn), booked))) continue;
+      if (bookingFixtures.some((builtIn) => eitherContains(lower(builtIn), booked))) continue;
       if (eitherContains(booked, wanted)) allocated += parseFacility(bookedLine).qty;
     }
   }

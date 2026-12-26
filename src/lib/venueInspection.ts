@@ -20,11 +20,12 @@ import { isBlueCollarFacilityDashboardUser } from '@/lib/facilityReports';
 import {
   buildSimpelEmailHtml,
   findBuilding,
-  findRoom,
+  findRooms,
   isValidDateString,
   jakartaNow,
   jamRange,
   parseFacility,
+  roomNames,
   SIMPEL_BIRO_UMUM_EMAIL,
   SIMPEL_FIELD_STAFF_EMAIL,
   VENUE_TIME_ZONE,
@@ -218,7 +219,8 @@ export interface InspectionCatalog {
 const BUILT_IN_SUFFIX = /\s*\(Bawaan Ruangan\)$/i;
 
 /**
- * What has to be checked for a booking: the room's built-in fixtures, and the
+ * What has to be checked for a booking: its rooms' built-in fixtures (added up
+ * when it holds several rooms), and the
  * equipment handed over (or, before a handover, what was requested) minus
  * anything that is really a fixture. Port of SIMPEL's `handleOpenCheckIn`.
  */
@@ -227,12 +229,19 @@ export function buildInspectionChecklist(
   catalog: InspectionCatalog,
 ): InspectionChecklist {
   const building = findBuilding(catalog.buildings, booking.gedung);
-  const room = findRoom(building, booking.ruangan);
-  const fixtures = room?.fasilitasBawaan ?? [];
+  const rooms = findRooms(building, booking.ruangan);
+  const fixtures = rooms.flatMap((room) => room.fasilitasBawaan);
 
-  const permanent = fixtures
-    .map((source) => ({ source, ...parsePermanentFacility(source) }))
-    .filter((fixture) => fixture.name)
+  const counted: { source: string; name: string; totalQty: number }[] = [];
+  for (const source of fixtures) {
+    const fixture = { source, ...parsePermanentFacility(source) };
+    const same = rooms.length > 1 && counted.find((other) => lower(other.name) === lower(fixture.name));
+    if (same) {
+      same.source += `, ${source}`;
+      same.totalQty = Math.min(MAX_UNITS, same.totalQty + fixture.totalQty);
+    } else if (fixture.name) counted.push(fixture);
+  }
+  const permanent = counted
     .map((fixture, index) => ({
       key: `p${index}`,
       name: fixture.name,
@@ -353,6 +362,8 @@ export interface ReturnInspectionView {
   groupTotal: number | null;
   /** The date the event continues on, for a day that is not the last one. */
   nextGroupDate: string | null;
+  /** The listed rooms it holds: all of them close when the check asks for care. */
+  rooms: string[];
   checklist: InspectionChecklist;
 }
 
@@ -379,6 +390,7 @@ export function toReturnInspectionView(
     groupIndex: index,
     groupTotal: total,
     nextGroupDate,
+    rooms: findRooms(findBuilding(catalog.buildings, booking.gedung), booking.ruangan).map((room) => room.nama),
     checklist: buildInspectionChecklist(booking, catalog),
   };
 }
@@ -997,7 +1009,7 @@ export function planCheckIn(input: CheckInPlanInput): CheckInPlan {
     }
   }
 
-  // C. The room itself.
+  // C. The room itself, or each of the booking's rooms: a log per room, so each reopens on its own.
   let rooms: Record<string, unknown>[] | null = null;
   if (inspection.roomCondition === 'Maintenance') {
     const keterangan = describeDamage(
@@ -1005,27 +1017,29 @@ export function planCheckIn(input: CheckInPlanInput): CheckInPlan {
       notes,
       'Ruangan dilaporkan kotor / butuh perawatan pasca kegiatan.',
     );
-    const roomIndex = building
-      ? building.ruanganList.findIndex((room) => lower(text(record(room).nama)) === lower(booking.ruangan))
-      : -1;
-    if (building && roomIndex >= 0) {
-      rooms = building.ruanganList.map((room) => ({ ...record(room) }));
-      rooms[roomIndex].status = 'Maintenance';
+    const listed = building ? building.ruanganList.map((room) => ({ ...record(room) })) : [];
+    const names = roomNames(booking.ruangan, listed.map((room) => text(room.nama)));
+    for (const name of names.length > 0 ? names : [booking.ruangan]) {
+      const room = listed.find((candidate) => lower(text(candidate.nama)) === lower(name));
+      if (room) {
+        room.status = 'Maintenance';
+        rooms = listed;
+      }
+      newLog('MNT-RM', {
+        fasilitasId: `ROOM-${slug(name)}`,
+        namaBarang: `Ruangan: ${booking.gedung} - ${name}`,
+        jumlah: 1,
+        kondisi: 'Rusak Ringan',
+        keterangan,
+        penanggungJawab: 'Biro Umum / Kebersihan',
+        sakuTarget: { kind: 'room', buildingId: building?.id ?? null, roomName: name },
+      });
+      damageSummaries.push(
+        room
+          ? `Ruangan ${name} dinonaktifkan (Status: Maintenance)`
+          : `Ruangan ${name} butuh pembersihan / perawatan`,
+      );
     }
-    newLog('MNT-RM', {
-      fasilitasId: `ROOM-${slug(booking.ruangan)}`,
-      namaBarang: `Ruangan: ${booking.gedung} - ${booking.ruangan}`,
-      jumlah: 1,
-      kondisi: 'Rusak Ringan',
-      keterangan,
-      penanggungJawab: 'Biro Umum / Kebersihan',
-      sakuTarget: { kind: 'room', buildingId: building?.id ?? null, roomName: booking.ruangan },
-    });
-    damageSummaries.push(
-      rooms
-        ? `Ruangan ${booking.ruangan} dinonaktifkan (Status: Maintenance)`
-        : `Ruangan ${booking.ruangan} butuh pembersihan / perawatan`,
-    );
     email(
       SIMPEL_FIELD_STAFF_EMAIL,
       `[SIMPEL] Perawatan Ruangan Diperlukan: ${booking.ruangan}`,

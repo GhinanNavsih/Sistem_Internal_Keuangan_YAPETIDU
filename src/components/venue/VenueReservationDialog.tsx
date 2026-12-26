@@ -52,6 +52,7 @@ import {
   occupiesRoom,
   parseClock,
   RESERVATION_HORIZON_DAYS,
+  sharesRoom,
   slotsOverlap,
   type AvailabilityContext,
   type BookingSlot,
@@ -180,10 +181,6 @@ interface ContactResponse {
 }
 
 // ─── Small building blocks ──────────────────────────────────────────────────
-
-function sameName(a: string, b: string): boolean {
-  return a.toLowerCase().trim() === b.toLowerCase().trim();
-}
 
 /** A label above its input, a hint underneath, and a green tick once it is right. */
 function Field({
@@ -691,7 +688,7 @@ export default function VenueReservationDialog({
       .filter(
         (entry) =>
           occupiesRoom(entry) &&
-          (isWholeBuilding(entry.ruangan) || sameName(entry.ruangan, room.nama)) &&
+          (isWholeBuilding(entry.ruangan) || sharesRoom(entry.ruangan, room.nama)) &&
           bookingInBuilding(entry.gedung, building),
       )
       .sort((left, right) => left.waktu.localeCompare(right.waktu) || jamRange(left.jam).start - jamRange(right.jam).start);

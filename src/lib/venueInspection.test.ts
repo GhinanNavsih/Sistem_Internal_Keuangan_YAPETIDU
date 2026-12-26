@@ -181,6 +181,48 @@ test('the checklist has the room fixtures and the handed-over equipment, not fix
   assert.deepEqual(beforeHandover.mobile.map((item) => item.name), ['Kipas Angin Gantung']);
 });
 
+const COURTS = 'Lapangan 1, Lapangan 2';
+const courtsBooking = () => booking({ ruangan: COURTS, fasilitasTambahan: ['1x Net', '1x Kipas Angin Gantung'] });
+const court = (nama: string, fasilitasBawaan: string[]) => ({ nama, tipe: 'Lapangan', kapasitas: 10, lantai: 1, status: 'Tersedia', fasilitasBawaan });
+const courtsCatalog: InspectionCatalog = {
+  ...catalog,
+  buildings: [{
+    ...catalog.buildings[0],
+    ruanganList: [
+      court('Lapangan 1', ['Net (1)', 'Lampu Sorot (4 unit)']),
+      court('Lapangan 2', ['net (1)', 'Lampu Sorot (4 unit)', 'Papan Skor']),
+      court('Lapangan 3', ['Kursi Wasit']),
+    ],
+  }],
+};
+
+test('a booking for several rooms is checked against the fixtures of each, added up', () => {
+  const checklist = buildInspectionChecklist(courtsBooking(), courtsCatalog);
+  assert.deepEqual(checklist.permanent.map((item) => [item.key, item.name, item.totalQty]), [
+    ['p0', 'Net', 2], ['p1', 'Lampu Sorot', 8], ['p2', 'Papan Skor', 1],
+  ]);
+  assert.deepEqual(checklist.mobile.map((item) => item.name), ['Kipas Angin Gantung'], 'the net belongs to the courts');
+});
+
+test('several rooms needing care all close, each with its own repair to reopen it', () => {
+  const target = courtsBooking();
+  const building: RawBuilding = {
+    ...rawBuilding(),
+    ruanganList: ['Lapangan 1', 'Lapangan 2', 'Lapangan 3'].map((nama) => ({ nama, status: 'Tersedia' })),
+  };
+  const checklist = buildInspectionChecklist(target, courtsCatalog);
+  const checked = validateCheckInSubmission({ ...allGood(checklist), roomCondition: 'Maintenance' }, checklist);
+  assert.ok(checked.ok);
+  const result = plan(checked.value, target, building);
+  const statuses = (rooms: unknown) => (rooms as { status: string }[]).map((room) => room.status);
+  assert.deepEqual(statuses(result.buildingPatch?.patch.ruanganList), ['Maintenance', 'Maintenance', 'Tersedia']);
+  assert.deepEqual(result.logs.map((entry) => entry.fasilitasId), ['ROOM-LAPANGAN-1', 'ROOM-LAPANGAN-2']);
+
+  const closed: RawBuilding = { ...building, ruanganList: result.buildingPatch!.patch.ruanganList as unknown[] };
+  const reopened = resolve(result.logs[0], { equipment: null, building: closed });
+  assert.deepEqual(statuses(reopened.buildingPatch?.patch.ruanganList), ['Tersedia', 'Maintenance', 'Tersedia']);
+});
+
 test('awaitsReturnCheck follows SIMPEL: approved, or finished with equipment still out', () => {
   assert.equal(awaitsReturnCheck(booking()), true);
   assert.equal(awaitsReturnCheck(booking({ checkInSelesai: true })), false);

@@ -25,7 +25,8 @@ import {
   describeShortages,
   findBuilding,
   findEquipmentShortages,
-  findRoom,
+  combinedFixtures,
+  findRooms,
   findRoomConflicts,
   formatFacility,
   handoverStarted,
@@ -306,9 +307,11 @@ export function approvalCautions(
     const names = rivals.map((other) => `${other.kegiatan || 'kegiatan lain'} (${other.jam})`).join('; ');
     cautions.push(`Ada pengajuan lain untuk tempat dan jam yang sama: ${names}.`);
   }
-  const room = findRoom(findBuilding(catalog.buildings, booking.gedung), booking.ruangan);
-  if (room?.status.toLowerCase() === 'maintenance') {
-    cautions.push('Ruangan ini sedang dalam perawatan.');
+  const rooms = findRooms(findBuilding(catalog.buildings, booking.gedung), booking.ruangan);
+  const closed = rooms.filter((room) => room.status.toLowerCase() === 'maintenance');
+  if (closed.length > 0) {
+    const place = rooms.length > 1 ? closed.map((room) => room.nama).join(', ') : 'Ruangan ini';
+    cautions.push(`${place} sedang dalam perawatan.`);
   }
   return cautions;
 }
@@ -398,8 +401,8 @@ export function handoverItems(
   booking: Pick<SimpelBooking, 'gedung' | 'ruangan' | 'fasilitasTambahan'>,
   buildings: SimpelBuilding[],
 ): string[] {
-  const room = findRoom(findBuilding(buildings, booking.gedung), booking.ruangan);
-  const builtIn = (room?.fasilitasBawaan ?? []).map((item) => (/^\d+x/.test(item) ? item : `1x ${item}`));
+  const rooms = findRooms(findBuilding(buildings, booking.gedung), booking.ruangan);
+  const builtIn = combinedFixtures(rooms).map((item) => (/^\d+x/.test(item) ? item : `1x ${item}`));
   const requested = booking.fasilitasTambahan;
   const requestedNames = new Set(requested.map((line) => parseFacility(line).name.toLowerCase()));
   const items = [
