@@ -86,9 +86,9 @@ export function BookingDetails({
         )}
         <Fact label="Pemohon">
           {booking.pemohon || '—'}
-          {(booking.applicantType || booking.ownerName) && (
+          {(booking.applicantType || booking.guest || booking.ownerName) && (
             <span className="block text-xs font-normal text-slate-500">
-              {[booking.applicantType, booking.ownerName && `dibuat di SAKU oleh ${booking.ownerName}`].filter(Boolean).join(' · ')}
+              {[booking.applicantType, booking.guest && 'tanpa akun', booking.ownerName && `dibuat di SAKU oleh ${booking.ownerName}`].filter(Boolean).join(' · ')}
             </span>
           )}
         </Fact>
@@ -96,6 +96,9 @@ export function BookingDetails({
           {booking.kontak ? (
             <a href={`tel:${booking.kontak.replace(/[^+\d]/g, '')}`} className="text-indigo-600 hover:underline">{booking.kontak}</a>
           ) : '—'}
+          {booking.guest && (
+            <span className="block text-xs font-normal text-slate-500">Sampaikan keputusan atau revisi lewat nomor ini.</span>
+          )}
         </Fact>
         <Fact label="Fasilitas">
           {booking.fasilitasTambahan.length === 0 ? 'Hanya ruangan' : (

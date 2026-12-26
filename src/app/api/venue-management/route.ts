@@ -12,8 +12,9 @@ export const dynamic = 'force-dynamic';
  * bookings, whoever made them (the work SIMPEL's approval and handover pages do).
  *
  * GET lists every booking with what may be done to it. POST takes `{ action,
- * bookingId, … }`: `approve`, `reject`, `request-revision`, `cancel` and
- * `handover`; `validate` (a student request still at BAK) is Super Admin only.
+ * bookingId, … }`: `approve`, `reject`, `request-revision`, `confirm-revision`
+ * (for an applicant without a SIMPEL account), `cancel` and `handover`;
+ * `validate` (a student request still at BAK) is Super Admin only.
  */
 
 async function authorize(request: NextRequest): Promise<AuthenticatedProfile> {

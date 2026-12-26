@@ -32,6 +32,8 @@ import {
   rejectionPatch,
   rejectionReason,
   resolveRevision,
+  REVISION_CONFIRMED_PATCH,
+  revisionConfirmedNotifications,
   revisionNotifications,
   revisionPatch,
   toManagedBookingViews,
@@ -207,6 +209,9 @@ export async function performManagementAction(
         );
       }
 
+      case 'confirm-revision':
+        return finish({ ...REVISION_CONFIRMED_PATCH }, (updated) => revisionConfirmedNotifications(updated, actor));
+
       case 'cancel': {
         const siblings: SimpelBooking[] = [];
         if (request.cancelSeries && booking.sakuGroupId) {
@@ -250,6 +255,7 @@ const AUDIT_ACTIONS: Record<ManagementAction, string> = {
   approve: 'VENUE_BOOKING_APPROVED',
   reject: 'VENUE_BOOKING_REJECTED',
   'request-revision': 'VENUE_BOOKING_REVISION_REQUESTED',
+  'confirm-revision': 'VENUE_BOOKING_REVISION_CONFIRMED',
   cancel: 'VENUE_BOOKING_CANCELLED',
   handover: 'VENUE_BOOKING_HANDED_OVER',
 };

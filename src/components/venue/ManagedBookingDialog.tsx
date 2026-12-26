@@ -55,6 +55,7 @@ const TITLES: Record<ManagementAction, { title: string; icon: LucideIcon; tone: 
   approve: { title: 'Setujui Pengajuan', icon: ClipboardCheck, tone: 'text-emerald-600' },
   reject: { title: 'Tolak Pengajuan', icon: ThumbsDown, tone: 'text-rose-500' },
   'request-revision': { title: 'Minta Revisi Fasilitas', icon: Pencil, tone: 'text-amber-500' },
+  'confirm-revision': { title: 'Catat Persetujuan Pemohon', icon: ClipboardCheck, tone: 'text-emerald-600' },
   cancel: { title: 'Batalkan Peminjaman', icon: XCircle, tone: 'text-rose-500' },
   handover: { title: 'Penyerahan Kunci Dan Fasilitas', icon: KeyRound, tone: 'text-indigo-600' },
 };
@@ -232,6 +233,10 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
 
   const spinner = (kind: 'save' | 'finish' = 'finish') => (busy === kind ? <Loader2 className="animate-spin" /> : null);
   const noteMissing = !note.trim();
+  // Someone without an account hears nothing from SIMPEL, so the reviewer has to call.
+  const told = booking.guest
+    ? `Pekarya diberi tahu di SIMPEL. Pemohon tidak punya akun, jadi hubungi ${booking.kontak}.`
+    : 'Pemohon dan Pekarya diberi tahu di SIMPEL.';
   const back = initialStep === 'detail' ? () => go('detail') : onClose;
 
   let body: React.ReactNode;
@@ -244,6 +249,7 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
         {can('cancel') && <Button type="button" className={cn(SOFT_BUTTON.rose, FOOTER_BUTTON)} onClick={() => go('cancel')}>Batalkan peminjaman</Button>}
         {can('reject') && <Button type="button" className={cn(SOFT_BUTTON.rose, FOOTER_BUTTON)} onClick={() => go('reject')}>Tolak</Button>}
         {can('request-revision') && <Button type="button" className={cn(SOFT_BUTTON.amber, FOOTER_BUTTON)} onClick={() => go('request-revision')}>Minta revisi</Button>}
+        {can('confirm-revision') && <Button type="button" className={PRIMARY} onClick={() => go('confirm-revision')}>Pemohon setuju</Button>}
         {can('approve') && !blocked && <Button type="button" className={PRIMARY} onClick={() => go('approve')}>Setujui</Button>}
         {can('validate') && <Button type="button" className={PRIMARY} onClick={() => go('validate')}>Validasi</Button>}
         {can('handover') && <Button type="button" className={PRIMARY} onClick={() => go('handover')}>Serahkan</Button>}
@@ -260,7 +266,7 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
         <div className="space-y-4">
           <p className="text-sm text-slate-600">
             {step === 'approve'
-              ? `${inspectionLocationLabel(booking)} dijadwalkan pada ${bookingWhen(booking)}. Pemohon dan Pekarya diberi tahu di SIMPEL.`
+              ? `${inspectionLocationLabel(booking)} dijadwalkan pada ${bookingWhen(booking)}. ${told}`
               : 'Pengajuan diteruskan untuk persetujuan jadwal dan fasilitas.'}
           </p>
           {step === 'approve' && booking.cautions.map((caution) => (
@@ -280,6 +286,7 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
     } else if (step === 'reject') {
       body = (
         <div className="space-y-4">
+          {booking.guest && <p className="text-sm text-slate-600">Pemohon tidak punya akun. Sampaikan alasannya ke {booking.kontak}.</p>}
           <NoteField label="Alasan Penolakan" required value={note} onChange={setNote} placeholder="Contoh: Ruangan dipakai ujian pada jam tersebut." />
           {booking.alternatives.length > 0 && (
             <fieldset className="space-y-2">
@@ -315,14 +322,37 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
         <div className="space-y-5">
           <RevisionEditor booking={booking} bookings={bookings} catalog={catalog} lines={lines} onChange={setLines} />
           <NoteField label="Catatan Revisi" required value={note} onChange={setNote} placeholder="Contoh: Kursi hanya tersedia 200 unit." />
-          <p className="text-xs text-slate-500">Pemohon perlu mengonfirmasi perubahan ini di SIMPEL sebelum pengajuan bisa disetujui.</p>
+          <p className="text-xs text-slate-500">
+            {booking.guest
+              ? `Pemohon tidak punya akun. Hubungi ${booking.kontak}, lalu catat persetujuannya di sini.`
+              : 'Pemohon perlu mengonfirmasi perubahan ini di SIMPEL sebelum pengajuan bisa disetujui.'}
+          </p>
         </div>
       );
       footer = (
         <>
           {backButton}
           <Button type="button" className={PRIMARY} disabled={busy !== null || noteMissing} onClick={() => void submit('request-revision', { revision: lines })}>
-            {spinner()}Kirim revisi
+            {spinner()}{booking.guest ? 'Simpan revisi' : 'Kirim revisi'}
+          </Button>
+        </>
+      );
+    } else if (step === 'confirm-revision') {
+      body = (
+        <div className="space-y-3">
+          <p className="text-sm text-slate-600">
+            Lanjutkan jika pemohon ({booking.kontak}) sudah menyetujui fasilitas ini. Pengajuan lalu bisa disetujui.
+          </p>
+          <ul className="space-y-0.5 text-sm font-medium text-slate-800">
+            {booking.fasilitasTambahan.length === 0 ? <li>Hanya ruangan</li> : booking.fasilitasTambahan.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
+      );
+      footer = (
+        <>
+          {backButton}
+          <Button type="button" className={PRIMARY} disabled={busy !== null} onClick={() => void submit('confirm-revision', {})}>
+            {spinner()}Pemohon setuju
           </Button>
         </>
       );
@@ -330,7 +360,7 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
       body = (
         <div className="space-y-4">
           <p className="text-sm text-slate-600">
-            Jadwal {inspectionLocationLabel(booking)} pada {bookingWhen(booking)} dibebaskan. Pemohon dan Pekarya diberi tahu di SIMPEL.
+            Jadwal {inspectionLocationLabel(booking)} pada {bookingWhen(booking)} dibebaskan. {told}
           </p>
           {seriesDays > 1 && (
             <fieldset className="space-y-1">

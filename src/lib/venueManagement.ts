@@ -17,10 +17,7 @@
  */
 
 import { CLASS_SCHEDULE_UNAVAILABLE, CLASS_STATUS, classEntriesOn, type ClassSession } from '@/lib/classSchedule';
-import {
-  borrowerNotificationEmail,
-  isBookingEnded,
-} from '@/lib/venueInspection';
+import { isBookingEnded } from '@/lib/venueInspection';
 import {
   addDays,
   bookingDetails,
@@ -32,6 +29,7 @@ import {
   findRoomConflicts,
   formatFacility,
   handoverStarted,
+  isGuestBooking,
   isValidDateString,
   isWholeBuilding,
   jakartaNow,
@@ -141,7 +139,7 @@ export function awaitsHandover(booking: SimpelBooking, clock: CampusClock = jaka
 
 // ─── Who may do what ────────────────────────────────────────────────────────
 
-export const MANAGEMENT_ACTIONS = ['validate', 'approve', 'reject', 'request-revision', 'cancel', 'handover'] as const;
+export const MANAGEMENT_ACTIONS = ['validate', 'approve', 'reject', 'request-revision', 'confirm-revision', 'cancel', 'handover'] as const;
 export type ManagementAction = (typeof MANAGEMENT_ACTIONS)[number];
 
 export function isManagementAction(value: unknown): value is ManagementAction {
@@ -150,7 +148,9 @@ export function isManagementAction(value: unknown): value is ManagementAction {
 
 /**
  * The buttons SIMPEL shows Biro Umum. A student request still waiting for BAK
- * is BAK's to validate or refuse, which in SAKU is Super Admin.
+ * is BAK's to validate or refuse, which in SAKU is Super Admin. An applicant
+ * without an account cannot answer a revision in SIMPEL, so the reviewer records
+ * their answer ("Pemohon setuju", or a refusal).
  */
 export function canManageBooking(
   booking: SimpelBooking,
@@ -160,15 +160,18 @@ export function canManageBooking(
 ): boolean {
   const { status } = booking;
   const waitsForBak = status === 'menunggu_bak';
+  const waitsForGuest = status === 'menunggu_konfirmasi_mhs' && isGuestBooking(booking);
   switch (action) {
     case 'validate':
       return waitsForBak && viewerRole === 'super_admin' && !hoursPassed(booking, clock);
     case 'approve':
       return REVIEWABLE_STATUSES.includes(status) && !hoursPassed(booking, clock);
     case 'reject':
-      return REVIEWABLE_STATUSES.includes(status) || (waitsForBak && viewerRole === 'super_admin');
+      return REVIEWABLE_STATUSES.includes(status) || waitsForGuest || (waitsForBak && viewerRole === 'super_admin');
     case 'request-revision':
       return status === 'menunggu_biro_umum' && !hoursPassed(booking, clock);
+    case 'confirm-revision':
+      return waitsForGuest && !hoursPassed(booking, clock);
     case 'cancel':
       return status === 'disetujui' && !handoverStarted(booking) && !hoursPassed(booking, clock);
     case 'handover':
@@ -548,7 +551,7 @@ export function parseManagementRequest(body: unknown): ManagementRequest {
   };
 }
 
-const NOTE_LABELS: Record<Exclude<ManagementAction, 'handover'>, string> = {
+const NOTE_LABELS: Record<Exclude<ManagementAction, 'handover' | 'confirm-revision'>, string> = {
   validate: 'Catatan',
   approve: 'Catatan',
   reject: 'Alasan penolakan',
@@ -558,7 +561,7 @@ const NOTE_LABELS: Record<Exclude<ManagementAction, 'handover'>, string> = {
 
 /** A note is optional when approving; everything sent back to the applicant needs one. */
 export function managementNoteError(action: ManagementAction, note: string): string | null {
-  if (action === 'handover') return null;
+  if (action === 'handover' || action === 'confirm-revision') return null;
   if (!note && (action === 'approve' || action === 'validate')) return null;
   return textFieldError(note, NOTE_LABELS[action], MAX_REVIEW_NOTE_LENGTH);
 }
@@ -590,6 +593,9 @@ export function revisionPatch(
   };
 }
 
+/** What SIMPEL writes when an applicant confirms a revision; the request can then be approved. */
+export const REVISION_CONFIRMED_PATCH = { status: 'direvisi_mhs' } as const;
+
 /** `cancelledBy: 'biro_umum'` is the value both apps already read as "cancelled by the campus". */
 export function cancellationPatch(note: string, nowIso: string, sibling: boolean): Record<string, unknown> {
   return {
@@ -611,14 +617,16 @@ export interface ManagementActor {
   email: string | null;
 }
 
-export function applicantEmail(booking: Pick<SimpelBooking, 'createdByEmail' | 'pemohon'>): string {
-  return booking.createdByEmail || borrowerNotificationEmail(booking.pemohon);
-}
-
 type Detail = { label: string; value: string };
+type DropFirst<T extends unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never;
 
 function mail(to: string, subject: string, title: string, intro: string, details: Detail[], alert?: string): NotificationDraft {
   return { to, subject, bodyHtml: buildSimpelEmailHtml(title, intro, details, alert, SAKU_EMAIL_FOOTER) };
+}
+
+/** The applicant's copy. A booking made without a SIMPEL account has no inbox to send it to. */
+function applicantMail(booking: SimpelBooking, ...message: DropFirst<Parameters<typeof mail>>): NotificationDraft[] {
+  return booking.createdByEmail ? [mail(booking.createdByEmail, ...message)] : [];
 }
 
 /** Biro Umum hears about every decision taken in its place, so both sides see the same state. */
@@ -635,8 +643,8 @@ function biroUmumNotice(booking: SimpelBooking, actor: ManagementActor, outcome:
 export function validationNotifications(booking: SimpelBooking, note: string): NotificationDraft[] {
   const catatan = note || DEFAULT_APPROVAL_NOTE;
   return [
-    mail(
-      applicantEmail(booking),
+    ...applicantMail(
+      booking,
       `[SIMPEL] Pengajuan ${booking.id} Disetujui oleh BAK`,
       'Validasi Tahap 1 Sukses (BAK)',
       `Halo ${booking.pemohon}, pengajuan Anda telah disetujui oleh BAK (Kemahasiswaan) dan diteruskan untuk persetujuan jadwal dan fasilitas.`,
@@ -655,8 +663,8 @@ export function validationNotifications(booking: SimpelBooking, note: string): N
 export function approvalNotifications(booking: SimpelBooking, actor: ManagementActor, note: string): NotificationDraft[] {
   const catatan = { label: 'Catatan', value: note || DEFAULT_APPROVAL_NOTE };
   return [
-    mail(
-      applicantEmail(booking),
+    ...applicantMail(
+      booking,
       `[SIMPEL] BERHASIL: Pengajuan ${booking.id} Telah Disetujui & Dijadwalkan`,
       'Peminjaman Fasilitas Disetujui & Dijadwalkan',
       `Selamat ${booking.pemohon}, pengajuan peminjaman fasilitas Anda telah disetujui dan masuk jadwal.`,
@@ -677,8 +685,8 @@ export function approvalNotifications(booking: SimpelBooking, actor: ManagementA
 export function rejectionNotifications(booking: SimpelBooking, actor: ManagementActor, reason: string): NotificationDraft[] {
   const alasan = { label: 'Alasan Penolakan', value: reason };
   return [
-    mail(
-      applicantEmail(booking),
+    ...applicantMail(
+      booking,
       `[SIMPEL] PEMBERITAHUAN: Pengajuan ${booking.id} Ditolak`,
       'Permohonan Peminjaman Ditolak',
       `Halo ${booking.pemohon}, mohon maaf permohonan peminjaman fasilitas Anda untuk kegiatan "${booking.kegiatan}" belum dapat disetujui.`,
@@ -695,8 +703,8 @@ export function rejectionNotifications(booking: SimpelBooking, actor: Management
 export function revisionNotifications(booking: SimpelBooking, actor: ManagementActor, note: string): NotificationDraft[] {
   const catatan = { label: 'Catatan Revisi', value: note };
   return [
-    mail(
-      applicantEmail(booking),
+    ...applicantMail(
+      booking,
       `[SIMPEL] Tindakan Diperlukan: Revisi Pengajuan Peminjaman ${booking.id}`,
       'Tinjauan Ulang & Revisi Peminjaman',
       `Halo ${booking.pemohon}, pengajuan peminjaman fasilitas Anda untuk kegiatan "${booking.kegiatan}" memerlukan konfirmasi karena ada penyesuaian fasilitas.`,
@@ -705,12 +713,17 @@ export function revisionNotifications(booking: SimpelBooking, actor: ManagementA
         catatan,
         {
           label: 'Tindakan Anda',
-          value: "Buka peminjaman Anda di SIMPEL lalu klik 'Setujui & Konfirmasi Barang' untuk melanjutkan.",
+          value: "Buka peminjaman Anda di SIMPEL lalu klik 'Konfirmasi revisi' untuk melanjutkan.",
         },
       ],
     ),
     biroUmumNotice(booking, actor, 'Diminta Revisi', [catatan]),
   ];
+}
+
+/** The applicant said yes on the phone, so only Biro Umum needs to see it. */
+export function revisionConfirmedNotifications(booking: SimpelBooking, actor: ManagementActor): NotificationDraft[] {
+  return [biroUmumNotice(booking, actor, 'Direvisi Dengan Persetujuan Pemohon', [])];
 }
 
 /** One set for the whole cancellation, whether it covers one day or a series. */
@@ -728,8 +741,8 @@ export function cancellationNotifications(
   ];
   const scope = series ? ` (rangkaian ${cancelledDates.length} hari)` : '';
   return [
-    mail(
-      applicantEmail(booking),
+    ...applicantMail(
+      booking,
       `[SIMPEL] PEMBERITAHUAN: Peminjaman ${booking.id}${scope} Dibatalkan`,
       `Peminjaman Fasilitas${scope} Dibatalkan`,
       `Halo ${booking.pemohon}, peminjaman fasilitas untuk kegiatan "${booking.kegiatan}"${scope} telah dibatalkan oleh pengelola fasilitas kampus.`,
@@ -753,8 +766,8 @@ export function handoverNotifications(booking: SimpelBooking, actor: ManagementA
     { label: 'Daftar Barang & Ruangan', value: (booking.fasilitasDiserahkan ?? []).join(', ') },
   ];
   return [
-    mail(
-      applicantEmail(booking),
+    ...applicantMail(
+      booking,
       `[SIMPEL] Serah Terima Fasilitas PJM ${booking.id} Sukses`,
       'Serah Terima Logistik Sukses',
       `Halo ${booking.pemohon}, seluruh fasilitas dan ruangan untuk kegiatan "${booking.kegiatan}" telah diserahkan dan siap digunakan.`,
@@ -790,6 +803,8 @@ export interface ManagedBookingView extends BookingSlot {
   kegiatan: string;
   pemohon: string;
   applicantType: string;
+  /** Requested without a SIMPEL account: they hear a decision only on `kontak`. */
+  guest: boolean;
   kontak: string;
   /** Who booked it in SAKU, when it came from SAKU. */
   ownerName: string | null;
@@ -864,6 +879,7 @@ export function toManagedBookingViews(
       kegiatan: booking.kegiatan,
       pemohon: booking.pemohon,
       applicantType: applicantTypeLabel(booking.tipePemohon),
+      guest: isGuestBooking(booking),
       kontak: booking.kontak,
       ownerName: booking.sakuDisplayName ?? null,
       submittedOn: booking.tanggalDibuat || null,

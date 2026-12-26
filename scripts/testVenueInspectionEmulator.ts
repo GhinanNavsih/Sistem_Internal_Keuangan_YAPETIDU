@@ -55,6 +55,7 @@ async function main() {
     pemohon: 'A. Khaerudin',
     tipePemohon: 'tu',
     kontak: '0812',
+    createdByEmail: 'peminjam@example.test',
     gedung: 'Gedung Kuliah Kampus Utama',
     ruangan: 'Theater Room',
     waktu: '2026-09-28',

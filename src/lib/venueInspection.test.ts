@@ -63,6 +63,7 @@ function booking(overrides: Partial<SimpelBooking> = {}): SimpelBooking {
     kegiatan: 'Pelatihan Puskom',
     status: 'disetujui',
     fasilitasTambahan: ['1x Kipas Angin Gantung'],
+    createdByEmail: 'peminjam@unipdu.ac.id',
     ...overrides,
   });
 }
@@ -300,7 +301,10 @@ test('a clean return closes the booking and releases campus stock', () => {
   assert.deepEqual(result.logs, []);
   assert.deepEqual(result.damageSummaries, []);
   assert.equal(result.notifications.length, 1);
-  assert.equal(result.notifications[0].to, 'akhaerudinsag@unipdu.ac.id');
+  assert.equal(result.notifications[0].to, 'peminjam@unipdu.ac.id');
+  const noAccount = plan(resolved(allGood()), booking({ createdByEmail: undefined, source: 'tamu' }));
+  assert.deepEqual(noAccount.notifications, [], 'a borrower without an account has no inbox');
+  assert.equal(noAccount.bookingPatch.status, 'selesai');
   assert.match(result.notifications[0].subject, /Pengembalian Sukses & Lengkap: PJM PJM-1/);
 });
 

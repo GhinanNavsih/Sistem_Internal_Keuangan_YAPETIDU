@@ -90,6 +90,8 @@ test('each status offers the actions SIMPEL gives Biro Umum', () => {
   assert.deepEqual(actions('menunggu_biro_umum'), ['approve', 'reject', 'request-revision']);
   assert.deepEqual(actions('direvisi_mhs'), ['approve', 'reject']);
   assert.deepEqual(actions('menunggu_konfirmasi_mhs'), []);
+  assert.deepEqual(actions('menunggu_konfirmasi_mhs', 'satker_head', { source: 'tamu' }), ['reject', 'confirm-revision']);
+  assert.deepEqual(actions('menunggu_biro_umum', 'satker_head', { source: 'tamu' }), ['approve', 'reject', 'request-revision']);
   assert.deepEqual(actions('disetujui'), ['cancel', 'handover']);
   assert.deepEqual(actions('disetujui', 'satker_head', { fasilitasDiserahkan: ['2x Mic Wireless'] }), ['handover']);
   assert.deepEqual(actions('disetujui', 'satker_head', { serahTerimaSelesai: true }), []);
@@ -261,18 +263,22 @@ test('cancelling marks who did it, and a series names its days', () => {
   });
   assert.match(String(cancellationPatch('x', '', true).alasanPenolakan), /^Dibatalkan bersama rangkaian/);
   const actor = { uid: 'u', name: 'Kepala', role: 'satker_head', email: null };
-  const [applicant] = cancellationNotifications(booking(), actor, 'x', ['2026-12-28', '2026-12-29']);
+  const [applicant] = cancellationNotifications(booking({ createdByEmail: 'ketua@unipdu.ac.id' }), actor, 'x', ['2026-12-28', '2026-12-29']);
   assert.match(applicant.bodyHtml, /2026-12-28, 2026-12-29/);
 });
 
 test('notifications reach the applicant, Pekarya and Biro Umum, escaped', () => {
   const actor = { uid: 'u', name: 'Kepala <b>', role: 'satker_head', email: null };
-  const drafts = approvalNotifications(booking(), actor, '');
+  const drafts = approvalNotifications(booking({ createdByEmail: 'ketua@unipdu.ac.id' }), actor, '');
   assert.deepEqual(drafts.map((draft) => draft.to), [
-    'himpunanmahasiswa@unipdu.ac.id', 'maintenance@unipdu.ac.id', 'biroumum@unipdu.ac.id',
+    'ketua@unipdu.ac.id', 'maintenance@unipdu.ac.id', 'biroumum@unipdu.ac.id',
   ]);
   assert.ok(drafts[2].bodyHtml.includes('Kepala &lt;b&gt;'));
-  assert.equal(approvalNotifications(booking({ createdByEmail: 'ketua@unipdu.ac.id' }), actor, '')[0].to, 'ketua@unipdu.ac.id');
+  assert.deepEqual(
+    approvalNotifications(booking(), actor, '').map((draft) => draft.to),
+    ['maintenance@unipdu.ac.id', 'biroumum@unipdu.ac.id'],
+    'without an account there is no inbox to write to',
+  );
 });
 
 test('the request body is read defensively', () => {

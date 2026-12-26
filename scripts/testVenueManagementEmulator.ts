@@ -61,6 +61,7 @@ async function main() {
     jam: '08:00 - 10:00',
     kegiatan: 'Seminar',
     status: 'menunggu_biro_umum',
+    createdByEmail: 'ketua@example.test',
     fasilitasTambahan: ['2x Mic Wireless'],
     suratName: 'surat.pdf',
     suratBase64: `data:application/pdf;base64,${'A'.repeat(200_000)}`,
@@ -91,7 +92,7 @@ async function main() {
   assert.equal((await read(winner)).fieldFromSimpel, 'keep me');
   assert.equal((await read(winner)).suratBase64.length, base.suratBase64.length, 'the letter survives');
   assert.equal((await read(loser)).status, 'menunggu_biro_umum');
-  assert.deepEqual(await mailTo(winner), ['biroumum@unipdu.ac.id', 'himpunanmahasiswa@unipdu.ac.id', 'maintenance@unipdu.ac.id']);
+  assert.deepEqual(await mailTo(winner), ['biroumum@unipdu.ac.id', 'ketua@example.test', 'maintenance@unipdu.ac.id']);
   assert.deepEqual(await mailTo(loser), [], 'a refused approval tells nobody');
   await assert.rejects(act('approve', { bookingId: loser }), refused(409, /sudah dipakai/));
   await assert.rejects(act('approve', { bookingId: winner }), refused(409, /sudah berubah/));
@@ -194,6 +195,33 @@ async function main() {
   assert.equal((await book('2027-01-13', siakadDown)).length, 1);
   await decide('approve', {}, siakadDown);
   assert.equal((await read('PJM-5')).status, 'disetujui');
+
+  // 10. A request from SIMPEL's public page (/ajukan), stored exactly as its /api/pengajuan does: nobody can
+  // answer a revision in SIMPEL, so the head records the answer, and no notice goes to an applicant's inbox.
+  const guest = {
+    tipePemohon: 'pihak_luar', pemohon: 'PT Contoh', source: 'tamu', createdByEmail: null, paketAcara: null, budget: null,
+    suratName: null, suratBase64: null,
+  };
+  await seed('PJM-SIM-TAMU', { ...guest, waktu: '2027-01-20' });
+  await seed('PJM-SIM-TOLAK', { ...guest, waktu: '2027-01-21' });
+  for (const bookingId of ['PJM-SIM-TAMU', 'PJM-SIM-TOLAK']) {
+    await assert.rejects(act('confirm-revision', { bookingId }), refused(409), 'nothing to confirm yet');
+    await act('request-revision', { bookingId, note: 'Mic tersisa satu.', revision: [{ name: 'Mic Wireless', qty: 1 }] });
+    await assert.rejects(act('approve', { bookingId }), refused(409));
+  }
+  const waiting = (await listManagedBookings(db, 'satker_head', now)).bookings.find((entry) => entry.id === 'PJM-SIM-TAMU');
+  assert.deepEqual([waiting?.guest, waiting?.actions], [true, ['reject', 'confirm-revision']]);
+  await act('confirm-revision', { bookingId: 'PJM-SIM-TAMU' });
+  assert.equal((await read('PJM-SIM-TAMU')).status, 'direvisi_mhs');
+  await act('approve', { bookingId: 'PJM-SIM-TAMU' });
+  assert.equal((await read('PJM-SIM-TAMU')).status, 'disetujui');
+  await act('reject', { bookingId: 'PJM-SIM-TOLAK', note: 'Pemohon batal.' });
+  assert.equal((await read('PJM-SIM-TOLAK')).status, 'ditolak');
+  assert.deepEqual([...new Set(await mailTo('PJM-SIM-TAMU'))], ['biroumum@unipdu.ac.id', 'maintenance@unipdu.ac.id']);
+
+  // Someone with an account still confirms in SIMPEL themselves.
+  await seed('PJM-AKUN', { waktu: '2027-01-22', status: 'menunggu_konfirmasi_mhs' });
+  await assert.rejects(act('confirm-revision', { bookingId: 'PJM-AKUN' }), refused(409));
 
   await assert.rejects(act('approve', { bookingId: 'tidak-ada' }), refused(404));
   await assert.rejects(act('approve', { bookingId: '../x' }), refused(400));

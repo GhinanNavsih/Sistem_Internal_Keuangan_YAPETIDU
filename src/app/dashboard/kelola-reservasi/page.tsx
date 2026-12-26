@@ -87,7 +87,8 @@ const EMPTY: Record<StatusFilter, string> = {
 
 const HEAD = 'text-xs font-semibold text-slate-500';
 
-function outcomeMessage({ action, changed, handoverCompleted }: ManagementOutcome, name: string): string {
+function outcomeMessage({ action, changed, handoverCompleted }: ManagementOutcome, booking: ManagedBookingView | null): string {
+  const name = booking?.kegiatan || 'Peminjaman';
   switch (action) {
     case 'validate':
       return `${name} divalidasi dan diteruskan untuk persetujuan.`;
@@ -96,7 +97,9 @@ function outcomeMessage({ action, changed, handoverCompleted }: ManagementOutcom
     case 'reject':
       return `${name} ditolak.`;
     case 'request-revision':
-      return `Revisi ${name} dikirim ke pemohon.`;
+      return booking?.guest ? `Revisi ${name} disimpan. Hubungi pemohon di ${booking.kontak}.` : `Revisi ${name} dikirim ke pemohon.`;
+    case 'confirm-revision':
+      return `Persetujuan pemohon untuk ${name} dicatat.`;
     case 'cancel':
       return changed > 1 ? `${name} dibatalkan untuk ${changed} hari.` : `${name} dibatalkan.`;
     case 'handover':
@@ -112,6 +115,11 @@ function NextActions({ booking, onStep }: { booking: ManagedBookingView; onStep:
       {can('approve') && booking.problems.length === 0 && (
         <Button type="button" className={SOFT_BUTTON.emerald} onClick={() => onStep(booking, 'approve')}>
           <ThumbsUp className="size-3.5" /> Setujui
+        </Button>
+      )}
+      {can('confirm-revision') && (
+        <Button type="button" className={SOFT_BUTTON.emerald} onClick={() => onStep(booking, 'confirm-revision')}>
+          <ThumbsUp className="size-3.5" /> Pemohon setuju
         </Button>
       )}
       {can('validate') && (
@@ -388,7 +396,7 @@ function VenueManagementContent() {
   };
 
   const handleDone = (outcome: ManagementOutcome) => {
-    setMessage({ type: 'success', text: outcomeMessage(outcome, booking?.kegiatan || 'Peminjaman') });
+    setMessage({ type: 'success', text: outcomeMessage(outcome, booking) });
     setOpened(null);
     void load();
   };

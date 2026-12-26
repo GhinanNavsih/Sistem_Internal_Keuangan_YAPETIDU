@@ -101,6 +101,17 @@ export interface SimpelBooking {
   fasilitasOriginal?: string[];
 }
 
+/**
+ * `source` of a request sent from SIMPEL's public page by someone without an
+ * account (`GUEST_SOURCE` in the simpel-unipdu repo). They have no inbox and
+ * cannot confirm anything in SIMPEL: they are reached on `kontak`.
+ */
+export const SIMPEL_GUEST_SOURCE = 'tamu';
+
+export function isGuestBooking(booking: Pick<SimpelBooking, 'source'>): boolean {
+  return booking.source === SIMPEL_GUEST_SOURCE;
+}
+
 /** The fields the availability rules need from a booking. */
 export type BookingSlot = Pick<
   SimpelBooking,

@@ -803,11 +803,6 @@ function describeDamage(damageTypes: string[], notes: string, fallback: string):
   return `${detail} ${notes || fallback}`.trim();
 }
 
-/** SIMPEL's address for a borrower's bell: the name, letters and digits only. */
-export function borrowerNotificationEmail(pemohon: string): string {
-  return `${pemohon.toLowerCase().replace(/[^a-z0-9]/g, '') || 'pemohon'}@unipdu.ac.id`;
-}
-
 function jakartaTimestamp(date: Date): string {
   return date.toLocaleString('id-ID', { timeZone: VENUE_TIME_ZONE });
 }
@@ -1046,10 +1041,10 @@ export function planCheckIn(input: CheckInPlanInput): CheckInPlan {
     );
   }
 
-  // D. The borrower's notice.
+  // D. The borrower's notice, unless they have no SIMPEL account to read it with.
   const hasDamage = damageSummaries.length > 0;
-  email(
-    borrowerNotificationEmail(booking.pemohon),
+  if (booking.createdByEmail) email(
+    booking.createdByEmail,
     hasDamage
       ? `[SIMPEL] Pengembalian Fasilitas Selesai dengan Catatan: PJM ${booking.id}`
       : `[SIMPEL] Pengembalian Sukses & Lengkap: PJM ${booking.id}`,
