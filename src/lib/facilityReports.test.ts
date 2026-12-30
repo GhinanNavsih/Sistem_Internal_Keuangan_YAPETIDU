@@ -214,14 +214,14 @@ const SAMPLE_BUILDINGS: FacilityLocationBuilding[] = [
   },
 ];
 
-test('facility location descriptions match the venue reservation format and keep maintenance info visible', () => {
+test('facility location descriptions show room count for buildings and floor/capacity/maintenance for rooms', () => {
   assert.equal(
     facilityBuildingDescription(SAMPLE_BUILDINGS[0]),
-    'Sektor Ilmu Kesehatan Kampus Utama · 3 ruangan',
+    '3 ruangan',
   );
   assert.equal(
     facilityBuildingDescription(SAMPLE_BUILDINGS[2]),
-    'Sektor Barat Kampus Utama · belum ada ruangan',
+    'belum ada ruangan',
   );
   assert.equal(
     facilityRoomDescription(SAMPLE_BUILDINGS[0].ruanganList[0]),

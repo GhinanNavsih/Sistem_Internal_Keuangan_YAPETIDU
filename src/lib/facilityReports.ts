@@ -136,12 +136,9 @@ function normalizeRoomKey(name: string): string {
 }
 
 export function facilityBuildingDescription(building: FacilityLocationBuilding): string {
-  return [
-    building.lokasi,
-    building.ruanganList.length === 0 ? 'belum ada ruangan' : `${building.ruanganList.length} ruangan`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  return building.ruanganList.length === 0
+    ? 'belum ada ruangan'
+    : `${building.ruanganList.length} ruangan`;
 }
 
 export function facilityRoomDescription(room: FacilityLocationRoom): string {
