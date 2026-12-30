@@ -2,6 +2,10 @@
 
 import { canEditEmployeeProfiles, canVerifyPayroll } from '@/lib/payroll/roles';
 import { bankDetailsDiffer, sakuBankDetails, type KoperasiEmployeeCollection } from '@/lib/koperasiMembers';
+import {
+  buildRevertPayload, arraySnapshot, getObjectDiff, mergeArraySnapshot, planRevert,
+  withoutKtpChanges, withoutKtpDocument, type ArraySnapshot, type EmployeeFieldChange,
+} from '@/lib/employeeEditDiff';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
@@ -83,6 +87,7 @@ import {
   addDoc,
   serverTimestamp,
   Timestamp,
+  deleteField,
 } from 'firebase/firestore';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { db } from '@/lib/firebase';
@@ -301,13 +306,6 @@ const toDateOnly = (value: unknown): string => {
   return parsed && Number.isFinite(parsed.getTime()) ? parsed.toISOString().slice(0, 10) : '';
 };
 
-// Keeps the KTP reference out of profile saves so an older form copy cannot overwrite a newer upload.
-const withoutKtpDocument = (info: object | undefined): Record<string, unknown> => {
-  const copy: Record<string, unknown> = { ...(info || {}) };
-  delete copy.ktp_document;
-  return copy;
-};
-
 const formatKtpUploadedAt = (value: unknown): string => {
   const date = typeof (value as { toDate?: () => Date } | null)?.toDate === 'function'
     ? (value as { toDate: () => Date }).toDate()
@@ -501,10 +499,7 @@ const parseDotsToNumber = (val: string): number => {
   return Number(clean) || 0;
 };
 
-interface FieldChange {
-  field: string;
-  oldValue: any;
-  newValue: any;
+interface FieldChange extends EmployeeFieldChange {
   /** Earning label(s) this field feeds that won't show their own diff row (e.g. education_level -> Tunjangan Fungsional). Absent when the field has no such derived impact. */
   payImpact?: readonly string[];
   /**
@@ -522,6 +517,8 @@ interface PendingEdit {
   tab: string;
   timestamp: string;
   changes: FieldChange[];
+  dependentsSnapshot?: ArraySnapshot;
+  positionsSnapshot?: ArraySnapshot;
 }
 
 interface PropagationResult {
@@ -575,54 +572,6 @@ function updateProfileDraftSlips(employeeId: string, changedFields: string[]) {
       }),
     },
   );
-}
-
-function getObjectDiff(oldObj: any, newObj: any, prefix = ''): FieldChange[] {
-  const diffs: FieldChange[] = [];
-
-  const getValueString = (val: any): any => {
-    if (val && typeof val.toDate === 'function') {
-      return val.toDate().toISOString().split('T')[0];
-    }
-    if (val && typeof val === 'object' && val.seconds !== undefined) {
-      return new Date(val.seconds * 1000).toISOString().split('T')[0];
-    }
-    return val;
-  };
-
-  const keys = new Set([...Object.keys(oldObj || {}), ...Object.keys(newObj || {})]);
-
-  keys.forEach(key => {
-    if (key === 'audit' || key === 'id' || key === 'updatedAt' || key === 'createdAt') return;
-
-    const oldVal = oldObj ? oldObj[key] : undefined;
-    const newVal = newObj ? newObj[key] : undefined;
-
-    const resolvedOld = getValueString(oldVal);
-    const resolvedNew = getValueString(newVal);
-
-    if (resolvedOld === resolvedNew) return;
-
-    // If both are objects (and not null/timestamps), recurse
-    if (
-      resolvedOld && resolvedNew &&
-      typeof resolvedOld === 'object' && typeof resolvedNew === 'object' &&
-      !(oldVal && typeof oldVal.toDate === 'function') &&
-      !(newVal && typeof newVal.toDate === 'function') &&
-      !(oldVal && oldVal.seconds !== undefined) &&
-      !(newVal && newVal.seconds !== undefined)
-    ) {
-      diffs.push(...getObjectDiff(oldVal, newVal, prefix ? `${prefix}.${key}` : key));
-    } else {
-      diffs.push({
-        field: prefix ? `${prefix}.${key}` : key,
-        oldValue: resolvedOld === undefined ? null : resolvedOld,
-        newValue: resolvedNew === undefined ? null : resolvedNew,
-      });
-    }
-  });
-
-  return diffs;
 }
 
 function familyDependentDiffs(oldMetrics: FamilyAllowanceMetrics | undefined, newMetrics: FamilyAllowanceMetrics | undefined): FieldChange[] {
@@ -1030,7 +979,10 @@ export default function EmployeesPage() {
     const saved = localStorage.getItem('pending_employee_edits');
     if (saved) {
       try {
-        setPendingEdits(JSON.parse(saved));
+        // Rows staged before the diff ignored the KTP must not reach the log or a revert.
+        setPendingEdits((JSON.parse(saved) as PendingEdit[])
+          .map((edit) => ({ ...edit, changes: withoutKtpChanges(edit.changes) }))
+          .filter((edit) => edit.changes.length > 0));
       } catch (e) {
         console.error('Failed to parse pending edits:', e);
       }
@@ -1683,7 +1635,7 @@ export default function EmployeesPage() {
 
       let changedFields: string[] = [];
       if (editingEmployee) {
-        const rawDiffs = getObjectDiff(editingEmployee, final)
+        const rawDiffs: FieldChange[] = getObjectDiff(editingEmployee, final)
           .filter(diff => !diff.field.startsWith('family_allowance_metrics.dependents'));
         rawDiffs.push(...familyDependentDiffs(
           editingEmployee.family_allowance_metrics,
@@ -1746,6 +1698,19 @@ export default function EmployeesPage() {
             timestamp: getLocalISOString(),
             changes: diffs
           };
+          // Firestore rejects undefined in EmpEditLog, so a missing snapshot leaves the key out.
+          if (activeTab === 'loyalis') {
+            const dependents = arraySnapshot(
+              editingEmployee.family_allowance_metrics?.dependents,
+              final.family_allowance_metrics?.dependents,
+            );
+            const positions = arraySnapshot(
+              editingEmployee.employment_profile?.structural_positions,
+              final.employment_profile?.structural_positions,
+            );
+            if (dependents) pendingChange.dependentsSnapshot = dependents;
+            if (positions) pendingChange.positionsSnapshot = positions;
+          }
           setPendingEdits(prev => {
             const existingIndex = prev.findIndex(item => item.employeeId === employeeId);
             let updated: PendingEdit[];
@@ -1770,9 +1735,14 @@ export default function EmployeesPage() {
               });
 
               if (mergedChanges.length > 0) {
+                const { dependentsSnapshot: _dependents, positionsSnapshot: _positions, ...staged } = existingEdit;
+                const dependents = mergeArraySnapshot('dependentsSnapshot', existingEdit, pendingChange.dependentsSnapshot);
+                const positions = mergeArraySnapshot('positionsSnapshot', existingEdit, pendingChange.positionsSnapshot);
                 updated = [...prev];
                 updated[existingIndex] = {
-                  ...existingEdit,
+                  ...staged,
+                  ...(dependents ? { dependentsSnapshot: dependents } : {}),
+                  ...(positions ? { positionsSnapshot: positions } : {}),
                   changes: mergedChanges,
                   timestamp: pendingChange.timestamp
                 };
@@ -1976,7 +1946,9 @@ export default function EmployeesPage() {
         timestamp: serverTimestamp(),
         createdAt: getLocalISOString(),
         editsCount: pendingEdits.length,
-        edits: pendingEdits
+        // The positions snapshot carries allowances, which the names-only rows of
+        // Admin Karyawan leave out on purpose. It is only needed for a revert.
+        edits: pendingEdits.map(({ positionsSnapshot: _positions, ...edit }) => edit)
       };
 
       await addDoc(collection(db, 'EmpEditLog'), logPayload);
@@ -1999,47 +1971,30 @@ export default function EmployeesPage() {
     try {
       setLocalLoading(true);
 
-      const reconstructNestedObject = (changes: FieldChange[]): any => {
-        const result: any = {};
-        changes.forEach(c => {
-          const parts = c.field.split('.');
-          let current = result;
-          for (let i = 0; i < parts.length - 1; i++) {
-            const part = parts[i];
-            if (!current[part] || typeof current[part] !== 'object') {
-              current[part] = {};
-            }
-            current = current[part];
-          }
-          const lastPart = parts[parts.length - 1];
-
-          let val = c.oldValue;
-          // Convert ISO date strings back to Firestore Timestamps
-          if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
-            const date = new Date(val);
-            if (!isNaN(date.getTime())) {
-              val = Timestamp.fromDate(date);
-            }
-          }
-          current[lastPart] = val;
-        });
-        return result;
-      };
-
       let bankSyncFailures = 0;
       let slipSyncFailed = false;
+      let slipBlocked = false;
+      // Edits whose dependent history could not be restored stay staged.
+      const unreverted: PendingEdit[] = [];
       // Revert each pending edit in Firestore
       for (const edit of pendingEdits) {
         const collectionName = edit.tab === 'loyalis' ? 'Employees_Loyalis' : 'Employees_BlueCollar';
         const docRef = doc(db, collectionName, edit.employeeId);
-        const revertPayload = reconstructNestedObject(edit.changes);
-        delete revertPayload.koperasiAuthUid;
-        delete revertPayload.koperasiUserId;
         const lifecycleEventId = createFinancialRequestId('employee-status-revert');
         if (!user) throw new Error('Sesi pengguna tidak tersedia. Silakan masuk kembali.');
-        await runTransaction(db, async transaction => {
+        const plan = await runTransaction(db, async transaction => {
           const latest = await transaction.get(docRef);
           if (!latest.exists()) throw new Error('Data pegawai tidak ditemukan. Muat ulang daftar.');
+          const plan = planRevert(edit, {
+            dependentsSnapshot: latest.data().family_allowance_metrics?.dependents,
+            positionsSnapshot: latest.data().employment_profile?.structural_positions,
+          });
+          if (plan.apply.length === 0 && plan.restore.length === 0) return plan;
+          const revertPayload = buildRevertPayload(plan, {
+            date: date => Timestamp.fromDate(date), removeField: () => deleteField(),
+          });
+          delete revertPayload.koperasiAuthUid;
+          delete revertPayload.koperasiUserId;
           transaction.set(docRef, {
             ...revertPayload,
             audit: employeeLifecycleAudit({
@@ -2047,17 +2002,21 @@ export default function EmployeesPage() {
               timestamp: serverTimestamp(), actorUid: user.uid, eventId: lifecycleEventId,
             }),
           }, { merge: true });
+          return plan;
         });
-        const changedFields = edit.changes.map(change => change.field);
-        if (edit.tab === 'loyalis' && (changedFields.includes('t_developer') || changedFields.includes('t_instruksional'))) {
+        if (plan.held.length > 0) unreverted.push({ ...edit, changes: plan.held });
+        // Draft slips took the edit when it was saved, so they take the revert too.
+        const changedFields = [...plan.apply, ...plan.restore].map(change => change.field);
+        if (changedFields.length > 0) {
           try {
-            await updateProfileDraftSlips(edit.employeeId, changedFields);
+            const { results } = await updateProfileDraftSlips(edit.employeeId, changedFields);
+            if (results.some(r => r.outcome === 'blocked_status' || r.outcome === 'immutable')) slipBlocked = true;
           } catch (propagationErr) {
-            console.error('Gagal menerapkan pembatalan tunjangan ke slip gaji:', propagationErr);
+            console.error('Gagal menerapkan pembatalan ke slip gaji:', propagationErr);
             slipSyncFailed = true;
           }
         }
-        if (edit.changes.some(change => /^(banking_info|bankAccount)\./.test(change.field))) {
+        if (plan.apply.some(change => /^(banking_info|bankAccount)\./.test(change.field))) {
           try {
             const employee = (await getDocFromServer(docRef)).data();
             if (employee?.koperasiAuthUid || employee?.koperasiUserId) {
@@ -2071,8 +2030,12 @@ export default function EmployeesPage() {
 
       }
 
-      setPendingEdits([]);
-      localStorage.removeItem('pending_employee_edits');
+      setPendingEdits(unreverted);
+      if (unreverted.length > 0) {
+        localStorage.setItem('pending_employee_edits', JSON.stringify(unreverted));
+      } else {
+        localStorage.removeItem('pending_employee_edits');
+      }
       setIsLogOpen(false);
 
       await fetchEmployees();
@@ -2080,10 +2043,20 @@ export default function EmployeesPage() {
       const bankNote = bankSyncFailures
         ? ' Sebagian rekening Koperasi belum tersinkron. Gunakan Samakan rekening di halaman Koperasi.'
         : '';
-      const payrollNote = slipSyncFailed
+      const payrollNote = (slipSyncFailed
         ? ' Slip gaji belum diperbarui. Gunakan Refresh Massal di halaman Payroll.'
-        : '';
-      setMessage({ type: 'success', text: `Seluruh perubahan berhasil dibatalkan dan dikembalikan (revert)!${bankNote}${payrollNote}` });
+        : '') + (slipBlocked
+        ? ' Slip yang sudah diverifikasi/dikunci tidak diubah — ditandai untuk ditinjau Badan Keuangan.'
+        : '');
+      if (unreverted.length > 0) {
+        const names = unreverted.map(edit => edit.name).join(', ');
+        setMessage({
+          type: 'error',
+          text: `Riwayat tanggungan atau jabatan struktural ${names} tidak dikembalikan karena data sebelumnya tidak tersimpan atau sudah berubah. Perbaiki lewat formulir pegawai bila perlu, lalu tekan Konfirmasi. Perubahan lain sudah dibatalkan.${bankNote}${payrollNote}`,
+        });
+      } else {
+        setMessage({ type: 'success', text: `Seluruh perubahan berhasil dibatalkan dan dikembalikan (revert)!${bankNote}${payrollNote}` });
+      }
     } catch (err) {
       console.error('Error reverting changes:', err);
       setMessage({ type: 'error', text: 'Gagal membatalkan dan mengembalikan perubahan.' });
