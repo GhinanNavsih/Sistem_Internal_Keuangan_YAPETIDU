@@ -504,4 +504,8 @@ test('a room reopens only when its last open log is closed', () => {
   assert.deepEqual(reopened.restored, ['Ruangan Theater Room kembali tersedia']);
 
   assert.equal(resolve(roomLog, { equipment: null, building, otherOpenRoomLogs: 1 }).buildingPatch, null);
+
+  // SIMPEL writes the same target for a room it closed, without `source`.
+  const closedInSimpel = resolve({ ...roomLog, source: undefined }, { equipment: null, building });
+  assert.deepEqual(closedInSimpel.restored, ['Ruangan Theater Room kembali tersedia']);
 });

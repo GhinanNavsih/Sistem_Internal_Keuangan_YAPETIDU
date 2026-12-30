@@ -615,8 +615,8 @@ export function validateCheckInSubmission(
 // ─── SIMPEL's repair log (`simpel_maintenance`) ─────────────────────────────
 
 /**
- * What a SAKU log points at, so closing it can put back what the check took.
- * SIMPEL's own logs have none and are closed the way SIMPEL closes them.
+ * What a log points at, so closing it can put back what the check took. SIMPEL
+ * writes one only for a room it closed (`/api/perawatan-ruangan`).
  */
 export type RepairTarget =
   | { kind: 'fixture'; buildingId: string | null; roomName: string; itemName: string }
@@ -636,7 +636,7 @@ export interface SimpelMaintenanceLog {
   status: RepairStatus;
   tanggalLapor: string;
   penanggungJawab: string;
-  // Extra fields. SAKU writes these; SIMPEL ignores them.
+  // Extra fields. SIMPEL writes and reads `sakuTarget` for rooms, and leaves `source` out.
   source?: 'saku';
   sakuTarget?: RepairTarget;
   dilaporkanOleh?: string;
@@ -691,6 +691,14 @@ export function normalizeMaintenanceLog(id: string, raw: unknown): SimpelMainten
     selesaiOlehUid: optionalText('selesaiOlehUid'),
     selesaiAt: optionalText('selesaiAt'),
   };
+}
+
+/**
+ * What closing this log puts back: a room whichever app closed it, building
+ * stock only for SAKU's own logs (SIMPEL does not put that back for its own).
+ */
+export function restorableTarget(log: SimpelMaintenanceLog): RepairTarget | undefined {
+  return log.source === 'saku' || log.sakuTarget?.kind === 'room' ? log.sakuTarget : undefined;
 }
 
 export interface RepairLogView {
@@ -1118,7 +1126,7 @@ export interface RepairResolutionInput {
   log: SimpelMaintenanceLog;
   /** The campus item whose id is the log's `fasilitasId`, if any (SIMPEL's rule). */
   equipment: EquipmentStock | null;
-  /** The building a SAKU log points at, when closing it changes the building. */
+  /** The building the log points at, when closing it changes the building. */
   building: RawBuilding | null;
   /** Other open logs for the same room; the room stays closed until the last one is done. */
   otherOpenRoomLogs: number;
@@ -1137,9 +1145,9 @@ export interface RepairResolutionPlan {
 
 /**
  * Port of SIMPEL's `handleResolveRepair`: the log becomes "Selesai" and a
- * campus item's "Rusak Berat" units go back into `totalStok`. For a log SAKU
- * wrote, building stock taken for "Rusak Berat" goes back too, and a room is
- * reopened for bookings once its last open log is closed.
+ * campus item's "Rusak Berat" units go back into `totalStok`. A room is
+ * reopened for bookings once its last open log is closed, and for a log SAKU
+ * wrote, building stock taken for "Rusak Berat" goes back too.
  */
 export function planRepairResolution(input: RepairResolutionInput): RepairResolutionPlan {
   const { log, equipment, building, actor, now } = input;
@@ -1156,7 +1164,7 @@ export function planRepairResolution(input: RepairResolutionInput): RepairResolu
     if (log.kondisi === 'Rusak Berat') restored.push(`${log.jumlah} unit ${equipment.nama} kembali ke stok`);
   }
 
-  const target = log.source === 'saku' ? log.sakuTarget : undefined;
+  const target = restorableTarget(log);
   if (target && building) {
     if (target.kind === 'building-item' && target.buildingId === building.id && log.kondisi === 'Rusak Berat') {
       const inventory = building.inventarisList.map((item) => ({ ...record(item) }));

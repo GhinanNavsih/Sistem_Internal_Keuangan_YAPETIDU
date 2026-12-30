@@ -19,6 +19,7 @@ import {
   normalizeMaintenanceLog,
   planCheckIn,
   planRepairResolution,
+  restorableTarget,
   toEquipmentStock,
   toRawBuilding,
   toRepairLogView,
@@ -215,7 +216,7 @@ export async function resolveRepair(
     if (log.status === 'Selesai') throw new HttpError(409, 'Perbaikan ini sudah ditandai selesai.');
 
     const equipmentId = SAFE_ID.test(log.fasilitasId) ? log.fasilitasId : null;
-    const target = log.source === 'saku' ? log.sakuTarget : undefined;
+    const target = restorableTarget(log);
     const buildingId =
       target && (target.kind === 'building-item' || target.kind === 'room') && target.buildingId && SAFE_ID.test(target.buildingId)
         ? target.buildingId
@@ -240,7 +241,10 @@ export async function resolveRepair(
       equipment: equipmentSnapshot?.exists ? toEquipmentStock(equipmentSnapshot.id, equipmentSnapshot.data()) : null,
       building: buildingSnapshot?.exists ? toRawBuilding(buildingSnapshot.id, buildingSnapshot.data()) : null,
       otherOpenRoomLogs: openRoomLogs
-        ? openRoomLogs.docs.filter((document) => document.id !== log.id).length
+        ? openRoomLogs.docs.filter(
+            // Another building can have a room of the same name.
+            (document) => document.id !== log.id && document.get('sakuTarget.buildingId') === buildingId,
+          ).length
         : 0,
       actor,
       now,

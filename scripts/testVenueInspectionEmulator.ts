@@ -202,6 +202,24 @@ async function main() {
     (error: unknown) => error instanceof HttpError && error.status === 409,
   );
 
+  // A room SIMPEL closed reopens too; the same room name in another building does not hold it.
+  await db.doc('simpel_gedung/GDG-03').update({
+    ruanganList: gedungAfterRepairs.ruanganList.map((room: { nama: string }) =>
+      room.nama === 'Aula Kecil' ? { ...room, status: 'Maintenance' } : room),
+  });
+  const simpelRoomLog = (id: string, buildingId: string) => db.doc(`simpel_maintenance/${id}`).set({
+    id, bookingId: 'PJM-OLD', fasilitasId: 'ROOM-AULA-KECIL', namaBarang: 'Ruangan: Aula Kecil', jumlah: 1, kondisi: 'Rusak Ringan',
+    keterangan: 'Kotor', status: 'Dalam Perbaikan', tanggalLapor: '2026-09-28', penanggungJawab: 'Biro Umum / Kebersihan',
+    sakuTarget: { kind: 'room', buildingId, roomName: 'Aula Kecil' },
+  });
+  await simpelRoomLog('MNT-RM-PJM-A-1', 'GDG-03');
+  await simpelRoomLog('MNT-RM-PJM-B-1', 'GDG-03');
+  await simpelRoomLog('MNT-RM-PJM-C-1', 'GDG-99');
+  assert.deepEqual((await resolveRepair(db, actor, 'MNT-RM-PJM-A-1')).restored, [], 'another repair of it is open');
+  assert.deepEqual((await resolveRepair(db, actor, 'MNT-RM-PJM-B-1')).restored, ['Ruangan Aula Kecil kembali tersedia']);
+  assert.equal((await db.doc('simpel_gedung/GDG-03').get()).data()!.ruanganList[0].status, 'Tersedia');
+  await db.doc('simpel_maintenance/MNT-RM-PJM-C-1').delete();
+
   const repairs = await listRepairLogs(db);
   assert.equal(repairs.filter((log) => log.status === 'Dalam Perbaikan').length, 1);
   assert.equal(repairs[0].status, 'Dalam Perbaikan', 'open repairs are listed first');
