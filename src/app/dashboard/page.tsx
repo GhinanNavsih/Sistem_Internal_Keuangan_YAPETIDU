@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import GlobalHeader from '@/components/GlobalHeader';
+import { StorageUsageMeter } from '@/components/StorageUsageMeter';
 import Link from 'next/link';
 import { useAuth } from '@/lib/AuthContext';
 import { useDashboardData } from '@/lib/DashboardDataContext';
@@ -1158,6 +1159,8 @@ export default function TreasuryDashboard() {
       <div className="absolute bottom-0 left-0 w-[500px] h-[500px] rounded-full bg-purple-100/30 blur-[100px] pointer-events-none" />
       <div className="max-w-[1400px] mx-auto space-y-4 relative z-10">
         <GlobalHeader />
+
+        {profile.role === 'super_admin' && <StorageUsageMeter />}
 
         {/* Section 1: Header & Period Selector */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 bg-white/40 backdrop-blur-md p-4 sm:p-6 rounded-md border border-slate-200/50 shadow-sm">

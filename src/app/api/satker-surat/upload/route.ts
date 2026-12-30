@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorResponse, HttpError, requireAuthenticatedProfile, requireSatkerHeadPage } from '@/lib/server/auth';
 import { canManageSuratMenyurat } from '@/lib/payroll/roles';
-import { saveUploadedFile } from '@/lib/server/storageUpload';
+import { saveUploadedFileWithInfo } from '@/lib/server/storageUpload';
 import { detectUploadFileType } from '@/lib/uploadFileTypes';
 import { randomUUID } from 'crypto';
 
@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 150) || 'berkas_surat';
     const storagePath = `satker-surat/${actor.uid}/${Date.now()}_${randomUUID().slice(0, 8)}_${safeName}`;
 
-    const url = await saveUploadedFile(storagePath, validatedFile, actor.uid, {
+    const stored = await saveUploadedFileWithInfo(storagePath, validatedFile, actor.uid, {
       contentType: detected.mime,
     });
 
@@ -37,9 +37,9 @@ export async function POST(request: NextRequest) {
       attachment: {
         id: randomUUID(),
         name: file.name,
-        url,
-        contentType: detected.mime,
-        size: file.size,
+        url: stored.url,
+        contentType: stored.contentType,
+        size: stored.size,
         uploadedAt: new Date().toISOString(),
       },
     });

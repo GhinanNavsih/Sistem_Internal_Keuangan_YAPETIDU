@@ -15,7 +15,7 @@ import {
   withdrawBansosRequest,
 } from '@/lib/server/santunan';
 import { jakartaToday } from '@/lib/server/payrollPeriod';
-import { saveUploadedFile, sanitizePathSegment } from '@/lib/server/storageUpload';
+import { saveUploadedFileWithInfo, sanitizePathSegment } from '@/lib/server/storageUpload';
 
 export const dynamic = 'force-dynamic';
 
@@ -71,7 +71,7 @@ export async function POST(request: NextRequest) {
 
     const safeName = sanitizePathSegment(file.name.replace(/\.[^/.]+$/, ''), 60) || 'bukti';
     uploadedPath = `bansos_requests/${employee.id}/${Date.now()}_${randomUUID().slice(0, 12)}_${safeName}.${fileType.extension}`;
-    const proofUrl = await saveUploadedFile(uploadedPath, file, actor.uid, {
+    const stored = await saveUploadedFileWithInfo(uploadedPath, file, actor.uid, {
       contentType: fileType.mime,
       customMetadata: { originalName: file.name.trim().slice(0, 180) },
     });
@@ -83,9 +83,9 @@ export async function POST(request: NextRequest) {
       proof: {
         name: file.name.trim().slice(0, 180) || `bukti.${fileType.extension}`,
         path: uploadedPath,
-        url: proofUrl,
-        contentType: fileType.mime,
-        size: file.size,
+        url: stored.url,
+        contentType: stored.contentType,
+        size: stored.size,
       },
     });
     if (result.idempotent) {

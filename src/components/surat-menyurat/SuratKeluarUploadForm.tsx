@@ -231,7 +231,7 @@ export default function SuratKeluarUploadForm({ surat = null, targetSatkerId, on
                 </span>
                 <span className="text-base font-semibold text-slate-800">Unggah Surat</span>
                 <span className="text-xs text-slate-500">Klik atau tarik berkas surat ke sini. AI akan membaca surat dan mengisi data secara otomatis.</span>
-                <span className="text-[11px] text-slate-400">Format: {UPLOAD_TYPES_TEXT} (Maks 10MB)</span>
+                <span className="text-[11px] text-slate-400">Format: {UPLOAD_TYPES_TEXT} (Foto maks 10MB, PDF maks 2MB)</span>
               </>
             )}
           </button>
@@ -298,7 +298,7 @@ export default function SuratKeluarUploadForm({ surat = null, targetSatkerId, on
           <div>
             <div className="flex items-center justify-between mb-2">
               <Label className="text-xs font-semibold text-slate-700">Berkas Surat (hasil pindai) *</Label>
-              <span className="text-[11px] text-slate-400">Format: {UPLOAD_TYPES_TEXT} (Maks 10MB)</span>
+              <span className="text-[11px] text-slate-400">Format: {UPLOAD_TYPES_TEXT} (Foto maks 10MB, PDF maks 2MB)</span>
             </div>
             {attachments.length > 0 && (
               <div className="space-y-2 mb-3">

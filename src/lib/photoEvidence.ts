@@ -1,9 +1,10 @@
 import { parseImageExif } from '@/lib/exif';
+import { PDF_MAX_BYTES } from '@/lib/storagePolicy';
 import type { PhotoAuditMetadata } from '@/lib/payroll/domain';
 
-// PDF proof receipts (e.g. SOPIR fuel/toll) aren't re-compressed, so they keep
-// this larger allowance. Images are compressed down to
-// MAX_PROOF_IMAGE_COMPRESSED_BYTES instead — see compressProofImage below.
+// The largest photo a picker takes. Images are compressed down to
+// MAX_PROOF_IMAGE_COMPRESSED_BYTES before upload (see compressProofImage below),
+// and the server applies the stored size limits of src/lib/storagePolicy.ts.
 export const MAX_PROOF_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_PROOF_IMAGE_COMPRESSED_BYTES = 1 * 1024 * 1024;
 export const PROOF_IMAGE_MAX_DIMENSION = 1280;
@@ -134,8 +135,8 @@ async function drawScaledCanvas(file: File): Promise<HTMLCanvasElement> {
 
 export async function compressProofImage(file: File): Promise<File> {
   if (isPdfFile(file)) {
-    if (file.size > MAX_PROOF_IMAGE_BYTES) {
-      throw new Error('Bukti PDF masih lebih dari 5 MB. Pilih berkas yang lebih kecil.');
+    if (file.size > PDF_MAX_BYTES) {
+      throw new Error('Bukti PDF lebih dari 2 MB. Pilih berkas yang lebih kecil atau gunakan foto.');
     }
     return file;
   }

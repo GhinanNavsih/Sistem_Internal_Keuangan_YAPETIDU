@@ -21,7 +21,8 @@ import {
   buildDepreciationJournal, depreciationEntryId, sameJournalLines, validateFixedAsset,
 } from '@/lib/satker-finance/depreciation';
 import { reconciliationDocId, validateReconciliationInput, type BankReconciliation } from '@/lib/satker-finance/bankReconciliation';
-import { MAX_UPLOAD_BYTES, UPLOAD_TYPES_TEXT, detectUploadFileType, parseBase64DataUrl } from '@/lib/uploadFileTypes';
+import { MAX_UPLOAD_BYTES, UPLOAD_TYPES_TEXT, detectUploadFileType, parseBase64DataUrl, uploadFileTypeFor } from '@/lib/uploadFileTypes';
+import { prepareForStorage } from '@/lib/server/storagePrepare';
 
 export const dynamic = 'force-dynamic';
 const noStore = { 'Cache-Control': 'no-store, max-age=0, must-revalidate' };
@@ -67,8 +68,10 @@ async function storeReceipts(dataUrls: unknown[], unitId: string, academicYear: 
   const paths: string[] = [];
   try {
     for (const { buffer, type } of files) {
-      const receiptPath = `satker-finance/${unitId}/${academicYear}/${entryId}_${randomBytes(8).toString('hex')}.${type.extension}`;
-      await adminStorage.bucket().file(receiptPath).save(buffer, { resumable: false, metadata: { contentType: type.mime } });
+      const stem = `satker-finance/${unitId}/${academicYear}/${entryId}_${randomBytes(8).toString('hex')}`;
+      const { bytes, contentType } = await prepareForStorage(buffer, type.mime, stem);
+      const receiptPath = `${stem}.${uploadFileTypeFor(contentType)?.extension ?? type.extension}`;
+      await adminStorage.bucket().file(receiptPath).save(bytes, { resumable: false, metadata: { contentType } });
       paths.push(receiptPath);
     }
   } catch (error) { await deleteReceipts(paths); throw error; }

@@ -23,6 +23,7 @@ import type { FinancialUnit, FinancialUnitListItem } from '@/lib/server/satkerFi
 import type { BookReadResult } from '@/lib/satker-finance/workbookBook';
 import type { WorkBook } from 'xlsx';
 import { fitUploadToLimit } from '@/lib/photoEvidence';
+import { DOCUMENT_IMAGE_MAX_BYTES } from '@/lib/storagePolicy';
 import { UPLOAD_ACCEPT, uploadFileProblem, uploadFileTypeFor, type UploadFileType } from '@/lib/uploadFileTypes';
 import { Button } from '@/components/ui/button';
 import { CurrencyInput } from '@/components/ui/currency-input';
@@ -327,7 +328,7 @@ export default function SatkerFinancePage() {
     window.requestAnimationFrame(() => composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
   };
 
-  // Adds the picked files to the receipts, each compressed to MAX_ENTRY_RECEIPT_BYTES (photos only; a PDF over the limit is refused).
+  // Adds the picked files to the receipts. Photos are compressed to DOCUMENT_IMAGE_MAX_BYTES; a PDF over MAX_ENTRY_RECEIPT_BYTES is refused.
   // Files that cannot be added are named in the error; the others are kept.
   const addReceipts = async (picked: File[]) => {
     setPreparingReceipts(true);
@@ -338,7 +339,8 @@ export default function SatkerFinancePage() {
       if (savedReceiptCount + receipts.length + added.length >= MAX_ENTRY_RECEIPTS) { failures.push(`${file.name}: satu jurnal maksimal memiliki ${MAX_ENTRY_RECEIPTS} bukti.`); continue; }
       const problem = uploadFileProblem(file, Number.POSITIVE_INFINITY);
       if (problem) { failures.push(`${file.name}: ${problem}`); continue; }
-      try { added.push(await fitUploadToLimit(file, MAX_ENTRY_RECEIPT_BYTES)); }
+      const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      try { added.push(await fitUploadToLimit(file, isPdf ? MAX_ENTRY_RECEIPT_BYTES : DOCUMENT_IMAGE_MAX_BYTES)); }
       catch (cause) { failures.push(`${file.name}: ${cause instanceof Error ? cause.message : 'tidak dapat diproses.'}`); }
     }
     if (added.length) setReceipts((current) => [...current, ...added]);

@@ -12,7 +12,7 @@ import {
 import { gantiLiburAttachmentContentType } from '@/lib/payroll/gantiLiburAttachments';
 import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
 import { familyRequestChildOptions, parseFamilyRequestId, requireSelfLoyalisProfile, serializeFamilyRequest } from '@/lib/server/familyAllowanceRequests';
-import { saveUploadedFile, sanitizePathSegment } from '@/lib/server/storageUpload';
+import { saveUploadedFileWithInfo, sanitizePathSegment } from '@/lib/server/storageUpload';
 
 export const dynamic = 'force-dynamic';
 
@@ -105,7 +105,7 @@ export async function POST(request: NextRequest) {
       (file.name.split('.').pop() || contentType.split('/')[1] || 'img').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8);
     const safeName = sanitizePathSegment(file.name.replace(/\.[^/.]+$/, ''), 60) || 'bukti';
     uploadedPath = `family_allowance_requests/${employee.id}/${Date.now()}_${randomUUID().slice(0, 12)}_${safeName}.${extension}`;
-    const proofUrl = await saveUploadedFile(uploadedPath, file, actor.uid, {
+    const stored = await saveUploadedFileWithInfo(uploadedPath, file, actor.uid, {
       contentType,
       customMetadata: { originalName: file.name.trim().slice(0, 180) },
     });
@@ -142,9 +142,9 @@ export async function POST(request: NextRequest) {
         ...(birthDate ? { birthDate } : {}),
         proofName: file.name.trim().slice(0, 180),
         proofPath: uploadedPath,
-        proofUrl,
-        proofContentType: contentType,
-        proofSize: file.size,
+        proofUrl: stored.url,
+        proofContentType: stored.contentType,
+        proofSize: stored.size,
         fingerprint,
         status: 'pending',
         revision: 1,

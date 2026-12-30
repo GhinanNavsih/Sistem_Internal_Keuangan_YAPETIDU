@@ -9,7 +9,7 @@ import {
 } from '@/lib/payroll/gantiLiburAttachments';
 import { requireSelfAnnualPaidLeaveEmployee } from '@/lib/server/annualPaidLeave';
 import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
-import { saveUploadedFile } from '@/lib/server/storageUpload';
+import { saveUploadedFileWithInfo } from '@/lib/server/storageUpload';
 
 /**
  * Stores one surat resmi (photo, scan or PDF) for the signed-in employee. The
@@ -46,16 +46,16 @@ export async function POST(request: NextRequest) {
       randomUUID().slice(0, 8),
       PAID_LEAVE_ATTACHMENT_FOLDER,
     );
-    const url = await saveUploadedFile(path, file, actor.uid, {
+    const stored = await saveUploadedFileWithInfo(path, file, actor.uid, {
       contentType,
       customMetadata: { originalName: name },
     });
     const attachment: GantiLiburAttachment = {
       name,
       path,
-      url,
-      contentType,
-      size: file.size,
+      url: stored.url,
+      contentType: stored.contentType,
+      size: stored.size,
     };
     return NextResponse.json({ attachment });
   } catch (error) {

@@ -4,6 +4,7 @@ import { canEditEmployeeProfiles } from '@/lib/payroll/roles';
 import { buildFinancialAuditRecord, newFinancialAuditRef } from '@/lib/server/audit';
 import { errorResponse, HttpError, requireAuthenticatedProfile } from '@/lib/server/auth';
 import { assertValidProofFile, sanitizePathSegment } from '@/lib/server/storageUpload';
+import { prepareForStorage } from '@/lib/server/storagePrepare';
 
 const KTP_MAX_BYTES = 10 * 1024 * 1024;
 const EMPLOYEE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -63,12 +64,12 @@ export async function POST(request: NextRequest) {
     const extPart = dotIndex > 0 ? rawName.slice(dotIndex + 1) : '';
     const safeBase = sanitizePathSegment(basePart, 80) || 'ktp';
     const safeExt = sanitizePathSegment(extPart.toLowerCase(), 8);
-    const contentType = file.type ||
+    const declaredType = file.type ||
       (safeExt === 'pdf' ? 'application/pdf' : 'application/octet-stream');
     const storagePath = `employee_documents/ktp/${employeeId}/${Date.now()}_${safeBase}${safeExt ? `.${safeExt}` : ''}`;
 
-    const buffer = Buffer.from(await file.arrayBuffer());
-    await adminStorage.bucket().file(storagePath).save(buffer, {
+    const { bytes, contentType } = await prepareForStorage(Buffer.from(await file.arrayBuffer()), declaredType, storagePath);
+    await adminStorage.bucket().file(storagePath).save(bytes, {
       resumable: false,
       validation: 'crc32c',
       metadata: { contentType, metadata: { uploadedBy: actor.uid } },
@@ -78,7 +79,7 @@ export async function POST(request: NextRequest) {
       storagePath,
       fileName: rawName.slice(0, 200),
       contentType,
-      size: file.size,
+      size: bytes.length,
       uploadedBy: actor.uid,
       uploadedAt: admin.firestore.FieldValue.serverTimestamp(),
     };
@@ -89,14 +90,14 @@ export async function POST(request: NextRequest) {
       entityType: collection,
       entityId: employeeId,
       reason: 'Unggah KTP pegawai',
-      metadata: { contentType, size: file.size },
+      metadata: { contentType, size: bytes.length },
     }));
 
     return NextResponse.json({
       ok: true,
       fileName: document.fileName,
       contentType,
-      size: file.size,
+      size: bytes.length,
     });
   } catch (error) {
     return errorResponse(error);

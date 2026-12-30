@@ -105,7 +105,7 @@ function ReconciliationCard({ state, monthIndex, canPost, busy, post, viewStatem
         ? <span className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700"><span className="max-w-60 truncate" title={statement.name}>{statement.name}</span><button type="button" aria-label="Lepas berkas" className="text-slate-400 hover:text-red-700" onClick={() => setStatement(null)}><X className="h-4 w-4" /></button></span>
         : <label className={`${lightButton} cursor-pointer`}><Paperclip className="h-4 w-4" />{saved?.hasStatement ? 'Ganti' : 'Lampirkan'} {isCash ? 'berita acara' : 'rekening koran'}
           <input type="file" className="hidden" accept={UPLOAD_ACCEPT} onChange={(event) => { const file = event.target.files?.[0] || null; const problem = file ? uploadFileProblem(file) : null; setFileError(problem || ''); setStatement(problem ? null : file); event.target.value = ''; }} /></label>)}
-      {canPost && <span className="text-xs text-slate-400">Boleh dikosongkan. {UPLOAD_TYPES_TEXT}, maks. 5 MB.</span>}
+      {canPost && <span className="text-xs text-slate-400">Boleh dikosongkan. {UPLOAD_TYPES_TEXT}. Foto maks. 5 MB, PDF maks. 2 MB.</span>}
     </div>
     {fileError && <p role="alert" className="mt-2 text-sm text-red-700">{fileError}</p>}
     {canPost && <div className="mt-4 flex items-center gap-3"><button type="button" className={button} disabled={busy || !itemsValid} onClick={() => void save()}>Simpan rekonsiliasi</button>

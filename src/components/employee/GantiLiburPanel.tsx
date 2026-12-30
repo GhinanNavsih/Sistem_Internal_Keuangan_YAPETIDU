@@ -25,7 +25,7 @@ import {
   authenticatedJson,
   createFinancialRequestId,
 } from '@/lib/payroll/client';
-import { compressProofImageToLimit } from '@/lib/photoEvidence';
+import { fitAttachmentToLimit } from '@/components/employee/SuratResmiUploader';
 import {
   displayDateToIso,
   isCompleteDateText,
@@ -53,7 +53,6 @@ import {
 import {
   GANTI_LIBUR_ATTACHMENT_ACCEPT,
   GANTI_LIBUR_MAX_ATTACHMENTS,
-  GANTI_LIBUR_MAX_ATTACHMENT_BYTES,
   formatAttachmentSize,
   gantiLiburAttachmentContentType,
   gantiLiburAttachmentTypeIssue,
@@ -119,24 +118,6 @@ interface AttachmentItem {
   status: 'uploading' | 'done' | 'error';
   attachment?: GantiLiburAttachment;
   error?: string;
-}
-
-const MAX_ATTACHMENT_MB = GANTI_LIBUR_MAX_ATTACHMENT_BYTES / (1024 * 1024);
-
-/**
- * A file within the size limit is sent as it is. A larger photo is scaled
- * down to fit; anything else that is too big is refused.
- */
-async function fitAttachmentToLimit(file: File): Promise<File> {
-  if (file.size <= GANTI_LIBUR_MAX_ATTACHMENT_BYTES) return file;
-  if (/^image\/(jpeg|png|webp)$/.test(file.type)) {
-    try {
-      return await compressProofImageToLimit(file, GANTI_LIBUR_MAX_ATTACHMENT_BYTES);
-    } catch {
-      // Fall through to the size message below.
-    }
-  }
-  throw new Error(`Ukuran berkas melebihi ${MAX_ATTACHMENT_MB} MB.`);
 }
 
 async function uploadAttachment(file: File): Promise<GantiLiburAttachment> {

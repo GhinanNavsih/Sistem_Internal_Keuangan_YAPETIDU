@@ -4,7 +4,8 @@ import { useRef, type Dispatch, type SetStateAction } from 'react';
 import { FileText, Image as ImageIcon, Loader2, Paperclip, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { authenticatedFormData } from '@/lib/payroll/client';
-import { compressProofImageToLimit } from '@/lib/photoEvidence';
+import { compressImageNearLimit } from '@/lib/photoEvidence';
+import { DOCUMENT_IMAGE_MAX_BYTES, PDF_MAX_BYTES } from '@/lib/storagePolicy';
 import {
   GANTI_LIBUR_ATTACHMENT_ACCEPT,
   GANTI_LIBUR_MAX_ATTACHMENTS,
@@ -50,19 +51,22 @@ export function suratResmiPaths(items: readonly SuratResmiItem[]): string[] {
 }
 
 /**
- * A file within the size limit is sent as it is. A larger photo is scaled
- * down to fit; anything else that is too big is refused.
+ * Photos are shrunk to the stored size limit before sending. A PDF cannot be
+ * shrunk here, so one over its limit is refused.
  */
-async function fitAttachmentToLimit(file: File): Promise<File> {
-  if (file.size <= GANTI_LIBUR_MAX_ATTACHMENT_BYTES) return file;
-  if (/^image\/(jpeg|png|webp)$/.test(file.type)) {
-    try {
-      return await compressProofImageToLimit(file, GANTI_LIBUR_MAX_ATTACHMENT_BYTES);
-    } catch {
-      // Fall through to the size message below.
-    }
+export async function fitAttachmentToLimit(file: File): Promise<File> {
+  if (gantiLiburAttachmentContentType(file.name, file.type) === 'application/pdf') {
+    if (file.size <= PDF_MAX_BYTES) return file;
+    throw new Error('Ukuran PDF maksimal 2 MB. Kompres PDF-nya, atau foto suratnya.');
   }
-  throw new Error(`Ukuran berkas melebihi ${MAX_ATTACHMENT_MB} MB.`);
+  if (file.size <= DOCUMENT_IMAGE_MAX_BYTES) return file;
+  try {
+    return await compressImageNearLimit(file, DOCUMENT_IMAGE_MAX_BYTES);
+  } catch {
+    // A format this browser cannot read: the server tries, and says so if it cannot either.
+    if (file.size <= GANTI_LIBUR_MAX_ATTACHMENT_BYTES) return file;
+    throw new Error(`Ukuran berkas melebihi ${MAX_ATTACHMENT_MB} MB.`);
+  }
 }
 
 async function uploadAttachment(endpoint: string, file: File): Promise<GantiLiburAttachment> {

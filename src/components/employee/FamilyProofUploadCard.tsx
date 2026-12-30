@@ -4,6 +4,7 @@ import { useRef } from 'react';
 import { Paperclip, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FAMILY_PROOF_MAX_BYTES } from '@/lib/payroll/familyAllowanceRequests';
+import { PDF_MAX_BYTES } from '@/lib/storagePolicy';
 import { gantiLiburAttachmentContentType } from '@/lib/payroll/gantiLiburAttachments';
 
 interface Props {
@@ -23,6 +24,7 @@ export function familyProofProblem(file: File | null): string {
   if (!file) return '';
   if (file.size < 1) return 'Berkas kosong.';
   if (file.size > FAMILY_PROOF_MAX_BYTES) return 'Ukuran berkas melebihi 5 MB.';
+  if (file.type === 'application/pdf' && file.size > PDF_MAX_BYTES) return 'Ukuran PDF maksimal 2 MB.';
   if (!gantiLiburAttachmentContentType(file.name, file.type)) return 'Format tidak didukung. Pilih foto atau PDF.';
   return '';
 }

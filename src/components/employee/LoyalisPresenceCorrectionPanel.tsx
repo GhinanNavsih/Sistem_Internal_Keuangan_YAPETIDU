@@ -955,7 +955,7 @@ export function LoyalisPresenceCorrectionPanel({
                       <span className="text-xs font-bold text-slate-650 text-center">
                         Klik atau seret file bukti di sini
                       </span>
-                      <span className="text-[10px] text-slate-400 mt-1">Maks. 5 MB (semua jenis berkas diterima)</span>
+                      <span className="text-[10px] text-slate-400 mt-1">Maks. 5 MB, PDF maks. 2 MB (semua jenis berkas diterima)</span>
                     </div>
                   ) : (
                     <div className="relative border border-slate-150 rounded-md p-3 bg-slate-50 flex items-center gap-3 animate-in zoom-in-95 duration-150">
