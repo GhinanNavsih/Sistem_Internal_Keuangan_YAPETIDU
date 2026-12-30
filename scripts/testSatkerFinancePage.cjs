@@ -24,7 +24,7 @@ const React = require('react');
 const { act } = React;
 const { createRoot } = require('react-dom/client');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'satker-finance-page-'));
-const T = globalThis.__satkerPageTest = { writes: [], prints: [], receiptPrints: [], ledgerPrints: [], role: 'satker_head_loyalis' };
+const T = globalThis.__satkerPageTest = { writes: [], prints: [], receiptPrints: [], ledgerPrints: [], ledgerAppends: [], role: 'satker_head_loyalis' };
 let Page, core, app;
 const stub = contents => ({ contents, loader: 'js', resolveDir: rootDir });
 before(async () => {
@@ -55,7 +55,7 @@ before(async () => {
           for(const n of ['DialogContent','DialogFooter','DialogHeader'])exports[n]=({children})=>React.createElement('div',null,children);
           exports.DialogTitle=({children})=>React.createElement('h2',null,children);exports.DialogDescription=({children})=>React.createElement('p',null,children);`,
         '@/utils/generateSatkerCashFlowPdf': `exports.generateCashFlowStatementPdf=async options=>{globalThis.__satkerPageTest.prints.push(options);return {save:name=>globalThis.__satkerPageTest.savedPdf=name}};exports.generateCashFlowReceiptsPdf=async options=>{globalThis.__satkerPageTest.receiptPrints.push(options);return {missing:0,pdf:{save:name=>globalThis.__satkerPageTest.savedPdf=name}}};`,
-        '@/utils/generateSatkerLedgerPdf': `exports.generateLedgerReportPdf=async options=>{globalThis.__satkerPageTest.ledgerPrints.push(options);return {missing:0,pdf:{save:name=>globalThis.__satkerPageTest.savedPdf=name}}};`,
+        '@/utils/generateSatkerLedgerPdf': `exports.generateLedgerReportPdf=async options=>{globalThis.__satkerPageTest.ledgerPrints.push(options);return {missing:0,pdf:{save:name=>globalThis.__satkerPageTest.savedPdf=name}}};exports.appendLedgerReportPages=async(pdf,options,appendOptions)=>{globalThis.__satkerPageTest.ledgerAppends.push({pdf,options,appendOptions});return {missing:0}};`,
         '@/utils/satkerReceiptImages': 'exports.receiptPageImages=async()=>[];',
       };
       b.onResolve({ filter: /.*/ }, args => mocks[args.path] ? { path: args.path, namespace: 'test' } : undefined);
@@ -89,7 +89,7 @@ function response(params) {
   };
 }
 async function mount(role = 'satker_head_loyalis') {
-  T.role = role; T.writes = []; T.prints = []; T.receiptPrints = []; T.ledgerPrints = []; T.signatures = null;
+  T.role = role; T.writes = []; T.prints = []; T.receiptPrints = []; T.ledgerPrints = []; T.ledgerAppends = []; T.signatures = null;
   globalThis.fetch = async (url, options = {}) => {
     if (options.method === 'POST') { const body = JSON.parse(options.body); T.writes.push(body); if (body.action === 'SAVE_CASH_FLOW_SIGNATURES') T.signatures = body.signatures; return { ok: true, json: async () => ({ ok: true }) }; }
     return { ok: true, json: async () => response(new URL(url, 'http://localhost').searchParams) };
@@ -185,8 +185,16 @@ test('Arus Kas PDF uses the current books without digital approval', async () =>
     await mount(); await select('satker-period-label', '9'); await click('Arus Kas');
     await click('Unduh PDF Arus Kas');
     assert.equal(T.prints.length, 1);
-    assert.equal(T.receiptPrints.length, 0, 'the Arus Kas PDF no longer carries receipts');
-    assert.ok([...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Unduh PDF bukti'), 'bukti has its own button');
+    assert.equal(T.ledgerAppends.length, 1, 'appends the Buku Besar pages after Arus Kas');
+    assert.equal(T.ledgerAppends[0].appendOptions.addPageFirst, true);
+    assert.equal(T.ledgerAppends[0].options.unitName, 'Test SatKer');
+    assert.equal(T.ledgerAppends[0].options.period, T.prints[0].period);
+    assert.deepEqual(T.ledgerAppends[0].options.ledgers.map(item => item.code), ['10000', '52101']);
+    assert.equal(T.ledgerAppends[0].options.ledgers.find(item => item.code === '10000').receipts, undefined);
+    assert.deepEqual(T.ledgerAppends[0].options.ledgers.find(item => item.code === '52101').receipts.map(ref => ref.entryId), ['test-journal']);
+    assert.equal(typeof T.ledgerAppends[0].options.loadReceipt, 'function');
+    assert.equal(T.receiptPrints.length, 0, 'the Arus Kas PDF no longer carries the separate receipt dump');
+    assert.equal([...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Unduh PDF bukti'), false, 'bukti button is removed');
     assert.equal(T.prints[0].unitName, 'Test SatKer');
     assert.equal(T.prints[0].openingCash, 1000);
     assert.equal(T.prints[0].signatures.ketuaSatker.name, 'Kepala Unit');

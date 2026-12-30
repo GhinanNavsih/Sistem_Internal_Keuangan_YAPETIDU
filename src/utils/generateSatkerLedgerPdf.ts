@@ -225,18 +225,23 @@ function addLedgerReceipts(
 }
 
 /**
- * The printable Buku Besar: the SatKer letterhead, then each account's ledger (opening balance, every line with its
+ * Appends the printable Buku Besar pages to an existing `jsPDF` document (or fills its first page when
+ * `addPageFirst` is false): the SatKer letterhead, then each account's ledger (opening balance, every line with its
  * running balance, the period's totals and the closing balance). When `loadReceipt` is supplied, accounts in
- * categories 2 (Liabilitas/Utang), 4 (Pendapatan), and 5 (Beban/Biaya) paste their period's transaction receipts
- * under their table. The Buku Besar carries no signatures.
+ * configured categories paste their period's transaction receipts under their table. The Buku Besar carries no
+ * signatures.
  * `missing` counts unique receipts that could not be fetched or drawn; each still gets a labeled cell that says so.
  */
-export async function generateLedgerReportPdf(input: LedgerReportInput) {
-  const { jsPDF } = await import('jspdf');
+export async function appendLedgerReportPages(
+  pdf: jsPDF,
+  input: LedgerReportInput,
+  options: { addPageFirst?: boolean } = {},
+) {
   const receiptLoad = input.loadReceipt
     ? await loadUniqueReceipts(input.ledgers, input.loadReceipt, input.onReceiptProgress)
     : { loaded: new Map<string, ReceiptPageImage[] | null>(), missing: 0 };
-  const pdf = new jsPDF();
+  if (options.addPageFirst) pdf.addPage();
+  const startPage = pdf.getNumberOfPages();
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
   const ruleY = addReportHeader(pdf, { title: `Buku Besar ${input.unitName}`, subtitle: `Periode ${input.period}` });
@@ -266,13 +271,28 @@ export async function generateLedgerReportPdf(input: LedgerReportInput) {
     }
   });
 
-  const pages = pdf.getNumberOfPages();
-  for (let page = 1; page <= pages; page += 1) {
+  const lastPage = pdf.getNumberOfPages();
+  const sectionPages = lastPage - startPage + 1;
+  for (let page = startPage; page <= lastPage; page += 1) {
     pdf.setPage(page);
     pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(110);
     pdf.text(`Buku Besar ${input.unitName} · ${input.period}`, MARGIN, pageHeight - 8);
-    pdf.text(`Halaman ${page} dari ${pages}`, pageWidth - MARGIN, pageHeight - 8, { align: 'right' });
+    pdf.text(`Halaman ${page - startPage + 1} dari ${sectionPages}`, pageWidth - MARGIN, pageHeight - 8, { align: 'right' });
   }
   pdf.setTextColor(0);
-  return { pdf, missing: receiptLoad.missing };
+  return { missing: receiptLoad.missing };
+}
+
+/**
+ * The printable Buku Besar: the SatKer letterhead, then each account's ledger (opening balance, every line with its
+ * running balance, the period's totals and the closing balance). When `loadReceipt` is supplied, accounts in
+ * categories 2 (Liabilitas/Utang), 4 (Pendapatan), and 5 (Beban/Biaya) paste their period's transaction receipts
+ * under their table. The Buku Besar carries no signatures.
+ * `missing` counts unique receipts that could not be fetched or drawn; each still gets a labeled cell that says so.
+ */
+export async function generateLedgerReportPdf(input: LedgerReportInput) {
+  const { jsPDF } = await import('jspdf');
+  const pdf = new jsPDF();
+  const { missing } = await appendLedgerReportPages(pdf, input, { addPageFirst: false });
+  return { pdf, missing };
 }
