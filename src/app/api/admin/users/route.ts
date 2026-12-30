@@ -1,6 +1,11 @@
 import { NextRequest } from 'next/server';
 import admin, { adminAuth, adminDb } from '@/lib/firebase-admin';
 import { employeeCollectionForId, normalizeEmployeeId } from '@/lib/accountGroups';
+import {
+  decideUserToEmployeeEmailSync,
+  employeeEmailCollectionForRole,
+  readEmployeeEmailFields,
+} from '@/lib/employeeEmailBackfill';
 import { EMPLOYEE_LINK_ROLES, isEmployeeLinkRole, isUserRole, UserRole } from '@/lib/payroll/roles';
 import {
   errorResponse,
@@ -276,6 +281,7 @@ export async function POST(request: NextRequest) {
     });
     createdUid = userRecord.uid;
 
+    const now = admin.firestore.FieldValue.serverTimestamp();
     const profile = {
       email: input.email,
       displayName: input.displayName || '',
@@ -284,31 +290,80 @@ export async function POST(request: NextRequest) {
       linkedEmployeeId: input.linkedEmployeeId || null,
       personEmployeeId,
       disabled: false,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: now,
       createdByUid: actor.uid,
       schemaVersion: 2,
     };
-    const batch = adminDb.batch();
-    batch.create(adminDb.collection('users').doc(userRecord.uid), profile);
-    batch.create(
-      newFinancialAuditRef(),
-      buildFinancialAuditRecord(actor, {
-        action: 'USER_CREATED',
-        entityType: 'UserProfile',
-        entityId: userRecord.uid,
-        reason: 'Pembuatan akun oleh Super Administrator',
-        after: {
-          email: input.email,
-          role: input.role,
-          linkedEmployeeId: input.linkedEmployeeId || null,
-          personEmployeeId,
-          ...(input.role === 'satker_head_loyalis'
-            ? { satkerId: input.satkerId ?? null, newSatker: input.newSatker ?? null }
-            : {}),
-        },
-      }),
-    );
-    await batch.commit();
+    const employeeCollection = employeeEmailCollectionForRole(input.role);
+    const employeeRef =
+      employeeCollection && input.linkedEmployeeId
+        ? adminDb.collection(employeeCollection).doc(input.linkedEmployeeId)
+        : null;
+    await adminDb.runTransaction(async (transaction) => {
+      const employeeSnapshot = employeeRef ? await transaction.get(employeeRef) : null;
+      if (employeeRef && !employeeSnapshot?.exists) {
+        throw new HttpError(409, 'Data pegawai yang dihubungkan tidak ditemukan.');
+      }
+      const employeeEmails =
+        employeeCollection && employeeSnapshot
+          ? readEmployeeEmailFields(employeeCollection, employeeSnapshot.data())
+          : null;
+      const emailSync =
+        employeeCollection && employeeEmails
+          ? decideUserToEmployeeEmailSync({
+              mode: 'create',
+              role: input.role,
+              userDisabled: false,
+              userEmail: input.email,
+              employeeEmail: employeeEmails.email,
+              secondaryEmployeeEmail: employeeEmails.secondaryEmail,
+            })
+          : null;
+
+      transaction.create(adminDb.collection('users').doc(userRecord.uid), profile);
+      transaction.create(
+        newFinancialAuditRef(),
+        buildFinancialAuditRecord(actor, {
+          action: 'USER_CREATED',
+          entityType: 'UserProfile',
+          entityId: userRecord.uid,
+          reason: 'Pembuatan akun oleh Super Administrator',
+          after: {
+            email: input.email,
+            role: input.role,
+            linkedEmployeeId: input.linkedEmployeeId || null,
+            personEmployeeId,
+            ...(input.role === 'satker_head_loyalis'
+              ? { satkerId: input.satkerId ?? null, newSatker: input.newSatker ?? null }
+              : {}),
+          },
+        }),
+      );
+      if (employeeRef && emailSync?.shouldSync) {
+        transaction.update(employeeRef, {
+          [emailSync.field]: emailSync.nextEmail,
+          'audit.updatedAt': now,
+          'audit.updatedBy': actor.uid,
+        });
+        transaction.create(
+          newFinancialAuditRef(),
+          buildFinancialAuditRecord(actor, {
+            action: 'EMPLOYEE_EMAIL_SYNCED',
+            entityType: emailSync.collection,
+            entityId: input.linkedEmployeeId!,
+            reason: 'Sinkronisasi email dari pembuatan akun pegawai',
+            before: { email: emailSync.previousEmail || null },
+            after: { email: emailSync.nextEmail },
+            metadata: {
+              sourceUid: userRecord.uid,
+              sourceRole: input.role,
+              field: emailSync.field,
+              trigger: 'user_create',
+            },
+          }),
+        );
+      }
+    });
     // The account exists from here on; a failure below must not delete it.
     createdUid = undefined;
 
@@ -392,26 +447,57 @@ export async function PUT(request: NextRequest) {
       throw error;
     }
 
-    const after = {
-      email: input.email || before.email || '',
-      displayName: input.displayName || '',
-      role: input.role,
-      permittedCategories: input.permittedCategories,
-      linkedEmployeeId: input.linkedEmployeeId || null,
-      personEmployeeId,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedByUid: actor.uid,
-      schemaVersion: 2,
-    };
-    const disabled = await adminDb.runTransaction(async (transaction) => {
+    const employeeCollection = employeeEmailCollectionForRole(input.role);
+    const employeeRef =
+      employeeCollection && input.linkedEmployeeId
+        ? adminDb.collection(employeeCollection).doc(input.linkedEmployeeId)
+        : null;
+    const { after, disabled } = await adminDb.runTransaction(async (transaction) => {
       const currentSnapshot = await transaction.get(userRef);
+      const employeeSnapshot = employeeRef ? await transaction.get(employeeRef) : null;
       if (!currentSnapshot.exists) {
         throw new HttpError(404, 'Profil pengguna tidak ditemukan.');
       }
+      if (employeeRef && !employeeSnapshot?.exists) {
+        throw new HttpError(409, 'Data pegawai yang dihubungkan tidak ditemukan.');
+      }
+      const isDisabled = currentSnapshot.get('disabled') === true;
+      const now = admin.firestore.FieldValue.serverTimestamp();
+      const nextEmail = input.email || currentSnapshot.data()?.email || '';
+      const nextProfile = {
+        email: nextEmail,
+        displayName: input.displayName || '',
+        role: input.role,
+        permittedCategories: input.permittedCategories,
+        linkedEmployeeId: input.linkedEmployeeId || null,
+        personEmployeeId,
+        updatedAt: now,
+        updatedByUid: actor.uid,
+        schemaVersion: 2,
+      };
+      const employeeEmails =
+        employeeCollection && employeeSnapshot
+          ? readEmployeeEmailFields(employeeCollection, employeeSnapshot.data())
+          : null;
+      const emailSync =
+        employeeCollection && employeeEmails
+          ? decideUserToEmployeeEmailSync({
+              mode: 'update',
+              role: input.role,
+              userDisabled: isDisabled,
+              userEmail: nextEmail,
+              previousUserEmail: currentSnapshot.data()?.email,
+              employeeEmail: employeeEmails.email,
+              secondaryEmployeeEmail: employeeEmails.secondaryEmail,
+            })
+          : null;
+
       // Page lists belong to a role; a new role starts with all of its pages.
       transaction.set(
         userRef,
-        roleChanged ? { ...after, allowedPages: admin.firestore.FieldValue.delete() } : after,
+        roleChanged
+          ? { ...nextProfile, allowedPages: admin.firestore.FieldValue.delete() }
+          : nextProfile,
         { merge: true },
       );
       transaction.create(
@@ -430,14 +516,38 @@ export async function PUT(request: NextRequest) {
             satkerInitials: currentSnapshot.data()?.satkerInitials || null,
           },
           after: {
-            email: after.email,
-            role: after.role,
-            linkedEmployeeId: after.linkedEmployeeId,
-            personEmployeeId: after.personEmployeeId,
+            email: nextProfile.email,
+            role: nextProfile.role,
+            linkedEmployeeId: nextProfile.linkedEmployeeId,
+            personEmployeeId: nextProfile.personEmployeeId,
           },
         }),
       );
-      return currentSnapshot.get('disabled') === true;
+      if (employeeRef && emailSync?.shouldSync) {
+        transaction.update(employeeRef, {
+          [emailSync.field]: emailSync.nextEmail,
+          'audit.updatedAt': now,
+          'audit.updatedBy': actor.uid,
+        });
+        transaction.create(
+          newFinancialAuditRef(),
+          buildFinancialAuditRecord(actor, {
+            action: 'EMPLOYEE_EMAIL_SYNCED',
+            entityType: emailSync.collection,
+            entityId: input.linkedEmployeeId!,
+            reason: 'Sinkronisasi email dari perubahan akun pegawai',
+            before: { email: emailSync.previousEmail || null },
+            after: { email: emailSync.nextEmail },
+            metadata: {
+              sourceUid: uid,
+              sourceRole: input.role,
+              field: emailSync.field,
+              trigger: 'user_update',
+            },
+          }),
+        );
+      }
+      return { after: nextProfile, disabled: isDisabled };
     });
 
     // Master SatKer membership: the SatKer picked on the form, or out of every
