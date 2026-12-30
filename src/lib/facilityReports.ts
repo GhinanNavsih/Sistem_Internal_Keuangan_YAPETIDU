@@ -109,6 +109,155 @@ export function isFacilityArea(value: unknown): value is FacilityArea {
 }
 
 /**
+ * Slim building/room shape returned by `/api/facility-reports/locations`,
+ * matching SIMPEL's `simpel_gedung` hierarchy without inventory or photos.
+ */
+export interface FacilityLocationRoom {
+  nama: string;
+  lantai: number | null;
+  kapasitas: number | null;
+  status: string;
+}
+
+export interface FacilityLocationBuilding {
+  id: string;
+  nama: string;
+  singkatan: string;
+  lokasi: string;
+  ruanganList: FacilityLocationRoom[];
+}
+
+/** Sentinel option values for the cascading building/room dropdowns so they never collide with SIMPEL IDs or room indices. */
+export const FACILITY_LOCATION_OTHER = '__other_building__';
+export const FACILITY_ROOM_OTHER = '__other_room__';
+
+function normalizeRoomKey(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function facilityBuildingDescription(building: FacilityLocationBuilding): string {
+  return [
+    building.lokasi,
+    building.ruanganList.length === 0 ? 'belum ada ruangan' : `${building.ruanganList.length} ruangan`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+export function facilityRoomDescription(room: FacilityLocationRoom): string {
+  return [
+    room.lantai !== null ? `Lantai ${room.lantai}` : '',
+    room.kapasitas ? `${room.kapasitas} orang` : '',
+    room.status.toLowerCase() === 'maintenance' ? 'Dalam perawatan' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+export interface ResolveFacilityLocationInput {
+  buildings: readonly FacilityLocationBuilding[];
+  buildingId: string;
+  roomIndex: string;
+  customPlace: string;
+  customRoom: string;
+}
+
+export interface ResolvedFacilityLocation {
+  place: string;
+  field: 'building' | 'room' | 'customPlace' | null;
+  error: string | null;
+}
+
+/**
+ * Builds the plain `place` string stored on `FacilityReports` from the
+ * cascading building/room picker. When a building has duplicate room names on
+ * different floors (e.g. `Gudang Kebersihan & Pantry` on floors 1 and 2), the
+ * floor number is appended so reporters and repairers tell them apart.
+ */
+export function resolveFacilityReportLocation(
+  input: ResolveFacilityLocationInput,
+): ResolvedFacilityLocation {
+  const { buildings, buildingId, roomIndex, customPlace, customRoom } = input;
+
+  if (!buildingId) {
+    return {
+      place: '',
+      field: 'building',
+      error: 'Pilih gedung atau lokasi fasilitas terlebih dahulu.',
+    };
+  }
+
+  if (buildingId === FACILITY_LOCATION_OTHER) {
+    const trimmed = customPlace.trim().slice(0, MAX_FACILITY_PLACE_LENGTH);
+    if (!trimmed) {
+      return {
+        place: '',
+        field: 'customPlace',
+        error: 'Lokasi fasilitas wajib diisi.',
+      };
+    }
+    return { place: trimmed, field: null, error: null };
+  }
+
+  const building = buildings.find((candidate) => candidate.id === buildingId);
+  if (!building) {
+    return {
+      place: '',
+      field: 'building',
+      error: 'Gedung yang dipilih tidak ditemukan.',
+    };
+  }
+
+  if (building.ruanganList.length === 0 || roomIndex === FACILITY_ROOM_OTHER) {
+    const trimmedRoom = customRoom.trim();
+    const combined = trimmedRoom ? `${building.nama} · ${trimmedRoom}` : building.nama;
+    return {
+      place: combined.slice(0, MAX_FACILITY_PLACE_LENGTH),
+      field: null,
+      error: null,
+    };
+  }
+
+  if (!roomIndex) {
+    return {
+      place: '',
+      field: 'room',
+      error: 'Pilih ruangan atau area umum.',
+    };
+  }
+
+  if (!/^\d+$/.test(roomIndex)) {
+    return {
+      place: '',
+      field: 'room',
+      error: 'Ruangan yang dipilih tidak ditemukan.',
+    };
+  }
+
+  const index = Number(roomIndex);
+  const room = building.ruanganList[index];
+  if (!room) {
+    return {
+      place: '',
+      field: 'room',
+      error: 'Ruangan yang dipilih tidak ditemukan.',
+    };
+  }
+
+  const normalizedName = normalizeRoomKey(room.nama);
+  const hasDuplicateName =
+    building.ruanganList.filter((candidate) => normalizeRoomKey(candidate.nama) === normalizedName).length > 1;
+  const roomLabel =
+    hasDuplicateName && room.lantai !== null ? `${room.nama} (Lantai ${room.lantai})` : room.nama;
+
+  return {
+    place: `${building.nama} · ${roomLabel}`.slice(0, MAX_FACILITY_PLACE_LENGTH),
+    field: null,
+    error: null,
+  };
+}
+
+/**
  * A report starts `pending`. An authorized Teknisi/Kebersihan repairer can
  * close it as `resolved` after the work, while the Kepala SatKer can resolve
  * or decline it during review. `declined` always carries a reason.

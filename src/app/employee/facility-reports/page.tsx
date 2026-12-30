@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQueryClient } from '@tanstack/react-query';
 import { FACILITY_PENDING_COUNT_QUERY_KEY } from '@/lib/usePendingFacilityReportsCount';
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   Image as ImageIcon,
@@ -21,6 +22,7 @@ import { FloatingSnackbar } from '@/components/ui/floating-snackbar';
 import EmployeeNavigationMenu from '@/components/EmployeeNavigationMenu';
 import { ImageExifViewer } from '@/components/ImageExifViewer';
 import { useConfirmLogout } from '@/components/LogoutConfirmProvider';
+import OptionPicker, { type PickerOption } from '@/components/venue/OptionPicker';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -33,15 +35,21 @@ import {
   DEFAULT_FACILITY_AREA,
   FACILITY_AREA_OTHER,
   FACILITY_AREAS,
+  FACILITY_LOCATION_OTHER,
   FACILITY_REPORT_STATUS_LABELS,
+  FACILITY_ROOM_OTHER,
+  facilityBuildingDescription,
   facilityReportStatusTone,
+  facilityRoomDescription,
   isFacilityArea,
   isFacilityReportStatus,
   MAX_FACILITY_DESCRIPTION_LENGTH,
   MAX_FACILITY_PHOTO_BYTES,
   MAX_FACILITY_PHOTOS,
   MAX_FACILITY_PLACE_LENGTH,
+  resolveFacilityReportLocation,
   type FacilityArea,
+  type FacilityLocationBuilding,
   type FacilityReportStatus,
 } from '@/lib/facilityReports';
 import { authenticatedJson } from '@/lib/payroll/client';
@@ -82,8 +90,17 @@ export default function FacilityReportsPage() {
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [showForm, setShowForm] = useState(false);
+  const [locationsStatus, setLocationsStatus] = useState<'idle' | 'loading' | 'ready' | 'fallback'>('idle');
+  const [buildings, setBuildings] = useState<FacilityLocationBuilding[]>([]);
+  const [buildingId, setBuildingId] = useState('');
+  const [roomIndex, setRoomIndex] = useState('');
+  const [customRoom, setCustomRoom] = useState('');
   const [area, setArea] = useState<FacilityArea>(DEFAULT_FACILITY_AREA);
   const [customPlace, setCustomPlace] = useState('');
+  const [locationError, setLocationError] = useState<{
+    field: 'building' | 'room' | 'customPlace';
+    message: string;
+  } | null>(null);
   const [description, setDescription] = useState('');
   const [photos, setPhotos] = useState<PhotoEvidence[]>([]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -91,6 +108,7 @@ export default function FacilityReportsPage() {
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
   const [zoomPhoto, setZoomPhoto] = useState<{ report: FacilityReportRow; photo: PhotoEvidence } | null>(null);
   const prefetchedPhotoUrlsRef = useRef(new Set<string>());
+  const locationsRequestedRef = useRef(false);
 
   // Only prefetch a report's photos once the user shows intent to open it
   // (hover/focus on its row) rather than warming a batch on every list load —
@@ -139,9 +157,81 @@ export default function FacilityReportsPage() {
     return () => window.clearTimeout(timer);
   }, [loadReports]);
 
+  useEffect(() => {
+    if (!showForm || locationsRequestedRef.current) return;
+    locationsRequestedRef.current = true;
+    let active = true;
+    setLocationsStatus('loading');
+    authenticatedJson<{ buildings?: FacilityLocationBuilding[]; available?: boolean }>(
+      '/api/facility-reports/locations',
+    )
+      .then((result) => {
+        if (!active) return;
+        const nextBuildings = Array.isArray(result.buildings) ? result.buildings : [];
+        if (result.available && nextBuildings.length > 0) {
+          setBuildings(nextBuildings);
+          setLocationsStatus('ready');
+        } else {
+          setLocationsStatus('fallback');
+        }
+      })
+      .catch((error) => {
+        console.error('Error loading facility locations:', error);
+        if (active) setLocationsStatus('fallback');
+      });
+    return () => {
+      active = false;
+    };
+  }, [showForm]);
+
+  const selectedBuilding = useMemo(
+    () => buildings.find((candidate) => candidate.id === buildingId),
+    [buildings, buildingId],
+  );
+
+  const buildingOptions = useMemo<PickerOption[]>(
+    () => [
+      ...buildings.map((candidate) => ({
+        value: candidate.id,
+        label: candidate.nama,
+        description: facilityBuildingDescription(candidate),
+      })),
+      {
+        value: FACILITY_LOCATION_OTHER,
+        label: FACILITY_AREA_OTHER,
+        description: 'Lokasi di luar daftar gedung',
+      },
+    ],
+    [buildings],
+  );
+
+  const roomOptions = useMemo<PickerOption[]>(() => {
+    if (!selectedBuilding) return [];
+    return [
+      ...selectedBuilding.ruanganList.map((room, index) => ({
+        value: String(index),
+        label: room.nama,
+        description: facilityRoomDescription(room),
+      })),
+      {
+        value: FACILITY_ROOM_OTHER,
+        label: 'Area umum / lainnya',
+        description: 'Koridor, tangga, halaman, atau ruang belum terdaftar',
+      },
+    ];
+  }, [selectedBuilding]);
+
+  const maxCustomRoomLength = selectedBuilding
+    ? Math.max(0, MAX_FACILITY_PLACE_LENGTH - selectedBuilding.nama.length - 3)
+    : MAX_FACILITY_PLACE_LENGTH;
+
   const resetForm = () => {
+    setBuildingId('');
+    setRoomIndex('');
+    setCustomRoom('');
     setArea(DEFAULT_FACILITY_AREA);
     setCustomPlace('');
+    setLocationError(null);
     setDescription('');
     setPhotos([]);
   };
@@ -200,12 +290,40 @@ export default function FacilityReportsPage() {
 
   const handleSubmit = async () => {
     if (submitting) return;
-    const trimmedPlace = area === FACILITY_AREA_OTHER ? customPlace.trim() : area;
-    const trimmedDescription = description.trim();
-    if (!trimmedPlace) {
-      setMessage({ type: 'error', text: 'Lokasi fasilitas wajib diisi.' });
+    if (locationsStatus === 'loading') {
+      setMessage({ type: 'error', text: 'Daftar gedung dan ruangan masih dimuat. Coba lagi sebentar.' });
       return;
     }
+
+    let trimmedPlace = '';
+    if (locationsStatus === 'ready') {
+      const resolved = resolveFacilityReportLocation({
+        buildings,
+        buildingId,
+        roomIndex,
+        customPlace,
+        customRoom,
+      });
+      if (resolved.error || !resolved.place) {
+        setLocationError(
+          resolved.field ? { field: resolved.field, message: resolved.error || 'Lokasi fasilitas wajib diisi.' } : null,
+        );
+        setMessage({ type: 'error', text: resolved.error || 'Lokasi fasilitas wajib diisi.' });
+        return;
+      }
+      setLocationError(null);
+      trimmedPlace = resolved.place;
+    } else {
+      trimmedPlace = area === FACILITY_AREA_OTHER ? customPlace.trim() : area;
+      if (!trimmedPlace) {
+        setLocationError({ field: 'customPlace', message: 'Lokasi fasilitas wajib diisi.' });
+        setMessage({ type: 'error', text: 'Lokasi fasilitas wajib diisi.' });
+        return;
+      }
+      setLocationError(null);
+    }
+
+    const trimmedDescription = description.trim();
     if (!trimmedDescription) {
       setMessage({ type: 'error', text: 'Deskripsi masalah atau kondisi wajib diisi.' });
       return;
@@ -325,42 +443,190 @@ export default function FacilityReportsPage() {
               </button>
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-[11px] font-bold text-slate-500 uppercase">
-                Lokasi Fasilitas
-              </Label>
-              <Select
-                value={area}
-                onValueChange={(value) => {
-                  if (isFacilityArea(value)) setArea(value);
-                }}
-              >
-                <SelectTrigger className="w-full rounded-sm border-slate-200 bg-white text-sm font-semibold">
-                  <SelectValue>{area}</SelectValue>
-                </SelectTrigger>
-                <SelectContent className="bg-white rounded-md border border-slate-100 shadow-xl">
-                  {FACILITY_AREAS.map((option) => (
-                    <SelectItem key={option} value={option}>
-                      {option}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {area === FACILITY_AREA_OTHER && (
-                <>
-                  <Input
-                    value={customPlace}
-                    onChange={(e) => setCustomPlace(e.target.value.slice(0, MAX_FACILITY_PLACE_LENGTH))}
-                    placeholder="Contoh: Parkiran IC"
-                    className="rounded-sm border-slate-200 text-sm"
-                    autoFocus
+            {locationsStatus === 'ready' ? (
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p id="facility-gedung-label" className="text-[11px] font-bold text-slate-500 uppercase">
+                      Gedung
+                    </p>
+                    {buildingId && <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-hidden="true" />}
+                  </div>
+                  <OptionPicker
+                    name="facility-gedung"
+                    labelledBy="facility-gedung-label"
+                    options={buildingOptions}
+                    value={buildingId}
+                    onChange={(next) => {
+                      setBuildingId(next);
+                      setRoomIndex('');
+                      setCustomRoom('');
+                      if (next !== FACILITY_LOCATION_OTHER) setCustomPlace('');
+                      setLocationError(null);
+                    }}
+                    maxInline={0}
+                    placeholder="Pilih gedung…"
+                    invalid={locationError?.field === 'building'}
+                    describedBy={locationError?.field === 'building' ? 'facility-gedung-error' : undefined}
                   />
-                  <p className="text-[10px] font-semibold text-slate-400">
-                    {customPlace.length}/{MAX_FACILITY_PLACE_LENGTH} karakter
-                  </p>
-                </>
-              )}
-            </div>
+                  {locationError?.field === 'building' && (
+                    <p id="facility-gedung-error" role="alert" className="text-[11px] font-medium text-rose-600">
+                      {locationError.message}
+                    </p>
+                  )}
+                </div>
+
+                {selectedBuilding && selectedBuilding.ruanganList.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p id="facility-ruangan-label" className="text-[11px] font-bold text-slate-500 uppercase">
+                        Ruangan
+                      </p>
+                      {roomIndex && <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-hidden="true" />}
+                    </div>
+                    <OptionPicker
+                      name="facility-ruangan"
+                      labelledBy="facility-ruangan-label"
+                      options={roomOptions}
+                      value={roomIndex}
+                      onChange={(next) => {
+                        setRoomIndex(next);
+                        if (next !== FACILITY_ROOM_OTHER) setCustomRoom('');
+                        setLocationError(null);
+                      }}
+                      maxInline={0}
+                      placeholder="Pilih ruangan…"
+                      invalid={locationError?.field === 'room'}
+                      describedBy={locationError?.field === 'room' ? 'facility-ruangan-error' : undefined}
+                    />
+                    {locationError?.field === 'room' && (
+                      <p id="facility-ruangan-error" role="alert" className="text-[11px] font-medium text-rose-600">
+                        {locationError.message}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {selectedBuilding &&
+                  (selectedBuilding.ruanganList.length === 0 || roomIndex === FACILITY_ROOM_OTHER) && (
+                    <div className="space-y-1.5">
+                      <Label
+                        htmlFor="facility-custom-room"
+                        className="text-[11px] font-bold text-slate-500 uppercase"
+                      >
+                        Area Spesifik (Opsional)
+                      </Label>
+                      {selectedBuilding.ruanganList.length === 0 && (
+                        <p className="text-[11px] text-slate-400">
+                          Belum ada daftar ruangan untuk gedung ini.
+                        </p>
+                      )}
+                      <Input
+                        id="facility-custom-room"
+                        name="facility-custom-room"
+                        value={customRoom}
+                        onChange={(e) => setCustomRoom(e.target.value.slice(0, maxCustomRoomLength))}
+                        placeholder="Contoh: Koridor lantai 2, toilet, panggung"
+                        className="h-12 rounded-sm border-slate-200 text-base"
+                      />
+                      <p className="text-[10px] font-semibold text-slate-400">
+                        {customRoom.length}/{maxCustomRoomLength} karakter
+                      </p>
+                    </div>
+                  )}
+
+                {buildingId === FACILITY_LOCATION_OTHER && (
+                  <div className="space-y-1.5">
+                    <Label
+                      htmlFor="facility-custom-place"
+                      className="text-[11px] font-bold text-slate-500 uppercase"
+                    >
+                      Lokasi Spesifik
+                    </Label>
+                    <Input
+                      id="facility-custom-place"
+                      name="facility-custom-place"
+                      value={customPlace}
+                      aria-invalid={locationError?.field === 'customPlace' || undefined}
+                      aria-describedby={locationError?.field === 'customPlace' ? 'facility-custom-place-error' : undefined}
+                      onChange={(e) => {
+                        setCustomPlace(e.target.value.slice(0, MAX_FACILITY_PLACE_LENGTH));
+                        setLocationError(null);
+                      }}
+                      placeholder="Contoh: Parkiran IC"
+                      className="h-12 rounded-sm border-slate-200 text-base"
+                      autoFocus
+                    />
+                    {locationError?.field === 'customPlace' ? (
+                      <p id="facility-custom-place-error" role="alert" className="text-[11px] font-medium text-rose-600">
+                        {locationError.message}
+                      </p>
+                    ) : (
+                      <p className="text-[10px] font-semibold text-slate-400">
+                        {customPlace.length}/{MAX_FACILITY_PLACE_LENGTH} karakter
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <Label className="text-[11px] font-bold text-slate-500 uppercase">
+                  Lokasi Fasilitas
+                </Label>
+                {locationsStatus === 'idle' || locationsStatus === 'loading' ? (
+                  <div className="flex h-12 w-full items-center gap-2 rounded-sm border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500">
+                    <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+                    Memuat daftar gedung &amp; ruangan…
+                  </div>
+                ) : (
+                  <>
+                    <Select
+                      value={area}
+                      onValueChange={(value) => {
+                        if (isFacilityArea(value)) setArea(value);
+                        setLocationError(null);
+                      }}
+                    >
+                      <SelectTrigger className="min-h-12 data-[size=default]:h-12 w-full rounded-sm border-slate-200 bg-white pl-3 pr-2.5 text-base font-semibold">
+                        <SelectValue>{area}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent className="bg-white rounded-md border border-slate-100 p-1 shadow-xl">
+                        {FACILITY_AREAS.map((option) => (
+                          <SelectItem key={option} value={option} className="min-h-11 rounded-sm py-2.5 pl-3 pr-8">
+                            {option}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {area === FACILITY_AREA_OTHER && (
+                      <>
+                        <Input
+                          value={customPlace}
+                          aria-invalid={locationError?.field === 'customPlace' || undefined}
+                          onChange={(e) => {
+                            setCustomPlace(e.target.value.slice(0, MAX_FACILITY_PLACE_LENGTH));
+                            setLocationError(null);
+                          }}
+                          placeholder="Contoh: Parkiran IC"
+                          className="h-12 rounded-sm border-slate-200 text-base"
+                          autoFocus
+                        />
+                        {locationError?.field === 'customPlace' ? (
+                          <p role="alert" className="text-[11px] font-medium text-rose-600">
+                            {locationError.message}
+                          </p>
+                        ) : (
+                          <p className="text-[10px] font-semibold text-slate-400">
+                            {customPlace.length}/{MAX_FACILITY_PLACE_LENGTH} karakter
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <Label className="text-[11px] font-bold text-slate-500 uppercase">
@@ -373,7 +639,7 @@ export default function FacilityReportsPage() {
                 }
                 rows={4}
                 placeholder="Keran rusak, lampu perlu diganti, dll."
-                className="w-full rounded-sm border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-400/20 resize-y"
+                className="w-full rounded-sm border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-400/20 resize-y"
               />
               <p className="text-[10px] font-semibold text-slate-400">
                 {description.length}/{MAX_FACILITY_DESCRIPTION_LENGTH}

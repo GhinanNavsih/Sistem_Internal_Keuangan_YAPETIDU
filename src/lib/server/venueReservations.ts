@@ -97,6 +97,22 @@ export const BOOKING_FIELDS = [
 
 export const SAFE_BOOKING_ID = /^[A-Za-z0-9_-]{1,120}$/;
 
+/**
+ * Only SIMPEL's buildings and their room lists, without inventory, equipment,
+ * bookings or base64 photos. Used where a page just needs the campus location
+ * hierarchy (e.g. facility report submissions).
+ */
+export async function loadSimpelBuildings(db: Firestore): Promise<SimpelBuilding[]> {
+  const buildingSnapshot = await db
+    .collection(SIMPEL_BUILDINGS_COLLECTION)
+    .select('nama', 'singkatan', 'lokasi', 'ruanganList')
+    .get();
+  return buildingSnapshot.docs
+    .map((document) => normalizeSimpelBuilding(document.id, document.data()))
+    .filter((building) => building.nama)
+    .sort((left, right) => left.nama.localeCompare(right.nama, 'id'));
+}
+
 export async function loadSimpelCatalog(
   db: Firestore,
 ): Promise<{ buildings: SimpelBuilding[]; equipment: SimpelEquipment[] }> {

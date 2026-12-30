@@ -32,6 +32,7 @@ interface OptionPickerProps {
   maxInline?: number;
   placeholder?: string;
   invalid?: boolean;
+  describedBy?: string;
   /** The photos are still on their way: the cards show a pulsing placeholder. */
   photosLoading?: boolean;
 }
@@ -50,24 +51,39 @@ export default function OptionPicker({
   maxInline = 6,
   placeholder = 'Pilih',
   invalid = false,
+  describedBy,
   photosLoading = false,
 }: OptionPickerProps) {
   if (options.length > maxInline) {
     const selected = options.find((option) => option.value === value);
     return (
-      <Select value={value} onValueChange={(next) => onChange(next ?? '')}>
+      <Select name={name} value={value} onValueChange={(next) => onChange(next ?? '')}>
         <SelectTrigger
           aria-labelledby={labelledBy}
           aria-invalid={invalid || undefined}
-          className="h-12 w-full rounded-sm border-slate-200 bg-white text-base font-semibold"
+          aria-describedby={describedBy}
+          className="min-h-12 data-[size=default]:h-12 w-full rounded-sm border-slate-200 bg-white pl-3 pr-2.5 text-base font-semibold"
         >
-          <SelectValue placeholder={placeholder}>{selected?.label || placeholder}</SelectValue>
+          <SelectValue placeholder={placeholder} className="min-w-0">
+            {selected ? (
+              <span className="min-w-0 truncate">{selected.label}</span>
+            ) : (
+              <span className="min-w-0 truncate font-normal text-slate-400">{placeholder}</span>
+            )}
+          </SelectValue>
         </SelectTrigger>
-        <SelectContent className="bg-white rounded-md border border-slate-100 shadow-xl">
+        <SelectContent className="bg-white rounded-md border border-slate-100 p-1 shadow-xl">
           {options.map((option) => (
-            <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
-              {option.label}
-              {option.description ? ` · ${option.description}` : ''}
+            <SelectItem
+              key={option.value}
+              value={option.value}
+              disabled={option.disabled}
+              className="min-h-11 items-start rounded-sm py-2.5 pl-3 pr-8 text-sm leading-snug [&_[class*=truncate]]:block [&_[class*=truncate]]:overflow-visible [&_[class*=truncate]]:whitespace-normal"
+            >
+              <span>{option.label}</span>
+              {option.description ? (
+                <span className="text-slate-500"> · {option.description}</span>
+              ) : null}
             </SelectItem>
           ))}
         </SelectContent>
