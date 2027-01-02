@@ -1677,6 +1677,16 @@ export default function PayrollValidationDashboard() {
     },
   );
 
+  const isAwaitingFinalPph21 = (emp: EmployeeRow): boolean => {
+    const slip = slipStates[emp.id];
+    return (
+      payrollCollar === 'loyalis' &&
+      !isTransferEligibleStatus(slip?.status) &&
+      isLoyalisFinalPph21Period(emp.raw, presencePeriodToken) &&
+      !slip?.finalPph21
+    );
+  };
+
   const getFilteredAndSortedEmployees = () => {
     let filtered = [...employees];
 
@@ -1728,6 +1738,11 @@ export default function PayrollValidationDashboard() {
           break;
         }
         case 'net': {
+          const awaitingA = isAwaitingFinalPph21(a);
+          const awaitingB = isAwaitingFinalPph21(b);
+          if (awaitingA !== awaitingB) return awaitingA ? 1 : -1;
+          if (awaitingA && awaitingB) return 0;
+
           const dataA = buildFreshSlipData(a);
           const dataB = buildFreshSlipData(b);
           const earningsA = dataA.earnings.reduce((sum, e) => sum + e.amount, 0);
@@ -1766,6 +1781,13 @@ export default function PayrollValidationDashboard() {
         !slipStates[employee.id] &&
         !effectivePekaryaPreviews[employee.id],
     );
+  const awaitingFinalPph21Count = displayEmployees.filter(isAwaitingFinalPph21).length;
+  const taxAndNetTotalsUnavailable =
+    pekaryaTotalsUnavailable || awaitingFinalPph21Count > 0;
+  const awaitingFinalPph21Title =
+    !pekaryaTotalsUnavailable && awaitingFinalPph21Count > 0
+      ? `Menunggu rekonsiliasi PPh 21 (${awaitingFinalPph21Count} pegawai)`
+      : undefined;
 
 
 
@@ -3688,20 +3710,20 @@ export default function PayrollValidationDashboard() {
                   </div>
                   <div>
                     <span className="text-slate-500 block mb-1">Total Pajak</span>
-                    <span className="font-medium text-amber-600">
+                    <span className="font-medium text-amber-600" title={awaitingFinalPph21Title}>
                       {loading
                         ? '...'
-                        : pekaryaTotalsUnavailable
+                        : taxAndNetTotalsUnavailable
                           ? '—'
                           : formatIDR(payrollTotals.totalTax)}
                     </span>
                   </div>
                   <div>
                     <span className="text-slate-500 block mb-1">Total Gaji Bersih</span>
-                    <span className="font-bold text-indigo-600">
+                    <span className="font-bold text-indigo-600" title={awaitingFinalPph21Title}>
                       {loading
                         ? '...'
-                        : pekaryaTotalsUnavailable
+                        : taxAndNetTotalsUnavailable
                           ? '—'
                           : formatIDR(payrollTotals.totalNet)}
                     </span>
@@ -3918,8 +3940,7 @@ export default function PayrollValidationDashboard() {
                     const totalEarnings = freshData.earnings.reduce((sum, e) => sum + e.amount, 0);
                     const totalDeductions = freshData.deductions.reduce((sum, d) => sum + d.amount, 0);
                     const totalTax = (freshData.taxes || []).reduce((sum, t) => sum + t.amount, 0);
-                    const awaitingFinalPph21 = payrollCollar === 'loyalis' && !isTransferEligibleStatus(slip?.status) &&
-                      isLoyalisFinalPph21Period(emp.raw, presencePeriodToken) && !slip?.finalPph21;
+                    const awaitingFinalPph21 = isAwaitingFinalPph21(emp);
                     const netSalary = totalEarnings - totalDeductions - totalTax;
 
                     return (
@@ -3969,8 +3990,24 @@ export default function PayrollValidationDashboard() {
                         <TableCell className={`py-4 ${totalTax !== 0 ? 'text-amber-600 font-semibold' : 'text-slate-400'}`}>
                           {awaitingFinalPph21 ? 'Menunggu rekonsiliasi' : previewUnavailable ? '—' : totalTax !== 0 ? formatIDR(totalTax) : '—'}
                         </TableCell>
-                        <TableCell className="py-4 font-bold text-indigo-700">
-                          {previewUnavailable || awaitingFinalPph21 ? '—' : formatIDR(netSalary)}
+                        <TableCell className="py-4 font-bold text-indigo-700 whitespace-nowrap">
+                          {previewUnavailable ? (
+                            '—'
+                          ) : awaitingFinalPph21 ? (
+                            <div
+                              className="flex flex-col"
+                              title="Pratinjau sebelum rekonsiliasi PPh 21 masa pajak terakhir"
+                            >
+                              <span className="font-semibold text-slate-600">
+                                {formatIDR(totalEarnings - totalDeductions)}
+                              </span>
+                              <span className="text-[10px] font-medium text-amber-600">
+                                Pra-PPh 21
+                              </span>
+                            </div>
+                          ) : (
+                            formatIDR(netSalary)
+                          )}
                         </TableCell>
                         <TableCell className="text-right pr-8 py-4">
                           <div className="flex justify-end gap-2 items-center">
