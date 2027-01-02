@@ -13,10 +13,13 @@ import {
   completeTime,
   defaultReservationDate,
   durationLabel,
+  editHours,
   firstInvalidStep,
   formatPhoneInput,
   formatReservationDate,
   formatReservationDateRange,
+  formatShortDate,
+  hoursPerDate,
   isBlankDraft,
   maskTimeInput,
   nextSlot,
@@ -30,6 +33,7 @@ import {
   stepperIncrement,
   suratByteLimits,
   validateStep,
+  type Hours,
   type ReservationDraft,
   type SavedDraft,
   type StepContext,
@@ -414,6 +418,90 @@ test('step 1 validates multi-day date range requirements when isMultiDay is true
     messages('acara', { ...baseMultiDay, waktuSelesai: '2026-10-20' }, context())[0],
     /^waktuSelesai: Rentang multi-hari maksimal 14 hari/,
   );
+});
+
+const MORNING: Hours = { jamMulai: '08:00', jamSelesai: '10:00' };
+const AFTERNOON: Hours = { jamMulai: '13:00', jamSelesai: '15:30' };
+const BLANK: Hours = { jamMulai: '', jamSelesai: '' };
+const JAN = (day: number) => `2027-01-0${day}`;
+/** What the rows show, as "3 08:00-10:00". */
+const shown = (dates: string[], typed: Record<string, Hours>, fallback = BLANK) =>
+  hoursPerDate(dates, typed, fallback).map((day) => `${Number(day.waktu.slice(-2))} ${day.jamMulai}-${day.jamSelesai}`);
+
+test('every date of the range gets its own hours, starting from those of the single day', () => {
+  assert.deepEqual(shown([JAN(3), JAN(4)], {}), ['3 -', '4 -']);
+  assert.deepEqual(shown([JAN(3), JAN(4)], {}, MORNING), ['3 08:00-10:00', '4 08:00-10:00']);
+  assert.deepEqual(shown([JAN(3), JAN(4)], { [JAN(4)]: AFTERNOON, [JAN(3)]: MORNING }), ['3 08:00-10:00', '4 13:00-15:30']);
+  assert.deepEqual(shown([], { [JAN(3)]: MORNING }), []);
+});
+
+test('changing the range keeps the hours of the dates that stay', () => {
+  const typed = { [JAN(3)]: MORNING, [JAN(4)]: AFTERNOON, [JAN(5)]: { jamMulai: '19:00', jamSelesai: '21:00' } };
+  assert.deepEqual(shown([JAN(4), JAN(5)], typed), ['4 13:00-15:30', '5 19:00-21:00'], 'a later start');
+  assert.deepEqual(shown([JAN(3), JAN(4)], typed), ['3 08:00-10:00', '4 13:00-15:30'], 'an earlier end');
+  // A new date starts as a copy of the day before it, or of the first known day when there is none.
+  assert.deepEqual(shown([JAN(2), JAN(3), JAN(4), JAN(5), JAN(6)], typed), [
+    '2 08:00-10:00', '3 08:00-10:00', '4 13:00-15:30', '5 19:00-21:00', '6 19:00-21:00',
+  ]);
+  // Also for a date that only shows a copy: 4 January stays as it is when 3 January leaves the range.
+  const onlyFirst = { [JAN(3)]: MORNING };
+  assert.deepEqual(shown([JAN(3), JAN(4)], onlyFirst)[1], shown([JAN(4), JAN(5)], onlyFirst)[0]);
+});
+
+test('the first hours typed fill the open dates once, and later changes stay on their own date', () => {
+  const dates = [JAN(3), JAN(4), JAN(5)];
+  let typed: Record<string, Hours> = {};
+  const type = (date: string, change: Partial<Hours>) => {
+    typed = editHours(hoursPerDate(dates, typed, BLANK), typed, date, change);
+    return shown(dates, typed);
+  };
+  assert.deepEqual(type(JAN(3), { jamMulai: '08:00' }), ['3 08:00-', '4 -', '5 -'], 'half a day is not copied');
+  assert.deepEqual(type(JAN(3), { jamSelesai: '10:00' }), ['3 08:00-10:00', '4 08:00-10:00', '5 08:00-10:00']);
+  assert.deepEqual(type(JAN(3), { jamMulai: '09:00' }), ['3 09:00-10:00', '4 08:00-10:00', '5 08:00-10:00']);
+  assert.deepEqual(type(JAN(4), { jamSelesai: '12:00' }), ['3 09:00-10:00', '4 08:00-12:00', '5 08:00-10:00']);
+  // A date that is emptied stays empty while it is retyped.
+  type(JAN(4), { jamMulai: '' });
+  assert.deepEqual(type(JAN(4), { jamSelesai: '' }), ['3 09:00-10:00', '4 -', '5 08:00-10:00']);
+});
+
+test('step 1 checks the hours of every date and says which date is wrong', () => {
+  const several = (...days: Hours[]) => draft({
+    isMultiDay: true,
+    waktu: '2026-09-19',
+    waktuSelesai: '2026-09-21',
+    // Not used once every date has its own.
+    jamMulai: '',
+    jamSelesai: '',
+    days: days.map((hours, index) => ({ waktu: addDays('2026-09-19', index), ...hours })),
+  });
+  const problems = (...days: Hours[]) => validateStep('acara', several(...days), context()).map(({ field, date, message }) => [field, date, message]);
+  assert.deepEqual(problems(AFTERNOON, MORNING, AFTERNOON), []);
+  assert.deepEqual(problems(MORNING, BLANK, { jamMulai: '10:00', jamSelesai: '09:00' }), [
+    // It is 10:00 on 19 September, so only that day can be over already.
+    ['jam', '2026-09-19', 'Jam ini sudah lewat hari ini.'],
+    ['jam', '2026-09-20', 'Isi jam mulai dan jam selesai.'],
+    ['jam', '2026-09-21', 'Jam selesai harus setelah jam mulai.'],
+  ]);
+});
+
+test('the rows are labelled with a short day and date', () => {
+  assert.equal(formatShortDate('2027-01-03'), 'Min, 3 Jan 2027');
+  assert.equal(formatShortDate('2027-01-04'), 'Sen, 4 Jan 2027');
+  assert.equal(formatShortDate('bukan-tanggal'), 'bukan-tanggal');
+});
+
+test('the hours per date are saved with the form, and damaged ones are dropped', () => {
+  const several: SavedDraft = {
+    ...SAVED, isMultiDay: true, waktuSelesai: '2026-10-02',
+    jamPerHari: { '2026-10-01': MORNING, '2026-10-02': { jamMulai: '13:00', jamSelesai: '' } },
+  };
+  assert.deepEqual(parseSavedDraft(serializeDraft(several, NOW), NOW), several);
+  const damaged = { '2026-10-01': MORNING, '2026-13-45': MORNING, '2026-10-03': { jamMulai: 'abc', jamSelesai: '' }, '2026-10-04': null, junk: 5 };
+  assert.deepEqual(parseSavedDraft(stored({ jamPerHari: damaged }), NOW)?.jamPerHari, { '2026-10-01': MORNING });
+  assert.equal(parseSavedDraft(stored({ jamPerHari: 'junk' }), NOW)?.jamPerHari, undefined);
+  const blank: SavedDraft = { step: 0, kegiatan: '', waktuInput: null, jamMulai: '', jamSelesai: '', gedungId: '', ruangan: '', quantities: {} };
+  assert.equal(isBlankDraft({ ...blank, jamPerHari: { '2026-10-01': BLANK } }), true);
+  assert.equal(isBlankDraft({ ...blank, jamPerHari: { '2026-10-01': MORNING } }), false);
 });
 
 test('draft serialization and parsing preserves isMultiDay and waktuSelesaiInput', () => {

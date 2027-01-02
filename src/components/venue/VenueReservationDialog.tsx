@@ -14,10 +14,10 @@ import {
   Minus,
   Package,
   Plus,
-  Timer,
   Upload,
   X,
 } from 'lucide-react';
+import DailyHours, { TimeInput } from '@/components/venue/DailyHours';
 import ExtraSlots, { type SlotNote } from '@/components/venue/ExtraSlots';
 import OptionPicker, { type PickerOption } from '@/components/venue/OptionPicker';
 import { Button } from '@/components/ui/button';
@@ -72,15 +72,16 @@ import {
 } from '@/lib/venueReservation';
 import {
   clampQuantity,
-  completeTime,
   defaultReservationDate,
   durationLabel,
+  editHours,
   firstInvalidStep,
   formatPhoneInput,
   formatReservationDate,
   formatReservationDateRange,
+  formatShortDate,
+  hoursPerDate,
   isBlankDraft,
-  maskTimeInput,
   parseSavedDraft,
   progressPercent,
   RESERVATION_STEPS,
@@ -93,6 +94,7 @@ import {
   suratByteLimits,
   validateStep,
   type DraftSkFile,
+  type Hours,
   type ReservationDraft,
   type ReservationField,
   type ReservationStepId,
@@ -191,6 +193,9 @@ interface ContactResponse {
   phone: string | null;
   pemohon: string | null;
 }
+
+/** A field that has been left; with several days, the hours of one date. */
+type TouchedField = ReservationField | `jam:${string}`;
 
 // ─── Small building blocks ──────────────────────────────────────────────────
 
@@ -459,19 +464,12 @@ export default function VenueReservationDialog({
   // Set when a gedung with rooms is picked: the view then moves down to those rooms.
   const scrollToRooms = useRef(false);
 
-  const focusWaktuSelesai = useCallback(() => {
-    requestAnimationFrame(() => {
-      jamSelesaiInputRef.current?.focus();
-      jamSelesaiInputRef.current?.select();
-    });
-  }, []);
-
   // A form closed half-way is picked up again where it was left.
   const [restored] = useState(() => readDraft(uid));
   const submitted = useRef(false);
   const [step, setStep] = useState(restored?.step ?? 0);
   // Errors stay quiet until a field has been left, or "Lanjut" was tapped on its step.
-  const [touched, setTouched] = useState<Partial<Record<ReservationField, boolean>>>({});
+  const [touched, setTouched] = useState<Partial<Record<TouchedField, boolean>>>({});
   const [attempted, setAttempted] = useState<Partial<Record<ReservationStepId, boolean>>>({});
 
   const [kegiatan, setKegiatan] = useState(restored?.kegiatan ?? '');
@@ -481,6 +479,8 @@ export default function VenueReservationDialog({
   const [waktuSelesai, setWaktuSelesai] = useState(restored?.waktuSelesai ?? '');
   const [jamMulai, setJamMulai] = useState(restored?.jamMulai ?? '');
   const [jamSelesai, setJamSelesai] = useState(restored?.jamSelesai ?? '');
+  // With several days: the hours typed per date. The two above are then where every date starts.
+  const [jamPerHari, setJamPerHari] = useState<Record<string, Hours>>(restored?.jamPerHari ?? {});
   const [gedungId, setGedungId] = useState(restored?.gedungId ?? '');
   const [ruangan, setRuangan] = useState(restored?.ruangan ?? '');
   // More places and dates, after the ones above.
@@ -571,6 +571,11 @@ export default function VenueReservationDialog({
     }
     return getDateRangeList(waktu, waktuSelesai);
   }, [isMultiDay, waktu, waktuSelesai]);
+  // Every date with its hours.
+  const days = useMemo(
+    () => hoursPerDate(dates, jamPerHari, { jamMulai, jamSelesai }),
+    [dates, jamPerHari, jamMulai, jamSelesai],
+  );
 
   const loadCatalog = useCallback(async (targetDates: string[]) => {
     const requestId = ++latestRequest.current;
@@ -664,6 +669,7 @@ export default function VenueReservationDialog({
         waktuSelesai: isMultiDay ? waktuSelesai : null,
         jamMulai,
         jamSelesai,
+        jamPerHari: isMultiDay ? jamPerHari : undefined,
         gedungId,
         ruangan,
         extraSlots: extraSlots.length > 0 ? extraSlots : undefined,
@@ -672,7 +678,7 @@ export default function VenueReservationDialog({
       });
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [uid, step, kegiatan, waktuInput, isMultiDay, waktuSelesai, jamMulai, jamSelesai, gedungId, ruangan, extraSlots, quantities, skFiles]);
+  }, [uid, step, kegiatan, waktuInput, isMultiDay, waktuSelesai, jamMulai, jamSelesai, jamPerHari, gedungId, ruangan, extraSlots, quantities, skFiles]);
 
   // Every step starts at the top.
   useEffect(() => {
@@ -704,11 +710,13 @@ export default function VenueReservationDialog({
   const effectiveRuangan = ruangan || soleBookableRoom(building)?.nama || '';
   const room = findRoom(building, effectiveRuangan);
 
-  const startMinutes = parseClock(jamMulai);
-  const endMinutes = parseClock(jamSelesai);
-  const timeValid = startMinutes !== null && endMinutes !== null && endMinutes > startMinutes;
-  const jam = timeValid ? formatJam(jamMulai, jamSelesai) : '';
   const duration = durationLabel(jamMulai, jamSelesai);
+  // The time window of each date whose hours make sense.
+  const jamByDate = useMemo(
+    () => new Map(days.filter((day) => durationLabel(day.jamMulai, day.jamSelesai)).map((day) => [day.waktu, formatJam(day.jamMulai, day.jamSelesai)])),
+    [days],
+  );
+  const timeValid = days.length > 0 && jamByDate.size === days.length;
   const roomInMaintenance = room?.status.toLowerCase() === 'maintenance';
 
   const roomSchedule = useMemo(() => {
@@ -725,15 +733,15 @@ export default function VenueReservationDialog({
   }, [building, room, schedule, dates]);
 
   const conflictsByDate = useMemo(() => {
-    if (!building || !room || !jam || !scheduleReady || dates.length === 0) return [];
+    if (!building || !room || !scheduleReady) return [];
     const list: { date: string; conflicts: ScheduleEntry[] }[] = [];
-    for (const d of dates) {
+    for (const [d, jam] of jamByDate) {
       const dayBookings = schedule.filter((b) => b.waktu === d);
       const c = findRoomConflicts(dayBookings, { waktu: d, jam, building, ruangan: room.nama });
       if (c.length > 0) list.push({ date: d, conflicts: c });
     }
     return list;
-  }, [building, room, jam, scheduleReady, schedule, dates]);
+  }, [building, room, jamByDate, scheduleReady, schedule]);
 
   const conflictCount = useMemo(
     () => conflictsByDate.reduce((sum, item) => sum + item.conflicts.length, 0),
@@ -754,8 +762,8 @@ export default function VenueReservationDialog({
 
   // Every slot of the reservation, numbered the way the server does: the days at the first place, then the extra ones.
   const clock = { date: today, minutes: catalog?.nowMinutes ?? 0 };
-  const firstSlot = { gedungId: effectiveGedungId, ruangan: effectiveRuangan, waktu: dates.at(-1) ?? waktu, jamMulai, jamSelesai };
-  const requestedSlots: ReservationSlotRequest[] = [...dates.map((date) => ({ ...firstSlot, waktu: date })), ...extraSlots];
+  const firstPlace = { gedungId: effectiveGedungId, ruangan: effectiveRuangan };
+  const requestedSlots: ReservationSlotRequest[] = [...days.map((day) => ({ ...firstPlace, ...day })), ...extraSlots];
   const several = requestedSlots.length > 1;
   // The ones that are filled in and whose date has been loaded; null for the others.
   const knownSlots = requestedSlots.map((slot) => {
@@ -764,7 +772,7 @@ export default function VenueReservationDialog({
   });
 
   const optionState = (option: EquipmentOption) => {
-    if (!building || !room || !jam || !scheduleReady) {
+    if (!building || !room || !timeValid || !scheduleReady) {
       return { max: 0, note: 'Pilih tanggal, jam & ruangan dulu', disabled: true };
     }
     // It is prepared for every slot, so the slot with the least left decides.
@@ -834,6 +842,7 @@ export default function VenueReservationDialog({
     waktuSelesai: isMultiDay ? waktuSelesai : undefined,
     jamMulai,
     jamSelesai,
+    days: isMultiDay ? days : undefined,
     gedungId: effectiveGedungId,
     ruangan: effectiveRuangan,
     pemohon,
@@ -851,10 +860,11 @@ export default function VenueReservationDialog({
     slotCount: requestedSlots.length,
   };
   const issues = validateStep(stepId, draft, stepContext);
-  const issueFor = (field: ReservationField) => issues.find((issue) => issue.field === field)?.message;
+  const issueFor = (field: ReservationField, date?: string) =>
+    issues.find((issue) => issue.field === field && issue.date === date)?.message;
   const errorFor = (field: ReservationField) =>
     touched[field] || attempted[stepId] ? issueFor(field) : undefined;
-  const touch = (field: ReservationField) =>
+  const touch = (field: TouchedField) =>
     setTouched((current) => (current[field] ? current : { ...current, [field]: true }));
 
   const focusFirstProblem = () => {
@@ -959,9 +969,33 @@ export default function VenueReservationDialog({
     };
   });
 
-  const hours = `${jamMulai}–${jamSelesai} WIB`;
+  const sameHours = days.every((day) => day.jamMulai === days[0].jamMulai && day.jamSelesai === days[0].jamSelesai);
+  const hours = `${days[0]?.jamMulai ?? jamMulai}–${days[0]?.jamSelesai ?? jamSelesai} WIB`;
   const daysAndHours = `${isMultiDay && waktuSelesai ? formatReservationDateRange(waktu, waktuSelesai) : formatReservationDate(waktu)}, ${hours}`;
   const place = building && room ? inspectionLocationLabel({ gedung: building.nama, ruangan: room.nama, lokasi: building.lokasi }) : '-';
+
+  // Every slot on a line of its own, with what stands in its way.
+  const slotList = (withPlace: boolean) => (
+    <ol className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+      {requestedSlots.map((slot, index) => {
+        const known = knownSlots[index];
+        const problem = problems[index];
+        return (
+          <li key={index}>
+            <span className="block tabular-nums">
+              {index + 1}. {formatReservationDate(slot.waktu)}, {slot.jamMulai}–{slot.jamSelesai} WIB
+            </span>
+            {withPlace && known && (
+              <span className="block text-xs font-normal text-slate-500">
+                {inspectionLocationLabel({ gedung: known.building.nama, ruangan: known.room.nama, lokasi: known.building.lokasi })}
+              </span>
+            )}
+            {problem && <span className="block text-xs font-medium text-rose-600">{problem.text}</span>}
+          </li>
+        );
+      })}
+    </ol>
+  );
 
   const summaryRows: { label: string; value: React.ReactNode; step: number }[] = [
     { label: 'Kegiatan', value: kegiatan.trim(), step: stepIndex('acara') },
@@ -978,36 +1012,18 @@ export default function VenueReservationDialog({
       ? [
           {
             label: `Jadwal (${requestedSlots.length})`,
-            value: (
-              <ol className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
-                {requestedSlots.map((slot, index) => {
-                  const known = knownSlots[index];
-                  const problem = problems[index];
-                  return (
-                    <li key={index}>
-                      <span className="block tabular-nums">
-                        {index + 1}. {formatReservationDate(slot.waktu)}, {slot.jamMulai}–{slot.jamSelesai} WIB
-                      </span>
-                      {known && (
-                        <span className="block text-xs font-normal text-slate-500">
-                          {inspectionLocationLabel({ gedung: known.building.nama, ruangan: known.room.nama, lokasi: known.building.lokasi })}
-                        </span>
-                      )}
-                      {problem && <span className="block text-xs font-medium text-rose-600">{problem.text}</span>}
-                    </li>
-                  );
-                })}
-              </ol>
-            ),
+            value: slotList(true),
             step: stepIndex('tempat'),
           },
         ]
       : [
           {
             label: 'Waktu',
-            value: isMultiDay && waktuSelesai
-              ? `${daysAndHours} (${dates.length} hari berturut-turut, berlaku setiap hari)`
-              : daysAndHours + (duration ? ` (${duration})` : ''),
+            value: !sameHours
+              ? slotList(false)
+              : isMultiDay && waktuSelesai
+                ? `${daysAndHours} (${dates.length} hari berturut-turut, berlaku setiap hari)`
+                : daysAndHours + (duration ? ` (${duration})` : ''),
             step: stepIndex('acara'),
           },
           { label: 'Tempat', value: place, step: stepIndex('tempat') },
@@ -1216,6 +1232,12 @@ export default function VenueReservationDialog({
                         <button
                           type="button"
                           onClick={() => {
+                            // The first day keeps its hours.
+                            if (days[0]) {
+                              setJamMulai(days[0].jamMulai);
+                              setJamSelesai(days[0].jamSelesai);
+                            }
+                            setJamPerHari({});
                             setIsMultiDay(false);
                             setWaktuSelesai('');
                           }}
@@ -1321,9 +1343,6 @@ export default function VenueReservationDialog({
                             />
                           </Field>
                         </div>
-                        {errorFor('waktuSelesai') && (
-                          <InlineError id="reservasi-tanggal-selesai-message">{errorFor('waktuSelesai')}</InlineError>
-                        )}
                         {dates.length > 1 && (
                           <p className="inline-flex items-center gap-1.5 rounded-sm bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">
                             <CalendarDays className="h-3.5 w-3.5" />
@@ -1334,73 +1353,51 @@ export default function VenueReservationDialog({
                     )}
                   </div>
 
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-2 gap-3">
-                      <Field id="reservasi-mulai" label="Waktu Mulai" valid={parseClock(jamMulai) !== null && !errorFor('jam')}>
-                        <div className="relative">
-                          <Timer className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-                          <Input
+                  {isMultiDay ? (
+                    <DailyHours
+                      days={days}
+                      issueFor={(date) => issueFor('jam', date)}
+                      errorFor={(date) => (touched[`jam:${date}`] || attempted.acara ? issueFor('jam', date) : undefined)}
+                      onChange={(date, change) => setJamPerHari((typed) => editHours(days, typed, date, change))}
+                      onLeave={(date) => touch(`jam:${date}`)}
+                      onCopyFirst={() =>
+                        setJamPerHari((typed) => ({
+                          ...typed,
+                          ...Object.fromEntries(dates.map((date) => [date, { jamMulai: days[0].jamMulai, jamSelesai: days[0].jamSelesai }])),
+                        }))
+                      }
+                    />
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-3">
+                        <Field id="reservasi-mulai" label="Waktu Mulai" valid={parseClock(jamMulai) !== null && !errorFor('jam')}>
+                          <TimeInput
                             id="reservasi-mulai"
                             name="jam-mulai"
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={5}
-                            placeholder="JJ:MM"
                             value={jamMulai}
+                            onValueChange={setJamMulai}
+                            next={jamSelesaiInputRef}
                             aria-invalid={!!errorFor('jam') || undefined}
                             aria-describedby={errorFor('jam') ? 'reservasi-jam-message' : undefined}
-                            onChange={(event) => {
-                              const masked = maskTimeInput(event.target.value);
-                              setJamMulai(masked);
-                              if (masked.length === 5 && parseClock(masked) !== null) {
-                                focusWaktuSelesai();
-                              }
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault();
-                                const completed = completeTime(jamMulai);
-                                setJamMulai(completed);
-                                if (parseClock(completed) !== null) {
-                                  focusWaktuSelesai();
-                                }
-                              }
-                            }}
-                            onBlur={() => {
-                              setJamMulai(completeTime(jamMulai));
-                              touch('jam');
-                            }}
-                            className={cn(INPUT_CLASS, 'pl-9')}
+                            onBlur={() => touch('jam')}
                           />
-                        </div>
-                      </Field>
-                      <Field id="reservasi-selesai" label="Waktu Selesai" valid={timeValid && !errorFor('jam')}>
-                        <div className="relative">
-                          <Timer className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-                          <Input
+                        </Field>
+                        <Field id="reservasi-selesai" label="Waktu Selesai" valid={duration !== null && !errorFor('jam')}>
+                          <TimeInput
                             ref={jamSelesaiInputRef}
                             id="reservasi-selesai"
                             name="jam-selesai"
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={5}
-                            placeholder="JJ:MM"
                             value={jamSelesai}
+                            onValueChange={setJamSelesai}
                             aria-invalid={!!errorFor('jam') || undefined}
                             aria-describedby={errorFor('jam') ? 'reservasi-jam-message' : undefined}
-                            onFocus={(event) => event.target.select()}
-                            onChange={(event) => setJamSelesai(maskTimeInput(event.target.value))}
-                            onBlur={() => {
-                              setJamSelesai(completeTime(jamSelesai));
-                              touch('jam');
-                            }}
-                            className={cn(INPUT_CLASS, 'pl-9')}
+                            onBlur={() => touch('jam')}
                           />
-                        </div>
-                      </Field>
+                        </Field>
+                      </div>
+                      {errorFor('jam') && <InlineError id="reservasi-jam-message">{errorFor('jam')}</InlineError>}
                     </div>
-                    {errorFor('jam') && <InlineError id="reservasi-jam-message">{errorFor('jam')}</InlineError>}
-                  </div>
+                  )}
                 </>
               )}
 
@@ -1410,10 +1407,12 @@ export default function VenueReservationDialog({
                   <div className="space-y-5">
                     {extraSlots.length > 0 && (
                       <div className="flex items-start justify-between gap-3 rounded-md border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
-                        <p className="min-w-0 text-sm font-semibold text-slate-800">
+                        <div className="min-w-0 text-sm font-semibold text-slate-800">
                           Jadwal {dates.length > 1 ? `1–${dates.length}` : 1}
-                          <span className="block text-xs font-normal tabular-nums text-slate-500">{daysAndHours}</span>
-                        </p>
+                          {(sameHours ? [daysAndHours] : days.map((day) => `${formatShortDate(day.waktu)}, ${day.jamMulai}–${day.jamSelesai} WIB`)).map((line) => (
+                            <p key={line} className="text-xs font-normal tabular-nums text-slate-500">{line}</p>
+                          ))}
+                        </div>
                         <button
                           type="button"
                           onClick={() => goTo(stepIndex('acara'))}
@@ -1495,7 +1494,8 @@ export default function VenueReservationDialog({
                             {roomSchedule.length > 0 && (
                               <ul className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
                                 {roomSchedule.map((entry) => {
-                                  const clash = timeValid && slotsOverlap(entry.jam, jam) && dates.includes(entry.waktu);
+                                  const jam = jamByDate.get(entry.waktu);
+                                  const clash = jam !== undefined && slotsOverlap(entry.jam, jam);
                                   return (
                                     <li
                                       key={entry.id}
@@ -1524,7 +1524,7 @@ export default function VenueReservationDialog({
                             {conflictCount > 0 ? (
                               <InlineError>
                                 {isMultiDay && conflictsByDate.length > 0
-                                  ? `Jadwal bentrok pada ${conflictsByDate.map((c) => `${c.date} (${c.conflicts.map((b) => b.jam).join(', ')})`).join('; ')}. Ganti jam atau pilih ruangan lain.`
+                                  ? `Jadwal bentrok pada ${conflictsByDate.map((c) => `${formatShortDate(c.date)} (${c.conflicts.map((b) => b.jam).join(', ')})`).join('; ')}. Ganti jam atau pilih ruangan lain.`
                                   : 'Jam yang dipilih bentrok dengan jadwal di atas. Ganti jam atau pilih ruangan lain.'}
                               </InlineError>
                             ) : (
@@ -1552,7 +1552,7 @@ export default function VenueReservationDialog({
                           onChange={setExtraSlots}
                           buildings={buildings}
                           today={today}
-                          previous={firstSlot}
+                          previous={requestedSlots[dates.length - 1] ?? { ...firstPlace, waktu, jamMulai, jamSelesai }}
                           firstNumber={dates.length + 1}
                           notes={extraNotes.map((note, index) => (attempted.tempat || isFilledIn(extraSlots[index]) ? note : null))}
                           full={requestedSlots.length >= MAX_RESERVATION_SLOTS}

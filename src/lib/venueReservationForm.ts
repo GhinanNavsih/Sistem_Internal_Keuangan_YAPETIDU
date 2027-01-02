@@ -60,6 +60,8 @@ export interface ReservationDraft {
   waktuSelesai?: string;
   jamMulai: string;
   jamSelesai: string;
+  /** With several days: every date with its own hours, used instead of the two above. */
+  days?: readonly DayHours[];
   gedungId: string;
   ruangan: string;
   pemohon: string;
@@ -81,6 +83,8 @@ export type ReservationField =
 export interface StepIssue {
   field: ReservationField;
   message: string;
+  /** With several days: the date whose hours this is about. */
+  date?: string;
 }
 
 /** What the form knows beyond the fields themselves. */
@@ -104,6 +108,14 @@ export interface StepContext {
 }
 
 export const SCHEDULE_LOADING = 'Jadwal SIMPEL masih dimuat. Coba lagi sebentar.';
+
+function hoursIssue(day: DayHours, context: StepContext): string | null {
+  const start = parseClock(day.jamMulai);
+  const end = parseClock(day.jamSelesai);
+  if (start === null || end === null) return 'Isi jam mulai dan jam selesai.';
+  if (end <= start) return 'Jam selesai harus setelah jam mulai.';
+  return day.waktu === context.today && end <= context.nowMinutes ? 'Jam ini sudah lewat hari ini.' : null;
+}
 
 /** Empty when the step is complete. */
 export function validateStep(
@@ -145,14 +157,9 @@ export function validateStep(
         }
       }
 
-      const start = parseClock(draft.jamMulai);
-      const end = parseClock(draft.jamSelesai);
-      if (start === null || end === null) {
-        add('jam', 'Isi jam mulai dan jam selesai.');
-      } else if (end <= start) {
-        add('jam', 'Jam selesai harus setelah jam mulai.');
-      } else if (draft.waktu === context.today && end <= context.nowMinutes) {
-        add('jam', 'Jam ini sudah lewat hari ini.');
+      for (const day of draft.days ?? [draft]) {
+        const message = hoursIssue(day, context);
+        if (message) issues.push({ field: 'jam', message, ...(draft.days ? { date: day.waktu } : {}) });
       }
       break;
     }
@@ -194,6 +201,53 @@ export function firstInvalidStep(
     if (validateStep(step.id, draft, context).length > 0) return step.id;
   }
   return null;
+}
+
+// ─── Hours per date ─────────────────────────────────────────────────────────
+
+export interface Hours {
+  jamMulai: string;
+  jamSelesai: string;
+}
+
+export interface DayHours extends Hours {
+  waktu: string;
+}
+
+const isFilled = (hours: Hours) => parseClock(hours.jamMulai) !== null && parseClock(hours.jamSelesai) !== null;
+
+/**
+ * The hours of each date: what was typed for it, or else a copy of the nearest date that is filled
+ * in (an earlier one first), so that only the days that differ need typing. This depends on the date
+ * alone and not on the range, so a date keeps its hours while the range around it changes.
+ */
+export function hoursPerDate(
+  dates: readonly string[],
+  typed: Readonly<Record<string, Hours>>,
+  fallback: Hours,
+): DayHours[] {
+  const filled = Object.keys(typed).filter((date) => isFilled(typed[date])).sort();
+  return dates.map((waktu) => {
+    const nearest = filled.filter((date) => date < waktu).at(-1) ?? filled[0];
+    const { jamMulai, jamSelesai } = typed[waktu] ?? typed[nearest] ?? fallback;
+    return { waktu, jamMulai, jamSelesai };
+  });
+}
+
+/** Changes the hours of one date. The other dates keep the hours they show, so a copy never moves along. */
+export function editHours(
+  days: readonly DayHours[],
+  typed: Readonly<Record<string, Hours>>,
+  date: string,
+  change: Partial<Hours>,
+): Record<string, Hours> {
+  const next = { ...typed };
+  for (const { waktu, jamMulai, jamSelesai } of days) {
+    const hours = { jamMulai, jamSelesai };
+    if (waktu === date) next[waktu] = { ...hours, ...change };
+    else if (isFilled(hours)) next[waktu] = hours;
+  }
+  return next;
 }
 
 // ─── More places and dates ──────────────────────────────────────────────────
@@ -268,6 +322,13 @@ export function formatReservationDate(waktu: string): string {
   });
 }
 
+/** e.g. "Min, 3 Jan 2027". */
+export function formatShortDate(waktu: string): string {
+  const date = new Date(`${waktu}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return waktu;
+  return date.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 /**
  * Formats a date range, e.g. "Kamis, 1 Okt – Sabtu, 3 Okt 2026 (3 hari)".
  * If endDate is omitted or matches startDate, formats as a single date.
@@ -324,6 +385,8 @@ export interface SavedDraft {
   waktuSelesai?: string | null;
   jamMulai: string;
   jamSelesai: string;
+  /** With several days: the hours typed per date. */
+  jamPerHari?: Record<string, Hours>;
   gedungId: string;
   ruangan: string;
   extraSlots?: ReservationSlotRequest[];
@@ -335,6 +398,7 @@ export const DRAFT_MAX_AGE_DAYS = 7;
 const DRAFT_VERSION = 1;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_DRAFT_EQUIPMENT_LINES = 60;
+const MAX_DRAFT_DATES = 60;
 
 /** Nothing entered yet, so there is nothing worth keeping. */
 export function isBlankDraft(draft: SavedDraft): boolean {
@@ -344,6 +408,7 @@ export function isBlankDraft(draft: SavedDraft): boolean {
     !draft.waktuSelesai &&
     !draft.jamMulai &&
     !draft.jamSelesai &&
+    Object.values(draft.jamPerHari ?? {}).every((hours) => !hours.jamMulai && !hours.jamSelesai) &&
     !draft.gedungId &&
     !draft.ruangan &&
     !draft.extraSlots?.length &&
@@ -408,6 +473,15 @@ export function parseSavedDraft(raw: string | null, now: Date = new Date()): Sav
       ? entry.step
       : 0;
 
+  const jamPerHari: Record<string, Hours> = {};
+  const rawHours = entry.jamPerHari && typeof entry.jamPerHari === 'object' ? Object.entries(entry.jamPerHari) : [];
+  for (const [date, value] of rawHours.slice(0, MAX_DRAFT_DATES)) {
+    const hours = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+    const start = clock(hours.jamMulai);
+    const end = clock(hours.jamSelesai);
+    if (isValidDateString(date) && start !== null && end !== null) jamPerHari[date] = { jamMulai: start, jamSelesai: end };
+  }
+
   const rawSlots = Array.isArray(entry.extraSlots) ? entry.extraSlots : [];
   const extraSlots = rawSlots.slice(0, MAX_RESERVATION_SLOTS - 1).flatMap((item: unknown): ReservationSlotRequest[] => {
     const slot = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
@@ -464,6 +538,7 @@ export function parseSavedDraft(raw: string | null, now: Date = new Date()): Sav
     quantities,
     ...(isMultiDay ? { isMultiDay: true } : {}),
     ...(waktuSelesai ? { waktuSelesai } : {}),
+    ...(Object.keys(jamPerHari).length > 0 ? { jamPerHari } : {}),
     ...(extraSlots.length > 0 ? { extraSlots } : {}),
     ...(skFiles.length > 0 ? { skFiles } : {}),
   };
