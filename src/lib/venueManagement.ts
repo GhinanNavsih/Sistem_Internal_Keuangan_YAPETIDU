@@ -19,8 +19,10 @@
 import { CLASS_SCHEDULE_UNAVAILABLE, CLASS_STATUS, classEntriesOn, type ClassSession } from '@/lib/classSchedule';
 import { isBookingEnded } from '@/lib/venueInspection';
 import {
+  activityName,
   addDays,
   bookingDetails,
+  bookingNumbers,
   buildSimpelEmailHtml,
   describeShortages,
   findBuilding,
@@ -37,8 +39,10 @@ import {
   jamRange,
   MAX_EQUIPMENT_LINES,
   parseFacility,
+  requestIds,
   SIMPEL_BIRO_UMUM_EMAIL,
   SIMPEL_FIELD_STAFF_EMAIL,
+  slotCaption,
   textFieldError,
   type BookingSlot,
   type NotificationDraft,
@@ -147,6 +151,9 @@ export function isManagementAction(value: unknown): value is ManagementAction {
   return typeof value === 'string' && (MANAGEMENT_ACTIONS as readonly string[]).includes(value);
 }
 
+/** Decisions that can cover every slot of a request at once. Equipment and keys are settled per place and date. */
+export const WHOLE_REQUEST_ACTIONS: readonly ManagementAction[] = ['validate', 'approve', 'reject', 'cancel'];
+
 /**
  * The buttons SIMPEL shows Biro Umum. A student request still waiting for BAK
  * is BAK's to validate or refuse, which in SAKU is Super Admin. An applicant
@@ -239,7 +246,7 @@ export interface BookingProblem {
  * other pending requests do not block: approving one of them is the decision.
  */
 export function approvalProblems(
-  booking: SimpelBooking,
+  booking: BookingSlot,
   catalog: ManagementCatalog,
   bookings: readonly (BookingSlot & { kegiatan?: string })[],
   clock: CampusClock = jakartaNow(),
@@ -277,9 +284,14 @@ export function approvalProblems(
   return problems;
 }
 
+/** The bookings as they stand once the slots with these ids are approved together: each then uses up what the others need. */
+export function approvedTogether<T extends BookingSlot>(bookings: readonly T[], ids: readonly string[]): T[] {
+  return bookings.map((booking) => (ids.includes(booking.id) ? { ...booking, status: 'disetujui' } : booking));
+}
+
 /** Classes SIAKAD has in the room at those hours. */
 function classProblems(
-  booking: SimpelBooking,
+  booking: BookingSlot,
   buildings: SimpelBuilding[],
   bookings: readonly (BookingSlot & { kegiatan?: string })[],
 ): BookingProblem[] {
@@ -518,7 +530,8 @@ export interface ManagementRequest {
   note: string;
   alternatives: AlternativeSlot[];
   revision: RevisionLine[];
-  cancelSeries: boolean;
+  /** Decide on every slot of the request that waits for the same decision. */
+  wholeRequest: boolean;
   handedOver: string[];
   completeHandover: boolean;
 }
@@ -546,7 +559,8 @@ export function parseManagementRequest(body: unknown): ManagementRequest {
       name: text(line.name),
       qty: typeof line.qty === 'number' ? line.qty : Number(line.qty),
     })),
-    cancelSeries: data.cancelSeries === true,
+    // `cancelSeries` is what pages opened before this name still send.
+    wholeRequest: data.wholeRequest === true || data.cancelSeries === true,
     handedOver: Array.isArray(data.handedOver)
       ? data.handedOver.filter((line): line is string => typeof line === 'string')
       : [],
@@ -633,73 +647,91 @@ function applicantMail(booking: SimpelBooking, ...message: DropFirst<Parameters<
 }
 
 /** Biro Umum hears about every decision taken in its place, so both sides see the same state. */
-function biroUmumNotice(booking: SimpelBooking, actor: ManagementActor, outcome: string, extra: Detail[]): NotificationDraft {
+function biroUmumNotice(bookings: readonly SimpelBooking[], actor: ManagementActor, outcome: string, extra: Detail[]): NotificationDraft {
+  const numbers = bookingNumbers(bookings);
   return mail(
     SIMPEL_BIRO_UMUM_EMAIL,
-    `[SIMPEL] Info: Peminjaman ${booking.id} ${outcome}`,
+    `[SIMPEL] Info: Peminjaman ${numbers} ${outcome}`,
     `Peminjaman ${outcome}`,
-    `Yth. Tim Biro Umum, ${actor.name} (${actor.role === 'super_admin' ? 'Super Admin SAKU' : 'Kepala SatKer Pekarya'}) memproses peminjaman ${booking.id} melalui aplikasi SAKU.`,
-    [...bookingDetails(booking), ...extra],
+    `Yth. Tim Biro Umum, ${actor.name} (${actor.role === 'super_admin' ? 'Super Admin SAKU' : 'Kepala SatKer Pekarya'}) memproses peminjaman ${numbers} melalui aplikasi SAKU.`,
+    [...bookingDetails(bookings), ...extra],
   );
 }
 
-export function validationNotifications(booking: SimpelBooking, note: string): NotificationDraft[] {
+// The slots of one decision go out in one notice each, see `bookingDetails`.
+
+export function validationNotifications(bookings: readonly SimpelBooking[], note: string): NotificationDraft[] {
+  const [booking] = bookings;
+  const numbers = bookingNumbers(bookings);
+  const details = bookingDetails(bookings);
   const catatan = note || DEFAULT_APPROVAL_NOTE;
   return [
     ...applicantMail(
       booking,
-      `[SIMPEL] Pengajuan ${booking.id} Disetujui oleh BAK`,
+      `[SIMPEL] Pengajuan ${numbers} Disetujui oleh BAK`,
       'Validasi Tahap 1 Sukses (BAK)',
       `Halo ${booking.pemohon}, pengajuan Anda telah disetujui oleh BAK (Kemahasiswaan) dan diteruskan untuk persetujuan jadwal dan fasilitas.`,
-      [...bookingDetails(booking), { label: 'Catatan Validasi BAK', value: catatan }],
+      [...details, { label: 'Catatan Validasi BAK', value: catatan }],
     ),
     mail(
       SIMPEL_BIRO_UMUM_EMAIL,
-      `[SIMPEL] Tindakan Diperlukan: Plotting Jadwal & Logistik ${booking.id}`,
+      `[SIMPEL] Tindakan Diperlukan: Plotting Jadwal & Logistik ${numbers}`,
       'Tugas Plotting Jadwal Baru',
-      `Yth. Tim Biro Umum, pengajuan ${booking.id} telah divalidasi oleh BAK dan memerlukan persetujuan jadwal serta ketersediaan fasilitas.`,
-      [...bookingDetails(booking), { label: 'Catatan BAK', value: catatan }],
+      `Yth. Tim Biro Umum, pengajuan ${numbers} telah divalidasi oleh BAK dan memerlukan persetujuan jadwal serta ketersediaan fasilitas.`,
+      [...details, { label: 'Catatan BAK', value: catatan }],
     ),
   ];
 }
 
-export function approvalNotifications(booking: SimpelBooking, actor: ManagementActor, note: string): NotificationDraft[] {
+export function approvalNotifications(
+  bookings: readonly SimpelBooking[],
+  actor: ManagementActor,
+  note: string,
+): NotificationDraft[] {
+  const [booking] = bookings;
+  const numbers = bookingNumbers(bookings);
+  const details = bookingDetails(bookings);
   const catatan = { label: 'Catatan', value: note || DEFAULT_APPROVAL_NOTE };
   return [
     ...applicantMail(
       booking,
-      `[SIMPEL] BERHASIL: Pengajuan ${booking.id} Telah Disetujui & Dijadwalkan`,
+      `[SIMPEL] BERHASIL: Pengajuan ${numbers} Telah Disetujui & Dijadwalkan`,
       'Peminjaman Fasilitas Disetujui & Dijadwalkan',
       `Selamat ${booking.pemohon}, pengajuan peminjaman fasilitas Anda telah disetujui dan masuk jadwal.`,
-      [...bookingDetails(booking), catatan],
+      [...details, catatan],
       'Hubungi petugas gedung pada hari pelaksanaan untuk serah terima kunci dan fasilitas.',
     ),
     mail(
       SIMPEL_FIELD_STAFF_EMAIL,
-      `[SIMPEL] Penugasan Logistik: Pengajuan ${booking.id} Disetujui`,
+      `[SIMPEL] Penugasan Logistik: Pengajuan ${numbers} Disetujui`,
       'Penugasan Serah Terima Fasilitas Baru',
-      `Yth. Pekarya / PJ Fasilitas, peminjaman ${booking.id} telah disetujui. Silakan siapkan ruangan dan fasilitas berikut untuk pemohon pada tanggal pelaksanaan.`,
-      bookingDetails(booking),
+      `Yth. Pekarya / PJ Fasilitas, peminjaman ${numbers} telah disetujui. Silakan siapkan ruangan dan fasilitas berikut untuk pemohon pada tanggal pelaksanaan.`,
+      details,
     ),
-    biroUmumNotice(booking, actor, 'Disetujui', [catatan]),
+    biroUmumNotice(bookings, actor, 'Disetujui', [catatan]),
   ];
 }
 
-export function rejectionNotifications(booking: SimpelBooking, actor: ManagementActor, reason: string): NotificationDraft[] {
+export function rejectionNotifications(
+  bookings: readonly SimpelBooking[],
+  actor: ManagementActor,
+  reason: string,
+): NotificationDraft[] {
+  const [booking] = bookings;
   const alasan = { label: 'Alasan Penolakan', value: reason };
   return [
     ...applicantMail(
       booking,
-      `[SIMPEL] PEMBERITAHUAN: Pengajuan ${booking.id} Ditolak`,
+      `[SIMPEL] PEMBERITAHUAN: Pengajuan ${bookingNumbers(bookings)} Ditolak`,
       'Permohonan Peminjaman Ditolak',
-      `Halo ${booking.pemohon}, mohon maaf permohonan peminjaman fasilitas Anda untuk kegiatan "${booking.kegiatan}" belum dapat disetujui.`,
+      `Halo ${booking.pemohon}, mohon maaf permohonan peminjaman fasilitas Anda untuk kegiatan "${activityName(bookings)}" belum dapat disetujui.`,
       [
-        ...bookingDetails(booking),
+        ...bookingDetails(bookings),
         alasan,
         { label: 'Tindakan Anda', value: 'Silakan ajukan kembali dengan mengubah berkas, jadwal, atau ruangan.' },
       ],
     ),
-    biroUmumNotice(booking, actor, 'Ditolak', [alasan]),
+    biroUmumNotice(bookings, actor, 'Ditolak', [alasan]),
   ];
 }
 
@@ -712,7 +744,7 @@ export function revisionNotifications(booking: SimpelBooking, actor: ManagementA
       'Tinjauan Ulang & Revisi Peminjaman',
       `Halo ${booking.pemohon}, pengajuan peminjaman fasilitas Anda untuk kegiatan "${booking.kegiatan}" memerlukan konfirmasi karena ada penyesuaian fasilitas.`,
       [
-        ...bookingDetails(booking),
+        ...bookingDetails([booking]),
         catatan,
         {
           label: 'Tindakan Anda',
@@ -720,51 +752,46 @@ export function revisionNotifications(booking: SimpelBooking, actor: ManagementA
         },
       ],
     ),
-    biroUmumNotice(booking, actor, 'Diminta Revisi', [catatan]),
+    biroUmumNotice([booking], actor, 'Diminta Revisi', [catatan]),
   ];
 }
 
 /** The applicant said yes on the phone, so only Biro Umum needs to see it. */
 export function revisionConfirmedNotifications(booking: SimpelBooking, actor: ManagementActor): NotificationDraft[] {
-  return [biroUmumNotice(booking, actor, 'Direvisi Dengan Persetujuan Pemohon', [])];
+  return [biroUmumNotice([booking], actor, 'Direvisi Dengan Persetujuan Pemohon', [])];
 }
 
-/** One set for the whole cancellation, whether it covers one day or a series. */
 export function cancellationNotifications(
-  booking: SimpelBooking,
+  bookings: readonly SimpelBooking[],
   actor: ManagementActor,
   note: string,
-  cancelledDates: readonly string[],
 ): NotificationDraft[] {
-  const series = cancelledDates.length > 1;
-  const details = [
-    ...bookingDetails(booking),
-    ...(series ? [{ label: 'Tanggal Dibatalkan', value: cancelledDates.join(', ') }] : []),
-    { label: 'Alasan Pembatalan', value: note },
-  ];
-  const scope = series ? ` (rangkaian ${cancelledDates.length} hari)` : '';
+  const [booking] = bookings;
+  const numbers = bookingNumbers(bookings);
+  const alasan = { label: 'Alasan Pembatalan', value: note };
+  const details = [...bookingDetails(bookings), alasan];
   return [
     ...applicantMail(
       booking,
-      `[SIMPEL] PEMBERITAHUAN: Peminjaman ${booking.id}${scope} Dibatalkan`,
-      `Peminjaman Fasilitas${scope} Dibatalkan`,
-      `Halo ${booking.pemohon}, peminjaman fasilitas untuk kegiatan "${booking.kegiatan}"${scope} telah dibatalkan oleh pengelola fasilitas kampus.`,
+      `[SIMPEL] PEMBERITAHUAN: Peminjaman ${numbers} Dibatalkan`,
+      'Peminjaman Fasilitas Dibatalkan',
+      `Halo ${booking.pemohon}, peminjaman fasilitas untuk kegiatan "${activityName(bookings)}" telah dibatalkan oleh pengelola fasilitas kampus.`,
       details,
     ),
     mail(
       SIMPEL_FIELD_STAFF_EMAIL,
-      `[SIMPEL] Penyerahan Dibatalkan: PJM ${booking.id}${scope}`,
+      `[SIMPEL] Penyerahan Dibatalkan: PJM ${numbers}`,
       'Serah Terima Fasilitas Tidak Diperlukan',
-      `Yth. Pekarya / PJ Fasilitas, peminjaman ${booking.id}${scope} telah dibatalkan sehingga serah terima fasilitas tidak perlu disiapkan.`,
+      `Yth. Pekarya / PJ Fasilitas, peminjaman ${numbers} telah dibatalkan sehingga serah terima fasilitas tidak perlu disiapkan.`,
       details,
     ),
-    biroUmumNotice(booking, actor, 'Dibatalkan', [{ label: 'Alasan Pembatalan', value: note }]),
+    biroUmumNotice(bookings, actor, 'Dibatalkan', [alasan]),
   ];
 }
 
 export function handoverNotifications(booking: SimpelBooking, actor: ManagementActor): NotificationDraft[] {
   const details = [
-    ...bookingDetails(booking),
+    ...bookingDetails([booking]),
     { label: 'Petugas Penyerahan', value: actor.name },
     { label: 'Daftar Barang & Ruangan', value: (booking.fasilitasDiserahkan ?? []).join(', ') },
   ];
@@ -803,6 +830,12 @@ export function mondayOf(date: string): string {
 }
 
 export interface ManagedBookingView extends BookingSlot {
+  /** Shared by the slots of one request, see `requestIds`. */
+  requestId: string;
+  /** "jadwal 2/4", see `slotCaption`. */
+  slotCaption: string;
+  /** Where on campus the building stands; '' when SIMPEL does not say. */
+  lokasi: string;
   kegiatan: string;
   pemohon: string;
   applicantType: string;
@@ -818,15 +851,16 @@ export interface ManagedBookingView extends BookingSlot {
   revisionNote: string | null;
   reason: string | null;
   suratName: string | null;
-  groupIndex: number | null;
-  groupTotal: number | null;
-  /** Dates "cancel the whole series" would free, this one included. */
-  cancellableDates: string[];
   problems: BookingProblem[];
   cautions: string[];
   alternatives: AlternativeSlot[];
   handover: { items: string[]; delivered: string[]; waiting: boolean };
   actions: ManagementAction[];
+}
+
+/** The slots of a request that one decision can cover: those that wait for it too. */
+export function decidedTogether(slots: readonly ManagedBookingView[], action: ManagementAction): ManagedBookingView[] {
+  return WHOLE_REQUEST_ACTIONS.includes(action) ? slots.filter((slot) => slot.actions.includes(action)) : [];
 }
 
 /** SIMPEL's `tipePemohonLabel`. */
@@ -857,20 +891,13 @@ export function toManagedBookingViews(
     if (sameDay) sameDay.push(booking);
     else byDate.set(booking.waktu, [booking]);
   }
+  const requests = requestIds(bookings);
   return bookings.map((booking) => {
     const sameDay = byDate.get(booking.waktu) ?? [];
     const actions = allowedManagementActions(booking, viewerRole, clock);
     const tab = managedTab(booking, clock);
     const undecided = REVIEWABLE_STATUSES.includes(booking.status) || booking.status === 'menunggu_bak';
     const held = undecided || tab === 'disetujui' ? [...sameDay, ...classesOn(booking.waktu)] : sameDay;
-    const cancellableDates = !actions.includes('cancel')
-      ? []
-      : booking.sakuGroupId
-        ? bookings
-            .filter((other) => other.sakuGroupId === booking.sakuGroupId && canManageBooking(other, 'cancel', viewerRole, clock))
-            .map((other) => other.waktu)
-            .sort()
-        : [booking.waktu];
     return {
       id: booking.id,
       status: booking.status,
@@ -879,6 +906,9 @@ export function toManagedBookingViews(
       gedung: booking.gedung,
       ruangan: booking.ruangan,
       fasilitasTambahan: booking.fasilitasTambahan,
+      requestId: requests.get(booking.id) ?? booking.id,
+      slotCaption: slotCaption(booking),
+      lokasi: findBuilding(catalog.buildings, booking.gedung)?.lokasi ?? '',
       kegiatan: booking.kegiatan,
       pemohon: booking.pemohon,
       applicantType: applicantTypeLabel(booking.tipePemohon),
@@ -892,9 +922,6 @@ export function toManagedBookingViews(
       revisionNote: booking.catatanRevisi ?? null,
       reason: booking.alasanPenolakan ?? null,
       suratName: booking.suratName ?? null,
-      groupIndex: booking.sakuGroupIndex ?? null,
-      groupTotal: booking.sakuGroupTotal ?? null,
-      cancellableDates,
       problems: undecided
         ? approvalProblems(booking, catalog, held, clock)
         // Approved before the class was scheduled, or in SIMPEL, which does not look at classes.

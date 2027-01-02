@@ -32,12 +32,16 @@ import { useAuth } from '@/lib/AuthContext';
 import { authenticatedJson } from '@/lib/payroll/client';
 import { canReserveVenues } from '@/lib/payroll/roles';
 import { cn } from '@/lib/utils';
+import { inspectionLocationLabel } from '@/lib/venueInspection';
 import {
+  activityName,
   isActivePhase,
   jamRange,
   MAX_CANCEL_REASON_LENGTH,
+  requestSlots,
   RESERVATION_PHASE_LABELS,
   resolveVenuePhoto,
+  type ListedReservation,
   type ReservationAction,
   type ReservationPhase,
   type ReservationView,
@@ -46,7 +50,7 @@ import {
 import { formatReservationDate } from '@/lib/venueReservationForm';
 
 interface ListResponse {
-  reservations: ReservationView[];
+  reservations: ListedReservation[];
   viewerRole: string;
 }
 
@@ -130,7 +134,7 @@ function byDateAndTime(left: ReservationView, right: ReservationView): number {
 function ReservationsContent() {
   const { profile: realProfile, activeProfile } = useAuth();
   const profile = activeProfile || realProfile;
-  const [reservations, setReservations] = useState<ReservationView[]>([]);
+  const [reservations, setReservations] = useState<ListedReservation[]>([]);
   const [viewerIsSuperAdmin, setViewerIsSuperAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -140,9 +144,9 @@ function ReservationsContent() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [formKey, setFormKey] = useState(0);
-  const [pendingAction, setPendingAction] = useState<{ reservation: ReservationView; action: ReservationAction } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ reservation: ListedReservation; action: ReservationAction } | null>(null);
   const [cancelReason, setCancelReason] = useState('');
-  const [cancelGroup, setCancelGroup] = useState(false);
+  const [wholeRequest, setWholeRequest] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
 
   // Cover photos of buildings and rooms for reservation cards and the dialog
@@ -253,22 +257,26 @@ function ReservationsContent() {
     setFormOpen(true);
   };
 
-  const handleCreated = (reservation: ReservationView) => {
+  const handleCreated = (created: ReservationView[]) => {
     setFormOpen(false);
     setTab('aktif');
-    const label = reservation.groupTotal && reservation.groupTotal > 1
-      ? `${reservation.groupTotal} hari kegiatan (${reservation.kegiatan})`
-      : reservation.id;
+    const label = created.length > 1 ? `${activityName(created)} (${created.length} jadwal)` : created[0].id;
+    const rooms = [...new Set(created.map((slot) => slot.ruangan))].join(', ');
     setMessage({
       type: 'success',
-      text: `Reservasi ${label} terjadwal. Pekarya akan menyiapkan serah terima di ${reservation.ruangan}.`,
+      text: `Reservasi ${label} terjadwal. Pekarya akan menyiapkan serah terima di ${rooms}.`,
     });
     void loadReservations();
   };
 
-  const openAction = (reservation: ReservationView, action: ReservationAction) => {
+  // The slots of the request that can still be cancelled together.
+  const cancellable = pendingAction?.action === 'cancel'
+    ? requestSlots(reservations, pendingAction.reservation).filter((slot) => slot.allowedActions.includes('cancel'))
+    : [];
+
+  const openAction = (reservation: ListedReservation, action: ReservationAction) => {
     setCancelReason('');
-    setCancelGroup(false);
+    setWholeRequest(false);
     setPendingAction({ reservation, action });
   };
 
@@ -277,21 +285,21 @@ function ReservationsContent() {
     const { reservation, action } = pendingAction;
     setActionBusy(true);
     try {
-      await authenticatedJson<{ reservation: ReservationView }>('/api/venue-reservations', {
+      await authenticatedJson('/api/venue-reservations', {
         method: 'POST',
         body: JSON.stringify({
           action,
           bookingId: reservation.id,
           ...(action === 'cancel' && cancelReason.trim() ? { reason: cancelReason.trim() } : {}),
-          ...(action === 'cancel' && cancelGroup ? { cancelGroup: true } : {}),
+          ...(action === 'cancel' && wholeRequest ? { wholeRequest: true } : {}),
         }),
       });
       setMessage({
         type: 'success',
         text:
           action === 'cancel'
-            ? cancelGroup
-              ? `Seluruh rangkaian reservasi (${reservation.kegiatan}) berhasil dibatalkan.`
+            ? wholeRequest
+              ? `${cancellable.length} jadwal ${activityName(cancellable)} dibatalkan.`
               : `Reservasi ${reservation.id} (${formatReservationDate(reservation.waktu)}) dibatalkan.`
             : action === 'confirm-receipt'
               ? 'Penerimaan fasilitas sudah dikonfirmasi ke Pekarya.'
@@ -486,9 +494,9 @@ function ReservationsContent() {
                               >
                                 {RESERVATION_PHASE_LABELS[reservation.phase]}
                               </span>
-                              {Boolean(reservation.groupTotal && reservation.groupTotal > 1) && (
-                                <span className="rounded-sm border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                                  Hari {reservation.groupIndex || 1} dari {reservation.groupTotal}
+                              {reservation.slotCaption && (
+                                <span className="rounded-sm border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 first-letter:uppercase">
+                                  {reservation.slotCaption}
                                 </span>
                               )}
                               {reservation.isOwner ? (
@@ -512,7 +520,7 @@ function ReservationsContent() {
                               </span>
                               <span className="inline-flex items-center gap-1.5">
                                 <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                                {reservation.gedung} · {reservation.ruangan}
+                                {inspectionLocationLabel(reservation)}
                               </span>
                             </div>
                             {reservation.fasilitasTambahan.length > 0 && (
@@ -631,34 +639,41 @@ function ReservationsContent() {
               </DialogHeader>
               {pendingAction.action === 'cancel' && (
                 <div className="space-y-3">
-                  {Boolean(pendingAction.reservation.groupTotal && pendingAction.reservation.groupTotal > 1) && (
+                  {cancellable.length > 1 && (
                     <div className="rounded-md border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-2">
-                      <p className="font-semibold text-amber-900">Cakupan Pembatalan Rangkaian Kegiatan</p>
+                      <p className="font-semibold text-amber-900">Berlaku untuk</p>
                       <div className="space-y-1.5">
                         <label className="flex items-center gap-2 cursor-pointer">
                           <input
                             type="radio"
                             name="cancel-scope"
-                            checked={!cancelGroup}
-                            onChange={() => setCancelGroup(false)}
+                            checked={!wholeRequest}
+                            onChange={() => setWholeRequest(false)}
                             className="text-rose-600 focus:ring-rose-500"
                           />
                           <span>
-                            Hanya hari ini ({formatReservationDate(pendingAction.reservation.waktu)})
+                            Hanya jadwal ini ({formatReservationDate(pendingAction.reservation.waktu)}, {pendingAction.reservation.jam} WIB)
                           </span>
                         </label>
                         <label className="flex items-center gap-2 cursor-pointer">
                           <input
                             type="radio"
                             name="cancel-scope"
-                            checked={cancelGroup}
-                            onChange={() => setCancelGroup(true)}
+                            checked={wholeRequest}
+                            onChange={() => setWholeRequest(true)}
                             className="text-rose-600 focus:ring-rose-500"
                           />
                           <span>
-                            Seluruh rangkaian kegiatan ({pendingAction.reservation.groupTotal} hari)
+                            {cancellable.length} jadwal sekaligus
                           </span>
                         </label>
+                        {wholeRequest && (
+                          <ul className="max-h-40 space-y-1 overflow-y-auto pl-5">
+                            {cancellable.map((slot) => (
+                              <li key={slot.id}>{formatReservationDate(slot.waktu)}, {slot.jam} WIB · {inspectionLocationLabel(slot)}</li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                     </div>
                   )}
@@ -699,11 +714,9 @@ function ReservationsContent() {
                 >
                   {actionBusy && <Loader2 className="h-4 w-4 animate-spin" />}
                   {pendingAction.action === 'cancel'
-                    ? cancelGroup
-                      ? 'Batalkan Seluruh Rangkaian'
-                      : pendingAction.reservation.groupTotal && pendingAction.reservation.groupTotal > 1
-                        ? 'Batalkan Hari Ini Saja'
-                        : ACTION_COPY[pendingAction.action].confirm
+                    ? wholeRequest
+                      ? `Batalkan ${cancellable.length} Jadwal`
+                      : ACTION_COPY[pendingAction.action].confirm
                     : ACTION_COPY[pendingAction.action].confirm}
                 </Button>
               </DialogFooter>

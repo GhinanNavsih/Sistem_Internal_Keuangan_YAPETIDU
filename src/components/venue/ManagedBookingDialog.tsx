@@ -3,7 +3,7 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import { CalendarCheck, ClipboardCheck, KeyRound, Loader2, Minus, Pencil, Plus, ThumbsDown, Trash2, XCircle, type LucideIcon } from 'lucide-react';
 import BookingLetterDialog from '@/components/venue/BookingLetterDialog';
-import { BookingDetails, BookingStatusBadge, bookingWhen, SOFT_BUTTON } from '@/components/venue/ManagedBookingParts';
+import { BookingDetails, BookingStatusBadge, bookingWhen, RequestSlotList, SOFT_BUTTON } from '@/components/venue/ManagedBookingParts';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -11,10 +11,14 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { SearchSelect } from '@/components/ui/search-select';
+import { CLASS_SCHEDULE_UNAVAILABLE } from '@/lib/classSchedule';
 import { authenticatedJson } from '@/lib/payroll/client';
 import { cn } from '@/lib/utils';
 import { formatInspectionDate, inspectionLocationLabel } from '@/lib/venueInspection';
 import {
+  approvalProblems,
+  approvedTogether,
+  decidedTogether,
   describeHandoverItem,
   formatBookingHours,
   MAX_REVIEW_NOTE_LENGTH,
@@ -25,11 +29,13 @@ import {
   type ManagementCatalog,
   type RevisionLine,
 } from '@/lib/venueManagement';
-import { equipmentAvailability, formatFacility, parseFacility } from '@/lib/venueReservation';
+import { equipmentAvailability, formatFacility, isWholeBuilding, parseFacility, requestSlots } from '@/lib/venueReservation';
 
 /**
  * One booking on Kelola Reservasi: its details, and each decision as a step in
  * the same dialog, so the reviewer never loses sight of which booking it is.
+ * When its request has more slots that wait for the same decision, the reviewer
+ * can decide on all of them at once.
  */
 
 export type BookingStep = 'detail' | ManagementAction;
@@ -46,6 +52,8 @@ interface Props {
   initialStep: BookingStep;
   bookings: ManagedBookingView[];
   catalog: ManagementCatalog;
+  /** Opens the details of another slot of the request. */
+  onOpen: (booking: ManagedBookingView) => void;
   onClose: () => void;
   onDone: (outcome: ManagementOutcome) => void;
 }
@@ -73,9 +81,13 @@ function slotKey(slot: AlternativeSlot): string {
 }
 
 /** A refused clash is almost always the reason, so the reviewer starts from it. */
-function startingNote(booking: ManagedBookingView, step: BookingStep): string {
-  if (step !== 'reject' || booking.problems.length === 0) return '';
-  return `Pengajuan belum dapat disetujui: ${booking.problems.map((problem) => problem.message).join(' ')}`;
+function startingNote(chosen: ManagedBookingView[], step: BookingStep): string {
+  const blocked = chosen.filter((slot) => slot.problems.length > 0);
+  if (step !== 'reject' || blocked.length === 0) return '';
+  const reasons = blocked.map((slot) =>
+    (chosen.length > 1 ? `${bookingWhen(slot)}: ` : '') + slot.problems.map((problem) => problem.message).join(' '));
+  const note = `Pengajuan belum dapat disetujui: ${reasons.join(' ')}`;
+  return note.length > MAX_REVIEW_NOTE_LENGTH ? `${note.slice(0, MAX_REVIEW_NOTE_LENGTH - 1)}…` : note;
 }
 
 function NoteField({
@@ -190,13 +202,13 @@ function RevisionEditor({
   );
 }
 
-function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone }: Props & { booking: ManagedBookingView }) {
-  const seriesName = useId();
+function BookingPanel({ booking, initialStep, bookings, catalog, onOpen, onClose, onDone }: Props & { booking: ManagedBookingView }) {
+  const scopeName = useId();
   const [step, setStep] = useState<BookingStep>(initialStep);
-  const [note, setNote] = useState(() => startingNote(booking, initialStep));
+  const [note, setNote] = useState(() => startingNote([booking], initialStep));
   const [slots, setSlots] = useState<AlternativeSlot[]>([]);
   const [lines, setLines] = useState<RevisionLine[]>(() => booking.fasilitasTambahan.map(parseFacility));
-  const [cancelSeries, setCancelSeries] = useState(false);
+  const [wholeRequest, setWholeRequest] = useState(false);
   const [ticked, setTicked] = useState<string[]>([]);
   const [busy, setBusy] = useState<'save' | 'finish' | null>(null);
   const [error, setError] = useState('');
@@ -206,14 +218,62 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
   const blocked = booking.problems.length > 0;
   const { items, delivered } = booking.handover;
   const outstanding = items.filter((item) => !delivered.includes(item) && !ticked.includes(item));
-  const seriesDays = booking.cancellableDates.length;
+  const request = requestSlots(bookings, booking);
+  // The slots this decision could cover, and the ones it is about to.
+  const together = step === 'detail' ? [] : decidedTogether(request, step);
+  const chosen = wholeRequest ? together : [booking];
 
   const go = (next: BookingStep) => {
     setError('');
     setSlots([]);
-    setNote(startingNote(booking, next));
+    setWholeRequest(false);
+    setNote(startingNote([booking], next));
     setStep(next);
   };
+
+  const chooseScope = (whole: boolean) => {
+    // A reason nobody has edited follows the choice; other hours are only offered for one slot.
+    if (note === startingNote(chosen, step)) setNote(startingNote(whole ? together : [booking], step));
+    setSlots([]);
+    setWholeRequest(whole);
+  };
+
+  // Slots approved together also use up each other's equipment.
+  const held = step === 'approve' && wholeRequest ? approvedTogether(bookings, chosen.map((slot) => slot.id)) : [];
+  const blockersOf = (slot: ManagedBookingView) => (slot.problems.length > 0 || step !== 'approve' ? slot.problems : approvalProblems(slot, catalog, held));
+  const blockedSlots = step === 'approve' && wholeRequest ? chosen.filter((slot) => blockersOf(slot).length > 0) : [];
+  const classesUnchecked = step === 'approve' && chosen.some((slot) => slot.cautions.includes(CLASS_SCHEDULE_UNAVAILABLE));
+  const cautionsOf = (slot: ManagedBookingView) => (step === 'approve' ? slot.cautions.filter((caution) => caution !== CLASS_SCHEDULE_UNAVAILABLE) : []);
+
+  const scope = together.length > 1 && (
+    <fieldset className="space-y-1">
+      <legend className="mb-1 text-sm font-medium text-slate-900">Berlaku Untuk</legend>
+      {[
+        // Two rooms at the same hours differ only in the room.
+        { value: false, label: `Jadwal ini saja (${isWholeBuilding(booking.ruangan) ? booking.gedung : booking.ruangan}, ${bookingWhen(booking)})` },
+        { value: true, label: `${together.length} jadwal sekaligus` },
+      ].map((choice) => (
+        <label key={String(choice.value)} className="flex min-h-8 cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+          <input type="radio" name={scopeName} checked={wholeRequest === choice.value} disabled={busy !== null} onChange={() => chooseScope(choice.value)} className="size-4 accent-indigo-600" />
+          {choice.label}
+        </label>
+      ))}
+      {wholeRequest && (
+        <div className="pt-1">
+          <RequestSlotList
+            slots={chosen}
+            currentId={booking.id}
+            notesOf={(slot) => [
+              ...blockersOf(slot).map((problem) => ({ text: problem.message, blocks: true })),
+              ...cautionsOf(slot).map((caution) => ({ text: caution, blocks: false })),
+            ]}
+          />
+        </div>
+      )}
+    </fieldset>
+  );
+  /** "Setujui", or "Setujui 4 jadwal". */
+  const counted = (verb: string) => (wholeRequest ? `${verb} ${chosen.length} jadwal` : verb);
 
   const submit = async (action: ManagementAction, body: Record<string, unknown>, kind: 'save' | 'finish' = 'finish') => {
     if (busy) return;
@@ -243,7 +303,7 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
   let footer: React.ReactNode;
 
   if (step === 'detail') {
-    body = <BookingDetails booking={booking} withSchedule onOpenLetter={() => setLetterOpen(true)} />;
+    body = <BookingDetails booking={booking} request={request} withSchedule onOpenLetter={() => setLetterOpen(true)} onOpenSlot={onOpen} />;
     footer = booking.actions.length === 0 ? null : (
       <>
         {can('cancel') && <Button type="button" className={cn(SOFT_BUTTON.rose, FOOTER_BUTTON)} onClick={() => go('cancel')}>Batalkan peminjaman</Button>}
@@ -264,31 +324,42 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
     if (step === 'approve' || step === 'validate') {
       body = (
         <div className="space-y-4">
+          {scope}
+          {blockedSlots.length > 0 && (
+            <Callout tone="error" className="rounded-md">
+              {blockedSlots.length} dari {chosen.length} jadwal belum bisa disetujui.{' '}
+              {blockedSlots.length < chosen.length ? 'Tolak jadwal itu lebih dulu, lalu setujui sisanya.' : 'Putuskan jadwalnya satu per satu.'}
+            </Callout>
+          )}
           <p className="text-sm text-slate-600">
-            {step === 'approve'
-              ? `${inspectionLocationLabel(booking)} dijadwalkan pada ${bookingWhen(booking)}. ${told}`
-              : 'Pengajuan diteruskan untuk persetujuan jadwal dan fasilitas.'}
+            {step === 'validate'
+              ? 'Pengajuan diteruskan untuk persetujuan jadwal dan fasilitas.'
+              : wholeRequest
+                ? `${chosen.length} jadwal ini disetujui sekaligus. ${told}`
+                : `${inspectionLocationLabel(booking)} dijadwalkan pada ${bookingWhen(booking)}. ${told}`}
           </p>
-          {step === 'approve' && booking.cautions.map((caution) => (
+          {!wholeRequest && cautionsOf(booking).map((caution) => (
             <Callout key={caution} tone="warning" className="rounded-md">{caution}</Callout>
           ))}
+          {classesUnchecked && <Callout tone="warning" className="rounded-md">{CLASS_SCHEDULE_UNAVAILABLE}</Callout>}
           <NoteField label="Catatan Untuk Pemohon" value={note} onChange={setNote} placeholder="Contoh: Ambil kunci di kantor Biro Umum." />
         </div>
       );
       footer = (
         <>
           {backButton}
-          <Button type="button" className={PRIMARY} disabled={busy !== null} onClick={() => void submit(step, {})}>
-            {spinner()}{step === 'approve' ? 'Setujui' : 'Validasi'}
+          <Button type="button" className={PRIMARY} disabled={busy !== null || blockedSlots.length > 0} onClick={() => void submit(step, { wholeRequest })}>
+            {spinner()}{counted(step === 'approve' ? 'Setujui' : 'Validasi')}
           </Button>
         </>
       );
     } else if (step === 'reject') {
       body = (
         <div className="space-y-4">
+          {scope}
           {booking.guest && <p className="text-sm text-slate-600">Pemohon tidak punya akun. Sampaikan alasannya ke {booking.kontak}.</p>}
           <NoteField label="Alasan Penolakan" required value={note} onChange={setNote} placeholder="Contoh: Ruangan dipakai ujian pada jam tersebut." />
-          {booking.alternatives.length > 0 && (
+          {!wholeRequest && booking.alternatives.length > 0 && (
             <fieldset className="space-y-2">
               <legend className="mb-2 text-sm font-medium text-slate-900">Tawarkan Jadwal Lain</legend>
               {booking.alternatives.map((slot) => {
@@ -312,8 +383,8 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
       footer = (
         <>
           {backButton}
-          <Button type="button" className={DESTRUCTIVE} disabled={busy !== null || noteMissing} onClick={() => void submit('reject', { alternatives: slots })}>
-            {spinner()}Tolak pengajuan
+          <Button type="button" className={DESTRUCTIVE} disabled={busy !== null || noteMissing} onClick={() => void submit('reject', { wholeRequest, alternatives: slots })}>
+            {spinner()}{wholeRequest ? counted('Tolak') : together.length > 1 ? 'Tolak jadwal ini' : 'Tolak pengajuan'}
           </Button>
         </>
       );
@@ -359,31 +430,20 @@ function BookingPanel({ booking, initialStep, bookings, catalog, onClose, onDone
     } else if (step === 'cancel') {
       body = (
         <div className="space-y-4">
+          {scope}
           <p className="text-sm text-slate-600">
-            Jadwal {inspectionLocationLabel(booking)} pada {bookingWhen(booking)} dibebaskan. {told}
+            {wholeRequest
+              ? `${chosen.length} jadwal ini dibebaskan. ${told}`
+              : `Jadwal ${inspectionLocationLabel(booking)} pada ${bookingWhen(booking)} dibebaskan. ${told}`}
           </p>
-          {seriesDays > 1 && (
-            <fieldset className="space-y-1">
-              <legend className="mb-1 text-sm font-medium text-slate-900">Yang Dibatalkan</legend>
-              {[
-                { value: false, label: `Hanya ${formatInspectionDate(booking.waktu)}` },
-                { value: true, label: `Seluruh rangkaian (${seriesDays} hari)` },
-              ].map((choice) => (
-                <label key={String(choice.value)} className="flex min-h-8 cursor-pointer items-center gap-2.5 text-sm text-slate-700">
-                  <input type="radio" name={seriesName} checked={cancelSeries === choice.value} onChange={() => setCancelSeries(choice.value)} className="size-4 accent-indigo-600" />
-                  {choice.label}
-                </label>
-              ))}
-            </fieldset>
-          )}
           <NoteField label="Alasan Pembatalan" required value={note} onChange={setNote} placeholder="Contoh: Gedung sedang diperbaiki." />
         </div>
       );
       footer = (
         <>
           {backButton}
-          <Button type="button" className={DESTRUCTIVE} disabled={busy !== null || noteMissing} onClick={() => void submit('cancel', { cancelSeries })}>
-            {spinner()}{cancelSeries ? `Batalkan ${seriesDays} hari` : 'Batalkan peminjaman'}
+          <Button type="button" className={DESTRUCTIVE} disabled={busy !== null || noteMissing} onClick={() => void submit('cancel', { wholeRequest })}>
+            {spinner()}{wholeRequest ? counted('Batalkan') : together.length > 1 ? 'Batalkan jadwal ini' : 'Batalkan peminjaman'}
           </Button>
         </>
       );

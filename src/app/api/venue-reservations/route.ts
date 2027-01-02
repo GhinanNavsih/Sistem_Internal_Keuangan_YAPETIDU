@@ -21,6 +21,7 @@ import {
   parseReservationRequest,
   toReservationView,
   type ReservationActor,
+  type SimpelBooking,
 } from '@/lib/venueReservation';
 
 export const dynamic = 'force-dynamic';
@@ -29,9 +30,11 @@ export const dynamic = 'force-dynamic';
  * Venue reservations in SIMPEL UNIPDU, made from SAKU.
  *
  * GET lists the caller's reservations (Super Admin: every one made through
- * SAKU). POST takes `{ action }`: `create` books a room, approved immediately
- * when it is free; `cancel`, `confirm-receipt` and `ready-return` move an
- * existing reservation along, owner or Super Admin only.
+ * SAKU). POST takes `{ action }`: `create` books one or more `slots` (a room, a
+ * date and hours each), approved immediately when all of them are free;
+ * `cancel`, `confirm-receipt` and `ready-return` move an existing reservation
+ * along, owner or Super Admin only. `cancel` with `wholeRequest` covers every
+ * slot of the request.
  */
 
 async function authorize(request: NextRequest): Promise<AuthenticatedProfile> {
@@ -66,27 +69,27 @@ export async function POST(request: NextRequest) {
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const action = typeof body?.action === 'string' ? body.action : '';
     const db = simpelAdminDb();
+    const views = (bookings: SimpelBooking[]) =>
+      bookings.map((booking) => toReservationView(booking, caller.role, caller.uid, undefined, caller.peerUids));
 
     if (action === 'create') {
       const bookings = await createReservation(db, caller, parseReservationRequest(body));
-      for (const booking of bookings) {
-        await recordReservationAudit(caller, 'create', booking);
-      }
+      await Promise.all(bookings.map((booking) => recordReservationAudit(caller, 'create', booking)));
       // Next time the form starts with this number, on any device.
       await saveReservationContact(adminDb, caller.uid, { phone: bookings[0].kontak, pemohon: bookings[0].pemohon });
-      return NextResponse.json({
-        reservation: toReservationView(bookings[0], caller.role, caller.uid, undefined, caller.peerUids),
-        reservations: bookings.map((b) => toReservationView(b, caller.role, caller.uid, undefined, caller.peerUids)),
-      }, { status: 201 });
+      const reservations = views(bookings);
+      // `reservation` is what pages opened before requests could hold several slots read.
+      return NextResponse.json({ reservation: reservations[0], reservations }, { status: 201 });
     }
 
     if (isReservationAction(action)) {
       const bookingId = typeof body?.bookingId === 'string' ? body.bookingId.trim() : '';
       const cancelReason = typeof body?.reason === 'string' ? body.reason : undefined;
-      const cancelGroup = body?.cancelGroup === true;
-      const booking = await performReservationAction(db, caller, bookingId, action, { cancelReason, cancelGroup });
-      await recordReservationAudit(caller, action, booking);
-      return NextResponse.json({ reservation: toReservationView(booking, caller.role, caller.uid, undefined, caller.peerUids) });
+      // `cancelGroup` is what pages opened before this name still send.
+      const wholeRequest = body?.wholeRequest === true || body?.cancelGroup === true;
+      const bookings = await performReservationAction(db, caller, bookingId, action, { cancelReason, wholeRequest });
+      await Promise.all(bookings.map((booking) => recordReservationAudit(caller, action, booking)));
+      return NextResponse.json({ reservations: views(bookings) });
     }
 
     throw new HttpError(400, 'Aksi reservasi tidak dikenal.');

@@ -1,7 +1,7 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { firestore } from 'firebase-admin';
 import { adminDb } from '@/lib/firebase-admin';
-import { CLASS_STATUS, classEntriesOn } from '@/lib/classSchedule';
+import { classEntriesOn } from '@/lib/classSchedule';
 import { HttpError } from '@/lib/server/auth';
 import { loadClassSessions, type ClassLoader } from '@/lib/server/classSchedule';
 import {
@@ -13,13 +13,12 @@ import {
   simpelProjectId,
 } from '@/lib/simpel-admin';
 import {
-  buildSakuBooking,
+  buildSakuBookings,
   buildSimpelNotification,
   buildVenuePhotos,
+  byDateAndHours,
   canPerformReservationAction,
-  describeShortages,
-  findEquipmentShortages,
-  findRoomConflicts,
+  findBuilding,
   isActivePhase,
   isValidDateString,
   jakartaNow,
@@ -33,21 +32,27 @@ import {
   reservationActionRefusal,
   reservationCreatedNotifications,
   reservationPhase,
+  requestIds,
+  requestKey,
   sakuBookingId,
   sakuGroupId,
+  slotProblems,
   toReservationView,
   isOwnReservation,
   validateReservationRequest,
+  type ListedReservation,
   type NotificationDraft,
   type ReservationAction,
   type ReservationActor,
-  type ReservationView,
+  type ReservationSlot,
   type SimpelBooking,
   type SimpelBuilding,
   type SimpelEquipment,
+  type SlotProblem,
   type VenuePhotos,
   type VenueReservationRequest,
 } from '@/lib/venueReservation';
+import { formatReservationDate } from '@/lib/venueReservationForm';
 
 /**
  * Reading and writing SIMPEL's database for venue reservations. Every function
@@ -93,6 +98,8 @@ export const BOOKING_FIELDS = [
   'sakuGroupIndex',
   'sakuGroupTotal',
   'suratName',
+  'suratBookingId',
+  'siakadOwner',
 ];
 
 export const SAFE_BOOKING_ID = /^[A-Za-z0-9_-]{1,120}$/;
@@ -147,28 +154,18 @@ export async function loadVenuePhotos(db: Firestore): Promise<VenuePhotos> {
   return buildVenuePhotos(snapshot.docs.map((document) => ({ id: document.id, data: document.data() })));
 }
 
-export function bookingsOn(db: Firestore, waktu: string) {
+/** Every booking on these dates: at most 30, Firestore's limit for one `in` query. */
+export function bookingsOn(db: Firestore, dates: string[]) {
   return db
     .collection(SIMPEL_BOOKINGS_COLLECTION)
-    .where('waktu', '==', waktu)
+    .where('waktu', 'in', dates)
     .select(...BOOKING_FIELDS);
-}
-
-export async function loadBookingsOn(db: Firestore, waktu: string): Promise<SimpelBooking[]> {
-  const snapshot = await bookingsOn(db, waktu).get();
-  return snapshot.docs.map((document) => normalizeSimpelBooking(document.id, document.data()));
 }
 
 export async function loadBookingsOnDates(db: Firestore, dates: string[]): Promise<SimpelBooking[]> {
   const uniqueDates = Array.from(new Set(dates.filter(isValidDateString)));
   if (uniqueDates.length === 0) return [];
-  if (uniqueDates.length === 1) return loadBookingsOn(db, uniqueDates[0]);
-
-  const snapshot = await db
-    .collection(SIMPEL_BOOKINGS_COLLECTION)
-    .where('waktu', 'in', uniqueDates.slice(0, 30))
-    .select(...BOOKING_FIELDS)
-    .get();
+  const snapshot = await bookingsOn(db, uniqueDates).get();
   return snapshot.docs.map((document) => normalizeSimpelBooking(document.id, document.data()));
 }
 
@@ -176,11 +173,15 @@ export async function loadBookingsOnDates(db: Firestore, dates: string[]): Promi
 export async function listReservations(
   db: Firestore,
   caller: Pick<ReservationActor, 'uid' | 'role' | 'peerUids'>,
-): Promise<ReservationView[]> {
-  const bookings = db.collection(SIMPEL_BOOKINGS_COLLECTION);
-  const snapshot = await bookings.select(...BOOKING_FIELDS).get();
+): Promise<ListedReservation[]> {
+  const [snapshot, places] = await Promise.all([
+    db.collection(SIMPEL_BOOKINGS_COLLECTION).select(...BOOKING_FIELDS).get(),
+    db.collection(SIMPEL_BUILDINGS_COLLECTION).select('nama', 'singkatan', 'lokasi').get(),
+  ]);
 
   const allBookings = snapshot.docs.map((document) => normalizeSimpelBooking(document.id, document.data()));
+  const buildings = places.docs.map((document) => normalizeSimpelBuilding(document.id, document.data()));
+  const requests = requestIds(allBookings);
 
   const visibleBookings = allBookings.filter((booking) => {
     const isCallerOwner = isOwnReservation(booking.sakuUid, caller);
@@ -201,7 +202,11 @@ export async function listReservations(
       (left, right) =>
         right.waktu.localeCompare(left.waktu) || jamRange(right.jam).start - jamRange(left.jam).start,
     )
-    .map((booking) => toReservationView(booking, caller.role, caller.uid, undefined, caller.peerUids));
+    .map((booking) => ({
+      ...toReservationView(booking, caller.role, caller.uid, undefined, caller.peerUids),
+      requestId: requests.get(booking.id) ?? booking.id,
+      lokasi: findBuilding(buildings, booking.gedung)?.lokasi ?? '',
+    }));
 }
 
 export function notificationWrites(drafts: NotificationDraft[], now: Date) {
@@ -209,11 +214,24 @@ export function notificationWrites(drafts: NotificationDraft[], now: Date) {
   return drafts.map((draft, index) => buildSimpelNotification(draft, new Date(now.getTime() + index), randomInt(1000)));
 }
 
+/** What a refusal says: every slot in the way, by its number in the form. */
+function refusalText(slots: ReservationSlot[], problems: (SlotProblem | null)[]): string | null {
+  const several = slots.length > 1;
+  const lines = slots.flatMap(({ room, waktu }, index) => {
+    const where = `${room.nama}, ${formatReservationDate(waktu)}`;
+    const problem = problems[index];
+    return problem ? [`${several ? `Jadwal ${index + 1} (${where})` : where}: ${problem.text}`] : [];
+  });
+  if (lines.length === 0) return null;
+  return (several ? `${lines.length} dari ${slots.length} jadwal belum bisa dipesan. ` : '') + lines.join(' ');
+}
+
 /**
- * Checks and writes in one transaction on SIMPEL's database. Supports single-day
- * or multi-day batch reservations. The per-date lock documents make concurrent
- * SAKU reservations run in serial order, preventing double bookings. SIAKAD's
- * class schedule is asked first; when it cannot be read the booking goes on.
+ * Stores a request as one booking per slot: all of them, or none when any slot
+ * is taken. SIMPEL and Siakad take the same lock per date before they check the
+ * schedule, so two requests for one date wait for each other, whichever app
+ * they come from. SIAKAD's class schedule is asked first; when it cannot be
+ * read the booking goes on.
  */
 export async function createReservation(
   db: Firestore,
@@ -229,138 +247,85 @@ export async function createReservation(
   const validation = validateReservationRequest(request, catalog, clock);
   if (!validation.ok) throw new HttpError(400, validation.error);
   const reservation = validation.value;
-  const dates = reservation.dates;
-  const isGroup = dates.length > 1;
-  const groupId = isGroup ? sakuGroupId(now.getTime(), randomBytes(3).toString('hex')) : undefined;
+  const { slots } = reservation;
 
-  // Sorting dates chronologically avoids deadlock between concurrent multi-day locks
-  const sortedDates = [...dates].sort();
-  const classes = (await loadClasses(sortedDates[0], sortedDates[sortedDates.length - 1])) ?? [];
-  const createdBookings: SimpelBooking[] = [];
+  // In date order, so two requests cannot each hold a lock the other needs.
+  const dates = [...new Set(slots.map((slot) => slot.waktu))].sort();
+  const classes = (await loadClasses(dates[0], dates[dates.length - 1])) ?? [];
+  const lessons = dates.flatMap((date) => classEntriesOn(classes, catalog.buildings, date));
+
+  const suffix = () => randomBytes(3).toString('hex');
+  const created = buildSakuBookings({
+    ids: slots.map((_, index) => sakuBookingId(now.getTime() + index, suffix())),
+    groupId: sakuGroupId(now.getTime(), suffix()),
+    reservation,
+    actor: caller,
+    nowIso: now.toISOString(),
+    today: clock.date,
+  });
+  const notifications = notificationWrites(reservationCreatedNotifications(created), now);
+  const bookings = db.collection(SIMPEL_BOOKINGS_COLLECTION);
+  const locks = dates.map((date) => db.collection(SIMPEL_RESERVATION_LOCKS_COLLECTION).doc(date));
 
   await db.runTransaction(async (transaction) => {
-    // 1. Transaction reads: lock docs for all dates in sorted order
-    for (const date of sortedDates) {
-      const lockRef = db.collection(SIMPEL_RESERVATION_LOCKS_COLLECTION).doc(date);
-      await transaction.get(lockRef);
-    }
+    await transaction.getAll(...locks);
+    const sameDays = await transaction.get(bookingsOn(db, dates));
+    const held = sameDays.docs.map((document) => normalizeSimpelBooking(document.id, document.data()));
 
-    // 2. Transaction reads: existing bookings on all dates
-    const bookingsByDate = new Map<string, SimpelBooking[]>();
-    for (const date of sortedDates) {
-      const daySnapshot = await transaction.get(bookingsOn(db, date));
-      const dayBookings = daySnapshot.docs.map((document) =>
-        normalizeSimpelBooking(document.id, document.data()),
-      );
-      bookingsByDate.set(date, dayBookings);
-    }
+    const refusal = refusalText(
+      slots,
+      slotProblems(slots, reservation.fasilitasTambahan, catalog, [...held, ...lessons]),
+    );
+    if (refusal) throw new HttpError(409, refusal);
 
-    // 3. Validation: check room conflicts and equipment shortages on every date
-    for (const date of dates) {
-      const dayBookings = bookingsByDate.get(date) || [];
-      const held = [...dayBookings, ...classEntriesOn(classes, catalog.buildings, date)];
-      const conflicts = findRoomConflicts(held, {
-        waktu: date,
-        jam: reservation.jam,
-        building: reservation.building,
-        ruangan: reservation.room.nama,
-      });
-      if (conflicts.length > 0) {
-        const taken = conflicts
-          .map((conflict) => `${conflict.jam} (${conflict.kegiatan || 'kegiatan lain'})`)
-          .join('; ');
-        throw new HttpError(
-          409,
-          `Ruangan ${reservation.room.nama} ${conflicts.every((entry) => entry.status === CLASS_STATUS) ? 'dipakai kuliah' : 'sudah terpakai'} pada ${date} jam ${taken}. Pilih jam atau ruangan lain.`,
-        );
-      }
-
-      const shortages = findEquipmentShortages(
-        {
-          buildings: catalog.buildings,
-          equipment: catalog.equipment,
-          bookings: dayBookings,
-          waktu: date,
-          jam: reservation.jam,
-          gedung: reservation.building.nama,
-          ruangan: reservation.room.nama,
-        },
-        reservation.fasilitasTambahan,
-      );
-      if (shortages.length > 0) {
-        throw new HttpError(
-          409,
-          `Peralatan tidak mencukupi pada ${date} jam tersebut: ${describeShortages(shortages)}.`,
-        );
-      }
-    }
-
-    // 4. Writes: create booking, set lock, and create notifications for each date
-    for (let idx = 0; idx < dates.length; idx++) {
-      const date = dates[idx];
-      const bookingRef = db
-        .collection(SIMPEL_BOOKINGS_COLLECTION)
-        .doc(sakuBookingId(now.getTime() + idx, randomBytes(3).toString('hex')));
-      const lockRef = db.collection(SIMPEL_RESERVATION_LOCKS_COLLECTION).doc(date);
-
-      const activityTitle = isGroup
-        ? `${reservation.kegiatan} (Hari ${idx + 1}/${dates.length})`
-        : reservation.kegiatan;
-
-      const booking = buildSakuBooking({
-        id: bookingRef.id,
-        reservation,
-        actor: caller,
-        nowIso: now.toISOString(),
-        today: clock.date,
-        waktu: date,
-        kegiatan: activityTitle,
-        group: isGroup
-          ? {
-              id: groupId!,
-              dates,
-              index: idx + 1,
-              total: dates.length,
-            }
-          : undefined,
-      });
-      createdBookings.push(booking);
-
-      transaction.create(bookingRef, booking);
+    for (const booking of created) transaction.create(bookings.doc(booking.id), booking);
+    for (const lock of locks) {
       transaction.set(
-        lockRef,
-        { waktu: date, lastBookingId: booking.id, updatedAt: now.toISOString() },
+        lock,
+        { waktu: lock.id, lastBookingId: created[0].id, updatedAt: now.toISOString() },
         { merge: true },
       );
-
-      const notifications = notificationWrites(
-        reservationCreatedNotifications(booking),
-        new Date(now.getTime() + idx * 10),
-      );
-      for (const notification of notifications) {
-        transaction.create(db.collection(SIMPEL_NOTIFICATIONS_COLLECTION).doc(notification.id), notification);
-      }
+    }
+    for (const notification of notifications) {
+      transaction.create(db.collection(SIMPEL_NOTIFICATIONS_COLLECTION).doc(notification.id), notification);
     }
   });
 
-  return createdBookings;
+  return created;
+}
+
+/** Every slot of a booking's request, in date order; just the booking when it stands alone. */
+export async function readRequest(
+  db: Firestore,
+  transaction: firestore.Transaction,
+  booking: SimpelBooking,
+  fields: string[] = BOOKING_FIELDS,
+): Promise<SimpelBooking[]> {
+  if (!booking.sakuGroupId) return [booking];
+  const group = await transaction.get(
+    db.collection(SIMPEL_BOOKINGS_COLLECTION).where('sakuGroupId', '==', booking.sakuGroupId).select(...fields),
+  );
+  return group.docs
+    .map((document) => normalizeSimpelBooking(document.id, document.data()))
+    .filter((member) => requestKey(member) === requestKey(booking))
+    .sort(byDateAndHours);
 }
 
 /**
  * Cancel, confirm receipt, or report ready-to-return. Reads the booking inside
  * the transaction, so a handover Pekarya recorded a moment ago is respected,
  * and writes only the fields the action owns.
- * If cancelGroup is true, cancels all bookings in the same multi-day group whose
- * handover has not started yet.
+ * `wholeRequest` cancels every slot of the request that can still be cancelled.
+ * Returns the bookings it changed.
  */
 export async function performReservationAction(
   db: Firestore,
   caller: Pick<ReservationActor, 'uid' | 'role' | 'peerUids'>,
   bookingId: string,
   action: ReservationAction,
-  options: { cancelReason?: string; cancelGroup?: boolean } = {},
+  options: { cancelReason?: string; wholeRequest?: boolean } = {},
   now: Date = new Date(),
-): Promise<SimpelBooking> {
+): Promise<SimpelBooking[]> {
   if (!SAFE_BOOKING_ID.test(bookingId)) throw new HttpError(400, 'ID reservasi tidak valid.');
   const cancelReason = options.cancelReason?.trim() || undefined;
   if (cancelReason && cancelReason.length > MAX_CANCEL_REASON_LENGTH) {
@@ -370,12 +335,11 @@ export async function performReservationAction(
     throw new HttpError(400, 'Alasan pembatalan tidak boleh memuat tanda < atau >.');
   }
 
-  const bookingRef = db.collection(SIMPEL_BOOKINGS_COLLECTION).doc(bookingId);
+  const bookings = db.collection(SIMPEL_BOOKINGS_COLLECTION);
   return db.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(bookingRef);
+    const snapshot = await transaction.get(bookings.doc(bookingId));
     if (!snapshot.exists) throw new HttpError(404, 'Reservasi tidak ditemukan.');
-    const current = snapshot.data() || {};
-    const booking = normalizeSimpelBooking(snapshot.id, current);
+    const booking = normalizeSimpelBooking(snapshot.id, snapshot.data());
 
     if (booking.source !== 'saku') {
       throw new HttpError(403, 'Peminjaman ini tidak dibuat dari SAKU. Kelola melalui SIMPEL.');
@@ -385,51 +349,18 @@ export async function performReservationAction(
       throw new HttpError(403, 'Reservasi ini bukan milik SatKer Anda.');
     }
 
-    if (action === 'cancel' && options.cancelGroup && booking.sakuGroupId) {
-      // Find and cancel all bookings in the same multi-day group
-      const groupSnapshot = await transaction.get(
-        db.collection(SIMPEL_BOOKINGS_COLLECTION).where('sakuGroupId', '==', booking.sakuGroupId),
-      );
-      const patch = reservationActionPatch(action, {
-        nowIso: now.toISOString(),
-        cancelReason,
-        cancelledByAdmin: !isOwner,
-      });
-
-      let updatedPrimary = booking;
-      let writeIdx = 0;
-      for (const doc of groupSnapshot.docs) {
-        const member = normalizeSimpelBooking(doc.id, doc.data());
-        if (canPerformReservationAction(member, action)) {
-          const updated = normalizeSimpelBooking(member.id, { ...doc.data(), ...patch });
-          if (member.id === booking.id) {
-            updatedPrimary = updated;
-          }
-          transaction.update(doc.ref, patch);
-          const notifications = notificationWrites(
-            reservationActionNotifications(updated, action),
-            new Date(now.getTime() + writeIdx * 10),
-          );
-          for (const notification of notifications) {
-            transaction.create(db.collection(SIMPEL_NOTIFICATIONS_COLLECTION).doc(notification.id), notification);
-          }
-          writeIdx++;
-        }
-      }
-      return updatedPrimary;
-    }
-
-    if (!canPerformReservationAction(booking, action)) {
-      throw new HttpError(409, reservationActionRefusal(booking, action));
-    }
+    const chosen = action === 'cancel' && options.wholeRequest ? await readRequest(db, transaction, booking) : [booking];
+    const today = jakartaNow(now).date;
+    const open = chosen.filter((member) => canPerformReservationAction(member, action, today));
+    if (open.length === 0) throw new HttpError(409, reservationActionRefusal(booking, action, today));
 
     const patch = reservationActionPatch(action, {
       nowIso: now.toISOString(),
       cancelReason,
       cancelledByAdmin: !isOwner,
     });
-    const updated = normalizeSimpelBooking(booking.id, { ...current, ...patch });
-    transaction.update(bookingRef, patch);
+    const updated = open.map((member) => normalizeSimpelBooking(member.id, { ...member, ...patch }));
+    for (const member of open) transaction.update(bookings.doc(member.id), patch);
     for (const notification of notificationWrites(reservationActionNotifications(updated, action), now)) {
       transaction.create(db.collection(SIMPEL_NOTIFICATIONS_COLLECTION).doc(notification.id), notification);
     }
@@ -492,16 +423,26 @@ export async function readBookingSurat(
   if (!SAFE_BOOKING_ID.test(bookingId)) {
     throw new HttpError(400, 'ID reservasi tidak valid.');
   }
-  const snapshot = await db.collection(SIMPEL_BOOKINGS_COLLECTION).doc(bookingId).get();
+  const bookings = db.collection(SIMPEL_BOOKINGS_COLLECTION);
+  const snapshot = await bookings.doc(bookingId).get();
   if (!snapshot.exists) {
     throw new HttpError(404, 'Reservasi tidak ditemukan di SIMPEL.');
   }
-  const data = snapshot.data() || {};
+  let data = snapshot.data() || {};
+  const booking = normalizeSimpelBooking(bookingId, data);
+  // A request stores its letter once, with one of its slots.
+  if (booking.suratBookingId && SAFE_BOOKING_ID.test(booking.suratBookingId)) {
+    const holder = await bookings.doc(booking.suratBookingId).get();
+    if (holder.exists && requestKey(normalizeSimpelBooking(holder.id, holder.data())) === requestKey(booking)) {
+      data = holder.data() || {};
+    }
+  }
   const rawFiles = Array.isArray(data.suratFiles) ? data.suratFiles : [];
   const files: Array<{ name: string; base64: string }> = rawFiles.length > 0
     ? rawFiles
-        .filter((f) => f && typeof f.name === 'string' && typeof f.base64 === 'string')
-        .map((f) => ({ name: f.name as string, base64: f.base64 as string }))
+        // The first file's content is `suratBase64`; older bookings hold it in both places.
+        .map((f, index) => ({ name: f?.name, base64: f?.base64 ?? (index === 0 ? data.suratBase64 : undefined) }))
+        .filter((f) => typeof f.name === 'string' && typeof f.base64 === 'string')
     : typeof data.suratBase64 === 'string' && data.suratBase64
       ? [{ name: typeof data.suratName === 'string' && data.suratName ? data.suratName : 'Berkas SK', base64: data.suratBase64 }]
       : [];
@@ -512,7 +453,7 @@ export async function readBookingSurat(
       suratBase64: typeof data.suratBase64 === 'string' ? data.suratBase64 : null,
       files,
     },
-    sakuUid: data.sakuUid,
+    sakuUid: booking.sakuUid,
   };
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText } from 'lucide-react';
+import { AlertTriangle, FileText } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Callout } from '@/components/ui/callout';
 import { cn } from '@/lib/utils';
@@ -36,6 +36,60 @@ export function bookingWhen(booking: ManagedBookingView): string {
   return `${formatInspectionDate(booking.waktu)}, ${formatBookingHours(booking.jam)}`;
 }
 
+/** The slots of a request, one line each: when, where, and what to know about it. The opened one stands out. */
+export function RequestSlotList({
+  slots,
+  currentId,
+  notesOf,
+  withStatus = false,
+  onOpen,
+}: {
+  slots: ManagedBookingView[];
+  currentId: string;
+  notesOf: (slot: ManagedBookingView) => { text: string; blocks: boolean }[];
+  withStatus?: boolean;
+  /** Opens another slot of the request. */
+  onOpen?: (slot: ManagedBookingView) => void;
+}) {
+  return (
+    <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-md border border-slate-200 bg-white">
+      {slots.map((slot) => {
+        const isCurrent = slot.id === currentId;
+        const row = cn('flex w-full items-start justify-between gap-3 px-3 py-2.5 text-left', isCurrent && 'bg-indigo-50/60');
+        const content = (
+          <>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium tabular-nums text-slate-800">{bookingWhen(slot)}</span>
+              <span className="block text-xs text-slate-500">{inspectionLocationLabel(slot)}</span>
+              {notesOf(slot).map((note) => (
+                <span key={note.text} className={cn('mt-1 flex items-start gap-1 text-xs font-medium', note.blocks ? 'text-rose-600' : 'text-amber-700')}>
+                  <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden /> {note.text}
+                </span>
+              ))}
+            </span>
+            {withStatus && <span className="shrink-0"><BookingStatusBadge booking={slot} /></span>}
+          </>
+        );
+        return (
+          <li key={slot.id} aria-current={isCurrent || undefined}>
+            {onOpen && !isCurrent ? (
+              <button
+                type="button"
+                onClick={() => onOpen(slot)}
+                className={cn(row, 'cursor-pointer hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-400')}
+              >
+                {content}
+              </button>
+            ) : (
+              <div className={row}>{content}</div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
@@ -48,13 +102,18 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 /** Everything the row leaves out. The same panel opens under a row and from the schedule. */
 export function BookingDetails({
   booking,
+  request,
   withSchedule = false,
   onOpenLetter,
+  onOpenSlot,
 }: {
   booking: ManagedBookingView;
+  /** Every slot of its request, this booking included. */
+  request: ManagedBookingView[];
   /** Also shows place, time and status, for where no row above already does. */
   withSchedule?: boolean;
   onOpenLetter: () => void;
+  onOpenSlot: (slot: ManagedBookingView) => void;
 }) {
   const { problems, cautions, reason, revisionNote } = booking;
   const revised =
@@ -77,13 +136,25 @@ export function BookingDetails({
           <Fact label="Catatan Revisi"><span className="whitespace-pre-line">{revisionNote}</span></Fact>
         </div>
       )}
+      {withSchedule && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Fact label="Tempat">{inspectionLocationLabel(booking)}</Fact>
+          <Fact label="Waktu">{bookingWhen(booking)}</Fact>
+        </div>
+      )}
+      {request.length > 1 && (
+        <section>
+          <h3 className="mb-1.5 text-xs text-slate-500">Semua Jadwal Pengajuan Ini ({request.length})</h3>
+          <RequestSlotList
+            slots={request}
+            currentId={booking.id}
+            withStatus
+            notesOf={(slot) => slot.problems.map((problem) => ({ text: problem.short, blocks: true }))}
+            onOpen={onOpenSlot}
+          />
+        </section>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
-        {withSchedule && (
-          <>
-            <Fact label="Tempat">{inspectionLocationLabel(booking)}</Fact>
-            <Fact label="Waktu">{bookingWhen(booking)}</Fact>
-          </>
-        )}
         <Fact label="Pemohon">
           {booking.pemohon || '—'}
           {(booking.applicantType || booking.guest || booking.ownerName) && (

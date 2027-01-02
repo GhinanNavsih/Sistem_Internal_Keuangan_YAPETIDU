@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   addDays,
   contactNumberError,
+  MAX_SURAT_BYTES,
+  type ReservationSlotRequest,
   type SimpelBuilding,
   type SimpelRoom,
 } from './venueReservation';
@@ -17,13 +19,16 @@ import {
   formatReservationDateRange,
   isBlankDraft,
   maskTimeInput,
+  nextSlot,
   parseSavedDraft,
   progressPercent,
   RESERVATION_STEPS,
   serializeDraft,
+  slotIssue,
   soleBookableRoom,
   stepIndex,
   stepperIncrement,
+  suratByteLimits,
   validateStep,
   type ReservationDraft,
   type SavedDraft,
@@ -125,13 +130,45 @@ test('step 2 needs an available room, and says why when it is not', () => {
   assert.match(messages('tempat', draft(), context({ scheduleReady: false }))[0], /^ketersediaan: Jadwal SIMPEL masih dimuat/);
   assert.match(messages('tempat', draft(), context({ conflictCount: 1 }))[0], /bentrok/);
   assert.match(
-    messages('tempat', draft(), context({ shortageText: 'Kursi (sisa 2, diminta 5)' }))[0],
-    /Peralatan tidak mencukupi.*Kursi \(sisa 2, diminta 5\)/,
+    messages('tempat', draft(), context({ shortageText: 'Peralatan tidak mencukupi: Kursi (sisa 2, diminta 5).' }))[0],
+    /^ketersediaan: Peralatan tidak mencukupi.*Kursi \(sisa 2, diminta 5\)/,
   );
 });
 
+test('step 2 also needs every extra slot to be free', () => {
+  assert.deepEqual(validateStep('tempat', draft(), context({ extraSlots: [null, null], slotCount: 3 })), []);
+  assert.deepEqual(messages('tempat', draft(), context({ extraSlots: [null, 'Pilih ruangan.', 'Pilih tanggal.'], slotCount: 4 })), [
+    'jadwalLain: Pilih ruangan.',
+  ]);
+  assert.match(messages('tempat', draft(), context({ extraSlots: [], slotCount: 31 }))[0], /^jadwalLain: Maksimal 30 jadwal/);
+  assert.equal(firstInvalidStep(draft(), context({ extraSlots: ['Sudah terpakai jam 08:00 - 10:00 (Rapat).'], slotCount: 2 })), 'tempat');
+});
+
+const SLOT: ReservationSlotRequest = {
+  gedungId: 'GDG-03', ruangan: 'Meeting Room 1', waktu: '2026-10-01', jamMulai: '08:00', jamSelesai: '10:00',
+};
+
+test('an extra slot starts as the previous one, a day later', () => {
+  assert.deepEqual(nextSlot(SLOT), { ...SLOT, waktu: '2026-10-02' });
+  assert.equal(nextSlot({ ...SLOT, waktu: '2026-12-31' }).waktu, '2027-01-01');
+  assert.equal(nextSlot({ ...SLOT, waktu: '' }).waktu, '');
+});
+
+test('an extra slot says what it still needs, in the order of its fields', () => {
+  const issue = (change: Partial<ReservationSlotRequest>) =>
+    slotIssue({ ...SLOT, ...change }, [BUILDING], { date: '2026-09-19', minutes: 600 });
+  assert.equal(issue({}), null);
+  assert.equal(issue({ gedungId: '', ruangan: '', waktu: '' }), 'Pilih gedung.');
+  assert.equal(issue({ ruangan: '', waktu: '' }), 'Pilih ruangan.');
+  assert.equal(issue({ waktu: '', jamMulai: '' }), 'Pilih tanggal.');
+  assert.match(issue({ jamSelesai: '' }) ?? '', /wajib diisi/);
+  assert.match(issue({ jamSelesai: '08:00' }) ?? '', /setelah jam mulai/);
+  assert.match(issue({ waktu: '2026-09-18' }) ?? '', /sudah lewat/);
+  assert.match(issue({ ruangan: 'Meeting Room 2' }) ?? '', /perawatan/);
+});
+
 test('a clash is reported before a shortage', () => {
-  const result = messages('tempat', draft(), context({ conflictCount: 2, shortageText: 'Kursi (sisa 0, diminta 1)' }));
+  const result = messages('tempat', draft(), context({ conflictCount: 2, shortageText: 'Peralatan tidak mencukupi: Kursi.' }));
   assert.equal(result.length, 1);
   assert.match(result[0], /bentrok/);
 });
@@ -228,6 +265,15 @@ test('a half-filled form is saved and comes back exactly as left', () => {
   // The date is still the default (tomorrow) until the user picks one.
   const defaultDate = { ...SAVED, waktuInput: null };
   assert.deepEqual(parseSavedDraft(serializeDraft(defaultDate, NOW), NOW), defaultDate);
+});
+
+test('extra slots come back too, and damaged ones are dropped', () => {
+  const withSlots: SavedDraft = { ...SAVED, extraSlots: [SLOT, { ...SLOT, ruangan: '', waktu: '', jamSelesai: '1' }] };
+  assert.deepEqual(parseSavedDraft(serializeDraft(withSlots, NOW), NOW), withSlots);
+  const damaged = [{ ...SLOT, gedungId: 5 }, { ...SLOT, jamMulai: 'abc' }, null, 'junk', { ...SLOT, waktu: '2026-13-45' }];
+  assert.deepEqual(parseSavedDraft(stored({ extraSlots: damaged }), NOW)?.extraSlots, [{ ...SLOT, waktu: '' }]);
+  assert.equal(parseSavedDraft(stored({ extraSlots: 'junk' }), NOW)?.extraSlots, undefined);
+  assert.equal(parseSavedDraft(stored({ extraSlots: Array(50).fill(SLOT) }), NOW)?.extraSlots?.length, 29);
 });
 
 test('only what was entered is kept, never a phone number', () => {
@@ -431,4 +477,19 @@ test('draft serialization and parsing preserves uploaded skFiles', () => {
   assert.equal(isBlankDraft(onlyFiles), false);
 });
 
+test('letter photos share what the PDFs leave of the room in one booking', () => {
+  const photo = (kb: number) => ({ size: kb * 1024, isPhoto: true });
+  const pdf = (kb: number) => ({ size: kb * 1024, isPhoto: false });
+  const limits = (...files: Parameters<typeof suratByteLimits>[0]) =>
+    suratByteLimits(files)?.map((bytes) => Math.round(bytes / 1024)) ?? null;
 
+  assert.deepEqual(limits(photo(300), pdf(150), photo(250)), [300, 150, 250], 'nothing changes when everything fits');
+  assert.deepEqual(limits(photo(900)), [700]);
+  assert.deepEqual(limits(photo(500), photo(100), photo(450)), [300, 100, 300], 'a small photo leaves room for the others');
+  assert.deepEqual(limits(pdf(400), photo(500), photo(500)), [400, 150, 150]);
+  assert.equal(limits(pdf(400), pdf(301), photo(10)), null, 'a PDF cannot be made smaller');
+  assert.deepEqual(limits(), []);
+
+  const uneven = suratByteLimits([photo(999), photo(998), photo(997)])!;
+  assert.ok(uneven.reduce((sum, bytes) => sum + bytes, 0) <= MAX_SURAT_BYTES);
+});

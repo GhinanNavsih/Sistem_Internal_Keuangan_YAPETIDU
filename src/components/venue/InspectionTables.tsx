@@ -114,7 +114,6 @@ export function ReturnsTable({
       </TableHeader>
       <TableBody>
         {items.map((item) => {
-          const multiDay = item.groupTotal && item.groupTotal > 1;
           return (
             <TableRow key={item.id} className={ROW}>
               <TableCell className={CELL}>
@@ -127,11 +126,7 @@ export function ReturnsTable({
               </TableCell>
               <TableCell className={cn(CELL, 'whitespace-nowrap tabular-nums')}>
                 {formatInspectionDate(item.waktu)}
-                {multiDay ? (
-                  <span className="block text-[13px] text-slate-500">
-                    hari {item.groupIndex}/{item.groupTotal}
-                  </span>
-                ) : null}
+                {item.slotCaption && <span className="block text-[13px] text-slate-500">{item.slotCaption}</span>}
               </TableCell>
               <TableCell className={CELL}>
                 <StatusBadge tone={STAGE_TONES[item.stage]}>{RETURN_STAGE_LABELS[item.stage]}</StatusBadge>

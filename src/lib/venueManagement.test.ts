@@ -9,9 +9,11 @@ import {
   approvalCautions,
   approvalNotifications,
   approvalProblems,
+  approvedTogether,
   cancellationNotifications,
   cancellationPatch,
   canManageBooking,
+  decidedTogether,
   describeHandoverItem,
   formatBookingHours,
   handoverItems,
@@ -31,7 +33,7 @@ import {
   toManagedBookingViews,
   type ManagementCatalog,
 } from './venueManagement';
-import { normalizeSimpelBooking, type SimpelBooking } from './venueReservation';
+import { normalizeSimpelBooking, requestSlots, type SimpelBooking } from './venueReservation';
 
 const CATALOG: ManagementCatalog = {
   buildings: [
@@ -39,7 +41,7 @@ const CATALOG: ManagementCatalog = {
       id: 'GDG-01',
       nama: 'Gedung Kuliah Bersama A',
       singkatan: 'GKB A',
-      lokasi: '',
+      lokasi: 'Sektor Tengah',
       ruanganList: [
         { nama: 'Ruang Seminar', tipe: '', kapasitas: 100, lantai: 1, status: 'Tersedia', fasilitasBawaan: ['AC Split (4 unit)', '2x Papan Tulis'] },
         { nama: 'Aula', tipe: '', kapasitas: 300, lantai: 2, status: 'Maintenance', fasilitasBawaan: [] },
@@ -173,6 +175,19 @@ test('approval is blocked when equipment is out, and warns about a room under re
   assert.deepEqual(approvalCautions(booking({ ruangan: 'Aula' }), CATALOG, []), ['Ruangan ini sedang dalam perawatan.']);
 });
 
+test('slots approved together count as approved for each other', () => {
+  const slots = [
+    booking({ id: 'A' }),
+    booking({ id: 'B', gedung: 'Auditorium', ruangan: '-', fasilitasTambahan: ['3x Mic Wireless'] }),
+    booking({ id: 'C', waktu: '2026-12-29' }),
+  ];
+  const problems = (ids: string[]) => slots.map((slot) =>
+    approvalProblems(slot, CATALOG, approvedTogether(slots, ids), CLOCK).map((problem) => problem.short));
+  assert.deepEqual(problems(['A']), [[], ['Stok kurang'], []], 'A alone leaves two microphones');
+  assert.deepEqual(problems(['A', 'B', 'C']), [['Stok kurang'], ['Stok kurang'], []]);
+  assert.equal(slots[0].status, 'menunggu_biro_umum', 'only a copy is marked');
+});
+
 test('other free hours skip taken slots, start after today, and are re-checked', () => {
   const taken = booking({ id: 'PJM-2', waktu: '2026-12-29', jam: '08:00 - 12:00' });
   const slots = alternativeSlots(booking(), CATALOG.buildings, [booking(), taken], CLOCK);
@@ -283,7 +298,7 @@ test('notes: needed when something goes back to the applicant, never with markup
   assert.match(managementNoteError('reject', 'x'.repeat(501))!, /maksimal 500/);
 });
 
-test('cancelling marks who did it, and a series names its days', () => {
+test('cancelling marks who did it, and one notice lists every slot', () => {
   assert.deepEqual(cancellationPatch('Gedung direnovasi', '2026-12-24T02:00:00.000Z', false), {
     status: 'ditolak',
     alasanPenolakan: 'Dibatalkan oleh Biro Umum: Gedung direnovasi',
@@ -292,19 +307,31 @@ test('cancelling marks who did it, and a series names its days', () => {
   });
   assert.match(String(cancellationPatch('x', '', true).alasanPenolakan), /^Dibatalkan bersama rangkaian/);
   const actor = { uid: 'u', name: 'Kepala', role: 'satker_head', email: null };
-  const [applicant] = cancellationNotifications(booking({ createdByEmail: 'ketua@unipdu.ac.id' }), actor, 'x', ['2026-12-28', '2026-12-29']);
-  assert.match(applicant.bodyHtml, /2026-12-28, 2026-12-29/);
+  const drafts = cancellationNotifications(
+    [
+      booking({ createdByEmail: 'ketua@unipdu.ac.id' }),
+      booking({ id: 'PJM-2', waktu: '2026-12-29', gedung: 'Auditorium', ruangan: '-', createdByEmail: 'ketua@unipdu.ac.id' }),
+    ],
+    actor,
+    'x',
+  );
+  assert.deepEqual(drafts.map((draft) => draft.to), ['ketua@unipdu.ac.id', 'maintenance@unipdu.ac.id', 'biroumum@unipdu.ac.id']);
+  for (const { subject, bodyHtml } of drafts) {
+    assert.match(subject, /PJM-1 \(\+ 1 jadwal lainnya\)/);
+    assert.match(bodyHtml, /2026-12-28 \(08:00 - 10:00 WIB\), Gedung Kuliah Bersama A - Ruang Seminar/);
+    assert.match(bodyHtml, /2026-12-29 \(08:00 - 10:00 WIB\), Auditorium/);
+  }
 });
 
 test('notifications reach the applicant, Pekarya and Biro Umum, escaped', () => {
   const actor = { uid: 'u', name: 'Kepala <b>', role: 'satker_head', email: null };
-  const drafts = approvalNotifications(booking({ createdByEmail: 'ketua@unipdu.ac.id' }), actor, '');
+  const drafts = approvalNotifications([booking({ createdByEmail: 'ketua@unipdu.ac.id' })], actor, '');
   assert.deepEqual(drafts.map((draft) => draft.to), [
     'ketua@unipdu.ac.id', 'maintenance@unipdu.ac.id', 'biroumum@unipdu.ac.id',
   ]);
   assert.ok(drafts[2].bodyHtml.includes('Kepala &lt;b&gt;'));
   assert.deepEqual(
-    approvalNotifications(booking(), actor, '').map((draft) => draft.to),
+    approvalNotifications([booking()], actor, '').map((draft) => draft.to),
     ['maintenance@unipdu.ac.id', 'biroumum@unipdu.ac.id'],
     'without an account there is no inbox to write to',
   );
@@ -312,17 +339,19 @@ test('notifications reach the applicant, Pekarya and Biro Umum, escaped', () => 
 
 test('the request body is read defensively', () => {
   assert.deepEqual(parseManagementRequest(null), {
-    bookingId: '', note: '', alternatives: [], revision: [], cancelSeries: false, handedOver: [], completeHandover: false,
+    bookingId: '', note: '', alternatives: [], revision: [], wholeRequest: false, handedOver: [], completeHandover: false,
   });
   const parsed = parseManagementRequest({
-    bookingId: ' PJM-1 ', note: ' ok ', revision: [{ name: 'Kursi', qty: '3' }, 5], handedOver: ['a', 1], cancelSeries: 'yes',
+    bookingId: ' PJM-1 ', note: ' ok ', revision: [{ name: 'Kursi', qty: '3' }, 5], handedOver: ['a', 1], wholeRequest: 'yes',
   });
-  assert.deepEqual([parsed.bookingId, parsed.note, parsed.cancelSeries], ['PJM-1', 'ok', false]);
+  assert.deepEqual([parsed.bookingId, parsed.note, parsed.wholeRequest], ['PJM-1', 'ok', false]);
+  assert.equal(parseManagementRequest({ wholeRequest: true }).wholeRequest, true);
+  assert.equal(parseManagementRequest({ cancelSeries: true }).wholeRequest, true, 'from a page opened before the new name');
   assert.deepEqual(parsed.handedOver, ['a']);
   assert.equal(parsed.revision[0].qty, 3);
 });
 
-test('the page gets problems, other hours and series dates worked out', () => {
+test('the page gets problems, other hours and the slots of a request worked out', () => {
   const day = (index: number, overrides: Partial<SimpelBooking> = {}) => booking({
     id: `S-${index}`, waktu: `2026-12-${28 + index}`, status: 'disetujui', fasilitasTambahan: [], ruangan: 'Aula',
     sakuGroupId: 'G', sakuGroupIndex: index + 1, sakuGroupTotal: 3, sakuGroupDates: ['2026-12-28', '2026-12-29', '2026-12-30'], ...overrides,
@@ -337,10 +366,15 @@ test('the page gets problems, other hours and series dates worked out', () => {
   assert.deepEqual(pending.problems, []);
   assert.equal(pending.alternatives.length, 5);
   assert.equal(pending.suratName, 'surat.pdf');
-  assert.deepEqual(first.cancellableDates, ['2026-12-28', '2026-12-29'], 'the handed-over day stays');
+  assert.deepEqual([pending.requestId, pending.slotCaption, pending.lokasi], ['PJM-1', '', 'Sektor Tengah']);
+  assert.deepEqual([handedOver.requestId, handedOver.slotCaption], ['S-0', 'hari 3/3']);
+  const request = requestSlots(views, handedOver);
+  assert.deepEqual(request.map(({ id }) => id), ['S-0', 'S-1', 'S-2']);
+  assert.deepEqual(decidedTogether(request, 'cancel').map(({ id }) => id), ['S-0', 'S-1'], 'the handed-over day stays');
+  assert.deepEqual(decidedTogether(request, 'handover'), [], 'keys are handed over per place and date');
+  assert.deepEqual(requestSlots(views, pending), [pending]);
   assert.deepEqual(first.alternatives, []);
   assert.equal(first.handover.waiting, true);
-  assert.deepEqual(handedOver.cancellableDates, []);
   assert.equal(handedOver.handover.waiting, false);
   assert.deepEqual(sortManagedBookings(views, 'latest').map((view) => view.id), ['S-2', 'S-1', 'S-0', 'PJM-1']);
 });

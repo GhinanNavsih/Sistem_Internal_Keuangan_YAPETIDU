@@ -11,14 +11,19 @@
 import {
   addDays,
   contactNumberError,
+  findRoom,
   getDateRangeList,
   isValidDateString,
   MAX_KEGIATAN_LENGTH,
   MAX_MULTI_DAY_RANGE,
   MAX_PEMOHON_LENGTH,
+  MAX_RESERVATION_SLOTS,
+  MAX_SURAT_BYTES,
   parseClock,
   RESERVATION_HORIZON_DAYS,
+  resolveSlot,
   textFieldError,
+  type ReservationSlotRequest,
   type SimpelBuilding,
   type SimpelRoom,
 } from './venueReservation';
@@ -69,6 +74,7 @@ export type ReservationField =
   | 'gedung'
   | 'ruangan'
   | 'ketersediaan'
+  | 'jadwalLain'
   | 'pemohon'
   | 'kontak';
 
@@ -89,9 +95,15 @@ export interface StepContext {
   scheduleReady: boolean;
   /** Bookings that already hold this room at overlapping hours. */
   conflictCount: number;
-  /** Equipment that runs short at these hours, ready to show; null when all is in stock. */
+  /** Why the equipment is not enough, as a sentence ready to show; null when it is. */
   shortageText: string | null;
+  /** What each extra slot still needs or what stands in its way, in order; null for one that can be booked. */
+  extraSlots?: readonly (string | null)[];
+  /** How many slots the request has, the extra ones included. */
+  slotCount?: number;
 }
+
+export const SCHEDULE_LOADING = 'Jadwal SIMPEL masih dimuat. Coba lagi sebentar.';
 
 /** Empty when the step is complete. */
 export function validateStep(
@@ -153,12 +165,16 @@ export function validateStep(
       } else if (context.room.status.toLowerCase() === 'maintenance') {
         add('ruangan', `${context.room.nama} sedang dalam perawatan dan tidak dapat dipesan.`);
       } else if (!context.scheduleReady) {
-        add('ketersediaan', 'Jadwal SIMPEL masih dimuat. Coba lagi sebentar.');
+        add('ketersediaan', SCHEDULE_LOADING);
       } else if (context.conflictCount > 0) {
         add('ketersediaan', 'Jam yang dipilih bentrok dengan jadwal ruangan ini. Ganti jam atau ruangan.');
-      } else if (context.shortageText) {
-        add('ketersediaan', `Peralatan tidak mencukupi pada jam ini: ${context.shortageText}.`);
+      } else {
+        add('ketersediaan', context.shortageText);
       }
+      if ((context.slotCount ?? 1) > MAX_RESERVATION_SLOTS) {
+        add('jadwalLain', `Maksimal ${MAX_RESERVATION_SLOTS} jadwal dalam satu reservasi.`);
+      }
+      add('jadwalLain', context.extraSlots?.find((problem) => problem !== null) ?? null);
       break;
 
     case 'konfirmasi':
@@ -178,6 +194,27 @@ export function firstInvalidStep(
     if (validateStep(step.id, draft, context).length > 0) return step.id;
   }
   return null;
+}
+
+// ─── More places and dates ──────────────────────────────────────────────────
+
+/** An extra slot starts as a copy of the one before it, a day later. */
+export function nextSlot(last: ReservationSlotRequest): ReservationSlotRequest {
+  return { ...last, waktu: isValidDateString(last.waktu) ? addDays(last.waktu, 1) : '' };
+}
+
+/** What an extra slot still needs before its schedule can be checked; null when it has everything. */
+export function slotIssue(
+  slot: ReservationSlotRequest,
+  buildings: SimpelBuilding[],
+  now: { date: string; minutes: number },
+): string | null {
+  const building = buildings.find((candidate) => candidate.id === slot.gedungId);
+  if (!building) return 'Pilih gedung.';
+  if (!findRoom(building, slot.ruangan)) return 'Pilih ruangan.';
+  if (!isValidDateString(slot.waktu)) return 'Pilih tanggal.';
+  const resolved = resolveSlot(slot, buildings, now);
+  return typeof resolved === 'string' ? resolved : null;
 }
 
 // ─── Time ───────────────────────────────────────────────────────────────────
@@ -289,6 +326,7 @@ export interface SavedDraft {
   jamSelesai: string;
   gedungId: string;
   ruangan: string;
+  extraSlots?: ReservationSlotRequest[];
   quantities: Record<string, number>;
   skFiles?: DraftSkFile[];
 }
@@ -308,6 +346,7 @@ export function isBlankDraft(draft: SavedDraft): boolean {
     !draft.jamSelesai &&
     !draft.gedungId &&
     !draft.ruangan &&
+    !draft.extraSlots?.length &&
     Object.values(draft.quantities).every((qty) => !(qty > 0)) &&
     (!draft.skFiles || draft.skFiles.length === 0)
   );
@@ -369,6 +408,22 @@ export function parseSavedDraft(raw: string | null, now: Date = new Date()): Sav
       ? entry.step
       : 0;
 
+  const rawSlots = Array.isArray(entry.extraSlots) ? entry.extraSlots : [];
+  const extraSlots = rawSlots.slice(0, MAX_RESERVATION_SLOTS - 1).flatMap((item: unknown): ReservationSlotRequest[] => {
+    const slot = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+    const place = { gedungId: text(slot.gedungId, 120), ruangan: text(slot.ruangan, 200) };
+    const hours = { jamMulai: clock(slot.jamMulai), jamSelesai: clock(slot.jamSelesai) };
+    if (place.gedungId === null || place.ruangan === null || hours.jamMulai === null || hours.jamSelesai === null) return [];
+    const waktu = text(slot.waktu, 10) ?? '';
+    return [{
+      gedungId: place.gedungId,
+      ruangan: place.ruangan,
+      waktu: isValidDateString(waktu) ? waktu : '',
+      jamMulai: hours.jamMulai,
+      jamSelesai: hours.jamSelesai,
+    }];
+  });
+
   const quantities: Record<string, number> = {};
   const rawQuantities = entry.quantities && typeof entry.quantities === 'object' ? Object.entries(entry.quantities) : [];
   for (const [name, qty] of rawQuantities.slice(0, MAX_DRAFT_EQUIPMENT_LINES)) {
@@ -409,9 +464,31 @@ export function parseSavedDraft(raw: string | null, now: Date = new Date()): Sav
     quantities,
     ...(isMultiDay ? { isMultiDay: true } : {}),
     ...(waktuSelesai ? { waktuSelesai } : {}),
+    ...(extraSlots.length > 0 ? { extraSlots } : {}),
     ...(skFiles.length > 0 ? { skFiles } : {}),
   };
   return isBlankDraft(draft) ? null : draft;
+}
+
+// ─── Letter files ───────────────────────────────────────────────────────────
+
+/**
+ * The size each letter file may have, so that together they fit in one booking. A PDF stays as it
+ * is and the photos share the rest; what a small photo does not need goes to the larger ones.
+ * Null when the PDFs alone are too large.
+ */
+export function suratByteLimits(files: Array<{ size: number; isPhoto: boolean }>): number[] | null {
+  const limits = files.map((file) => file.size);
+  let free = files.reduce((left, file) => (file.isPhoto ? left : left - file.size), MAX_SURAT_BYTES);
+  if (free < 0) return null;
+  const photos = [...files.keys()]
+    .filter((index) => files[index].isPhoto)
+    .sort((a, b) => files[a].size - files[b].size);
+  for (const [done, index] of photos.entries()) {
+    limits[index] = Math.min(files[index].size, Math.floor(free / (photos.length - done)));
+    free -= limits[index];
+  }
+  return limits;
 }
 
 // ─── Equipment quantities ───────────────────────────────────────────────────

@@ -11,10 +11,10 @@
  *
  * A reservation is approved automatically when the room and equipment are free
  * for the requested hours, so these rules are the only check a booking gets
- * before Pekarya act on it. They mirror SIMPEL's own checks
- * (`checkRoomConflict` / `checkFacilityStockAvailability` in its pages and
- * `src/app/utils/timeSlots.ts` in the simpel-unipdu repo), so both apps agree on
- * what "free" means. Where the two differ, SAKU is the stricter one.
+ * before Pekarya act on it. They mirror SIMPEL's own checks (`bookingSlots.ts`,
+ * `bookingReview.ts` and `timeSlots.ts` in `src/app/utils` of the simpel-unipdu
+ * repo), so both apps agree on what "free" means. Where the two differ, SAKU is
+ * the stricter one.
  *
  * Firebase-free: shared by the API routes and the page, and unit-tested.
  */
@@ -37,6 +37,25 @@ export const MAX_CANCEL_REASON_LENGTH = 300;
 export const MAX_EQUIPMENT_LINES = 30;
 export const RESERVATION_HORIZON_DAYS = 366;
 export const MAX_MULTI_DAY_RANGE = 14;
+/** Slots in one request. Firestore compares a field with at most 30 values, so one query covers every date. */
+export const MAX_RESERVATION_SLOTS = 30;
+
+/**
+ * All letter files of a request together, the limit SIMPEL has for its letter. One booking holds
+ * them as base64, which is a third larger, and Firestore allows 1 MiB per document.
+ */
+export const MAX_SURAT_BYTES = 700 * 1024;
+export const SURAT_TOO_LARGE =
+  'Semua berkas surat bersama maksimal 700 KB. Perkecil PDF-nya, unggah fotonya, atau kurangi jumlah berkas.';
+
+/** The size of a file kept as a data URL. */
+export function dataUrlBytes(dataUrl: string): number {
+  const padding = dataUrl.endsWith('==') ? 2 : dataUrl.endsWith('=') ? 1 : 0;
+  return Math.floor(((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4) - padding;
+}
+
+/** The status of a SIAKAD class, which stands in a room's schedule like a booking (`classSchedule.ts`). */
+export const CLASS_STATUS = 'kelas';
 
 // ─── SIMPEL data shapes ─────────────────────────────────────────────────────
 
@@ -87,13 +106,19 @@ export interface SimpelBooking {
   cancelledAt?: string;
   peminjamDiterimaAt?: string;
   peminjamSiapKembaliAt?: string;
+  // How the slots of one request are linked, see "Requests with several slots".
   sakuGroupId?: string;
   sakuGroupDates?: string[];
   sakuGroupIndex?: number;
   sakuGroupTotal?: number;
   suratName?: string;
   suratBase64?: string;
-  suratFiles?: Array<{ name: string; base64: string }>;
+  /** Every file when there are several. The first one's content is `suratBase64`, the only one SIMPEL opens. */
+  suratFiles?: Array<{ name: string; base64?: string }>;
+  /** The booking of the same request that holds the letter. */
+  suratBookingId?: string;
+  /** Siakad's code for the applicant. Only compared, never sent to a page. */
+  siakadOwner?: string;
   /** Set by the return check (SIMPEL's maintenance page or SAKU's Pemeriksaan Ruang). */
   checkInSelesai?: boolean;
   /** What Biro Umum asked the applicant to confirm, and the equipment list before that. */
@@ -261,6 +286,8 @@ export function normalizeSimpelBooking(id: string, raw: unknown): SimpelBooking 
     fasilitasOriginal: Array.isArray(data.fasilitasOriginal) ? textList(data.fasilitasOriginal) : undefined,
     // Only the name: the letter itself is megabytes and is read on its own.
     suratName: optionalText('suratName'),
+    suratBookingId: optionalText('suratBookingId'),
+    siakadOwner: optionalText('siakadOwner'),
   };
 }
 
@@ -269,6 +296,52 @@ export function withoutUndefined<T extends object>(value: T): T {
   return Object.fromEntries(
     Object.entries(value).filter(([, entry]) => entry !== undefined),
   ) as T;
+}
+
+// ─── Requests with several slots ────────────────────────────────────────────
+// A request can hold several slots: a place, a date and hours. Each slot is a booking of its own,
+// so clashes, approval and handover work per place and date, and bookings made before this need no
+// change. `sakuGroupId` links the slots of a request; `sakuGroupIndex` and `sakuGroupTotal` number
+// them by date. `sakuGroupDates` is only written for one place at the same hours on consecutive
+// days: both apps read it as one event that lasts several days. The letter is stored once, and
+// `suratBookingId` leads from the other slots to it.
+//
+// SIMPEL (`src/app/utils/bookingSlots.ts`) and Siakad (`server/src/services/reservations/bookings.js`)
+// store requests in the same shape; keep the three in step.
+
+/** The same for every slot of a request. The applicant is part of it, so a copied group number joins nobody else's. */
+export function requestKey(
+  booking: Pick<SimpelBooking, 'id' | 'sakuGroupId' | 'source' | 'siakadOwner' | 'sakuUid' | 'createdByEmail'>,
+): string {
+  const { id, sakuGroupId, source, siakadOwner, sakuUid, createdByEmail } = booking;
+  return sakuGroupId ? [sakuGroupId, source, siakadOwner, sakuUid, createdByEmail].map((part) => part ?? '').join('|') : id;
+}
+
+/** For each booking, the first slot of its request: what a page groups them by. */
+export function requestIds(bookings: readonly SimpelBooking[]): Map<string, string> {
+  const first = new Map<string, SimpelBooking>();
+  for (const booking of bookings) {
+    const key = requestKey(booking);
+    const known = first.get(key);
+    if (!known || byDateAndHours(booking, known) < 0) first.set(key, booking);
+  }
+  return new Map(bookings.map((booking) => [booking.id, first.get(requestKey(booking))?.id ?? booking.id]));
+}
+
+/** Every slot of an item's request, in date order; just the item when it stands alone. */
+export function requestSlots<T extends { requestId: string; waktu: string; jam: string }>(items: readonly T[], item: T): T[] {
+  return items.filter((other) => other.requestId === item.requestId).sort(byDateAndHours);
+}
+
+export function byDateAndHours(left: Pick<SimpelBooking, 'waktu' | 'jam'>, right: Pick<SimpelBooking, 'waktu' | 'jam'>): number {
+  return left.waktu.localeCompare(right.waktu) || jamRange(left.jam).start - jamRange(right.jam).start;
+}
+
+/** Which part of its request a booking is: "hari 2/3", "jadwal 2/4", or "" when it stands alone. */
+export function slotCaption(booking: Pick<SimpelBooking, 'sakuGroupDates' | 'sakuGroupIndex' | 'sakuGroupTotal'>): string {
+  const { sakuGroupDates, sakuGroupIndex, sakuGroupTotal } = booking;
+  if (!sakuGroupTotal || sakuGroupTotal < 2) return '';
+  return `${sakuGroupDates?.length ? 'hari' : 'jadwal'} ${sakuGroupIndex || 1}/${sakuGroupTotal}`;
 }
 
 // ─── Venue photos ───────────────────────────────────────────────────────────
@@ -665,7 +738,7 @@ export function sharesRoom(a: string, b: string): boolean {
 /**
  * Bookings that already hold this room at overlapping hours on that date. A
  * whole-building booking clashes with every room in the building, both ways,
- * as in SIMPEL's `checkRoomConflict`.
+ * as in SIMPEL's `holdersOf`.
  */
 export function findRoomConflicts<T extends BookingSlot>(
   bookings: T[],
@@ -709,8 +782,7 @@ export interface AvailabilityContext {
 }
 
 /**
- * Port of SIMPEL's `checkFacilityStockAvailability` for one line, with the
- * hours rule added. Three tiers: built into the room (free), this building's
+ * The equipment part of SIMPEL's `approvalProblem`, for one line. Three tiers: built into the room (free), this building's
  * inventory (shared by bookings in the same building), campus-wide stock
  * (shared by everyone). Only approved bookings consume stock, as in SIMPEL.
  * Returns null when the item is in no catalog.
@@ -823,22 +895,46 @@ export interface EquipmentRequestLine {
   qty: number;
 }
 
-export interface VenueReservationRequest {
+/** One place, date and time window, as the form sends it. */
+export interface ReservationSlotRequest {
   gedungId: string;
   ruangan: string;
   waktu: string;
-  waktuSelesai?: string;
   jamMulai: string;
   jamSelesai: string;
+}
+
+export interface VenueReservationRequest {
+  slots: ReservationSlotRequest[];
   kegiatan: string;
   pemohon: string;
   kontak: string;
+  /** Prepared for every slot. */
   equipment: EquipmentRequestLine[];
   /** Optional link to a SAKU event (e.g. a Proposal Kegiatan id). */
   sakuEventId?: string;
   suratName?: string;
   suratBase64?: string;
   suratFiles?: Array<{ name: string; base64: string }>;
+}
+
+function readSlots(data: Record<string, unknown>): ReservationSlotRequest[] {
+  const slot = (raw: Record<string, unknown>): ReservationSlotRequest => ({
+    gedungId: text(raw.gedungId),
+    ruangan: text(raw.ruangan),
+    waktu: text(raw.waktu),
+    jamMulai: text(raw.jamMulai),
+    jamSelesai: text(raw.jamSelesai),
+  });
+  // One more than allowed, so a request that is too long is refused rather than cut short.
+  if (Array.isArray(data.slots)) return data.slots.slice(0, MAX_RESERVATION_SLOTS + 1).map(record).map(slot);
+
+  // A form opened before requests could hold several places sends one place and a range of dates.
+  const first = slot(data);
+  const until = text(data.waktuSelesai);
+  if (!until) return [first];
+  const dates = getDateRangeList(first.waktu, until);
+  return dates.length > 0 ? dates.map((waktu) => ({ ...first, waktu })) : [{ ...first, waktu: '' }];
 }
 
 /** Coerces an untrusted JSON body into the request shape; validation comes next. */
@@ -850,16 +946,13 @@ export function parseReservationRequest(body: unknown): VenueReservationRequest 
     .map(record)
     .filter((f) => typeof f.name === 'string' && typeof f.base64 === 'string' && (f.base64 as string).startsWith('data:'))
     .map((f) => ({ name: text(f.name), base64: f.base64 as string }));
-  const singleName = text(data.suratName) || (suratFiles.length > 0 ? suratFiles[0].name : undefined);
-  const singleBase64 = (typeof data.suratBase64 === 'string' && data.suratBase64.startsWith('data:') ? data.suratBase64 : undefined) || (suratFiles.length > 0 ? suratFiles[0].base64 : undefined);
+  // A form opened before the files were sent as a list has one letter, in fields of its own.
+  const singleName = suratFiles[0]?.name || text(data.suratName) || undefined;
+  const singleBase64 = suratFiles[0]?.base64 ||
+    (typeof data.suratBase64 === 'string' && data.suratBase64.startsWith('data:') ? data.suratBase64 : undefined);
 
   return {
-    gedungId: text(data.gedungId),
-    ruangan: text(data.ruangan),
-    waktu: text(data.waktu),
-    waktuSelesai: text(data.waktuSelesai) || undefined,
-    jamMulai: text(data.jamMulai),
-    jamSelesai: text(data.jamSelesai),
+    slots: readSlots(data),
     kegiatan: text(data.kegiatan),
     pemohon: text(data.pemohon),
     kontak: text(data.kontak),
@@ -874,13 +967,17 @@ export function parseReservationRequest(body: unknown): VenueReservationRequest 
   };
 }
 
-export interface ValidatedReservation {
+/** A slot whose place is in SIMPEL's catalog and whose time is still ahead. */
+export interface ReservationSlot {
   building: SimpelBuilding;
   room: SimpelRoom;
   waktu: string;
-  waktuSelesai?: string;
-  dates: string[];
   jam: string;
+}
+
+export interface ValidatedReservation {
+  /** In the order they were sent. */
+  slots: ReservationSlot[];
   kegiatan: string;
   pemohon: string;
   kontak: string;
@@ -915,6 +1012,47 @@ export function contactNumberError(value: string): string | null {
   return null;
 }
 
+/** Looks up a slot's place and checks its date and hours. A text says what is wrong with it. */
+export function resolveSlot(
+  slot: ReservationSlotRequest,
+  buildings: SimpelBuilding[],
+  now: { date: string; minutes: number },
+): ReservationSlot | string {
+  const { waktu, jamMulai, jamSelesai } = slot;
+  if (!isValidDateString(waktu)) return 'Tanggal reservasi tidak valid.';
+  if (waktu < now.date) return 'Tanggal reservasi sudah lewat.';
+  if (waktu > addDays(now.date, RESERVATION_HORIZON_DAYS)) {
+    return 'Reservasi hanya dapat dibuat paling lama satu tahun ke depan.';
+  }
+
+  const start = parseClock(jamMulai);
+  const end = parseClock(jamSelesai);
+  if (start === null || end === null) return 'Jam mulai dan jam selesai wajib diisi (format JJ:MM).';
+  if (end <= start) return 'Jam selesai harus setelah jam mulai.';
+  if (waktu === now.date && end <= now.minutes) return 'Jam reservasi hari ini sudah lewat.';
+
+  const building = buildings.find((candidate) => candidate.id === slot.gedungId);
+  if (!building) return 'Gedung tidak ditemukan di SIMPEL.';
+  const room = findRoom(building, slot.ruangan);
+  if (!room) return 'Ruangan tidak ditemukan di gedung tersebut.';
+  if (lower(room.status) === 'maintenance') {
+    return `Ruangan ${room.nama} sedang dalam perawatan dan tidak dapat dipesan.`;
+  }
+  return { building, room, waktu, jam: formatJam(jamMulai, jamSelesai) };
+}
+
+/** The catalog entry an equipment name stands for in one building: its own inventory first, then campus stock. */
+export function catalogItem(
+  name: string,
+  building: SimpelBuilding,
+  equipment: SimpelEquipment[],
+): { nama: string; total: number } | null {
+  const own = building.inventarisList.find((item) => lower(item.nama) === lower(name));
+  if (own) return { nama: own.nama, total: own.jumlah };
+  const shared = equipment.find((item) => lower(item.nama) === lower(name));
+  return shared ? { nama: shared.nama, total: shared.totalStok } : null;
+}
+
 /**
  * Everything that can be checked without looking at other bookings. There is
  * no human review after this, so it is deliberately strict.
@@ -926,30 +1064,16 @@ export function validateReservationRequest(
 ): ValidationResult {
   const fail = (error: string): ValidationResult => ({ ok: false, error });
 
-  if (!isValidDateString(request.waktu)) return fail('Tanggal reservasi tidak valid.');
-  if (request.waktu < now.date) return fail('Tanggal reservasi sudah lewat.');
-  if (request.waktu > addDays(now.date, RESERVATION_HORIZON_DAYS)) {
-    return fail('Reservasi hanya dapat dibuat paling lama satu tahun ke depan.');
+  if (request.slots.length === 0) return fail('Pilih tempat dan waktu kegiatan.');
+  if (request.slots.length > MAX_RESERVATION_SLOTS) {
+    return fail(`Maksimal ${MAX_RESERVATION_SLOTS} jadwal dalam satu reservasi.`);
   }
-
-  let dates = [request.waktu];
-  if (request.waktuSelesai && request.waktuSelesai !== request.waktu) {
-    if (!isValidDateString(request.waktuSelesai)) return fail('Tanggal selesai reservasi tidak valid.');
-    if (request.waktuSelesai < request.waktu) return fail('Tanggal selesai harus sama atau setelah tanggal mulai.');
-    if (request.waktuSelesai > addDays(now.date, RESERVATION_HORIZON_DAYS)) {
-      return fail('Reservasi hanya dapat dibuat paling lama satu tahun ke depan.');
-    }
-    dates = getDateRangeList(request.waktu, request.waktuSelesai);
-    if (dates.length === 0 || dates.length > MAX_MULTI_DAY_RANGE) {
-      return fail(`Reservasi multi-hari maksimal ${MAX_MULTI_DAY_RANGE} hari berturut-turut.`);
-    }
+  const slots: ReservationSlot[] = [];
+  for (const [index, requested] of request.slots.entries()) {
+    const slot = resolveSlot(requested, catalog.buildings, now);
+    if (typeof slot === 'string') return fail(request.slots.length > 1 ? `Jadwal ${index + 1}: ${slot}` : slot);
+    slots.push(slot);
   }
-
-  const start = parseClock(request.jamMulai);
-  const end = parseClock(request.jamSelesai);
-  if (start === null || end === null) return fail('Jam mulai dan jam selesai wajib diisi (format JJ:MM).');
-  if (end <= start) return fail('Jam selesai harus setelah jam mulai.');
-  if (request.waktu === now.date && end <= now.minutes) return fail('Jam reservasi hari ini sudah lewat.');
 
   const textError =
     textFieldError(request.kegiatan, 'Nama kegiatan', MAX_KEGIATAN_LENGTH) ||
@@ -963,17 +1087,15 @@ export function validateReservationRequest(
     return fail('ID kegiatan terkait tidak valid.');
   }
 
-  const building = catalog.buildings.find((candidate) => candidate.id === request.gedungId);
-  if (!building) return fail('Gedung tidak ditemukan di SIMPEL.');
-  const room = findRoom(building, request.ruangan);
-  if (!room) return fail('Ruangan tidak ditemukan di gedung tersebut.');
-  if (lower(room.status) === 'maintenance') {
-    return fail(`Ruangan ${room.nama} sedang dalam perawatan dan tidak dapat dipesan.`);
+  const letters = request.suratFiles ?? (request.suratBase64 ? [{ base64: request.suratBase64 }] : []);
+  if (letters.reduce((bytes, { base64 }) => bytes + dataUrlBytes(base64), 0) > MAX_SURAT_BYTES) {
+    return fail(SURAT_TOO_LARGE);
   }
 
   if (request.equipment.length > MAX_EQUIPMENT_LINES) {
     return fail(`Maksimal ${MAX_EQUIPMENT_LINES} jenis peralatan per reservasi.`);
   }
+  const buildings = [...new Set(slots.map((slot) => slot.building))];
   const seen = new Set<string>();
   const fasilitasTambahan: string[] = [];
   for (const line of request.equipment) {
@@ -982,32 +1104,26 @@ export function validateReservationRequest(
     if (seen.has(key)) return fail(`Peralatan "${line.name}" dipilih lebih dari sekali.`);
     seen.add(key);
 
-    const buildingItem = building.inventarisList.find((item) => lower(item.nama) === key);
-    const globalItem = catalog.equipment.find((item) => lower(item.nama) === key);
-    const catalogItem = buildingItem
-      ? { nama: buildingItem.nama, total: buildingItem.jumlah }
-      : globalItem
-        ? { nama: globalItem.nama, total: globalItem.totalStok }
-        : null;
-    if (!catalogItem) return fail(`Peralatan "${line.name}" tidak ada di katalog SIMPEL.`);
+    // Each slot gets the equipment, so every building has to have it.
+    const items = buildings.map((building) => catalogItem(line.name, building, catalog.equipment));
+    const missing = items.indexOf(null);
+    if (missing >= 0) {
+      return fail(`Peralatan "${line.name}" tidak ada di ${buildings.length > 1 ? buildings[missing].nama : 'katalog SIMPEL'}.`);
+    }
+    const found = items.filter((item) => item !== null);
+    const [{ nama }] = found;
     if (!Number.isInteger(line.qty) || line.qty < 1) {
-      return fail(`Jumlah ${catalogItem.nama} harus bilangan bulat minimal 1.`);
+      return fail(`Jumlah ${nama} harus bilangan bulat minimal 1.`);
     }
-    if (line.qty > catalogItem.total) {
-      return fail(`Jumlah ${catalogItem.nama} melebihi stok SIMPEL (${catalogItem.total}).`);
-    }
-    fasilitasTambahan.push(formatFacility(line.qty, catalogItem.nama));
+    const stock = Math.min(...found.map((item) => item.total));
+    if (line.qty > stock) return fail(`Jumlah ${nama} melebihi stok SIMPEL (${stock}).`);
+    fasilitasTambahan.push(formatFacility(line.qty, nama));
   }
 
   return {
     ok: true,
     value: {
-      building,
-      room,
-      waktu: request.waktu,
-      waktuSelesai: request.waktuSelesai && request.waktuSelesai !== request.waktu ? request.waktuSelesai : undefined,
-      dates,
-      jam: formatJam(request.jamMulai, request.jamSelesai),
+      slots,
       kegiatan: request.kegiatan,
       pemohon: request.pemohon,
       kontak: request.kontak,
@@ -1018,6 +1134,66 @@ export function validateReservationRequest(
       suratFiles: request.suratFiles,
     },
   };
+}
+
+const NUMBER_LIST = new Intl.ListFormat('id-ID');
+
+/** Slot numbers in a sentence: "2", "1 dan 2" or "1, 2, dan 3". */
+export function slotNumbers(numbers: readonly number[]): string {
+  return NUMBER_LIST.format(numbers.map(String));
+}
+
+export interface SlotProblem {
+  /** A full sentence, e.g. "Sudah terpakai jam 08:00 - 10:00 (Rapat Senat)." */
+  text: string;
+  /** The place is free, but not everything asked for can be there. */
+  aboutEquipment: boolean;
+}
+
+/**
+ * What stands in the way of each slot, in the order given; null for a slot that can be booked,
+ * or that the form has not filled in yet. `bookings` holds every date asked for, classes
+ * included. The form and the server share this, so the form shows what the server would refuse.
+ */
+export function slotProblems(
+  slots: readonly (ReservationSlot | null)[],
+  fasilitasTambahan: string[],
+  catalog: { buildings: SimpelBuilding[]; equipment: SimpelEquipment[] },
+  bookings: readonly (BookingSlot & { kegiatan?: string })[],
+): (SlotProblem | null)[] {
+  // Slots at the same hours also use up each other's equipment.
+  const own: BookingSlot[] = slots.flatMap((slot, index) => slot ? [{
+    id: `jadwal-${index}`,
+    status: 'disetujui',
+    waktu: slot.waktu,
+    jam: slot.jam,
+    gedung: slot.building.nama,
+    ruangan: slot.room.nama,
+    fasilitasTambahan,
+  }] : []);
+  return slots.map((slot, index) => {
+    if (!slot) return null;
+    const { building, room, waktu, jam } = slot;
+    const taken = findRoomConflicts([...bookings], { waktu, jam, building, ruangan: room.nama });
+    if (taken.length > 0) {
+      const holders = taken.map((entry) => `${entry.jam} (${entry.kegiatan || 'kegiatan lain'})`).join('; ');
+      const how = taken.every(({ status }) => status === CLASS_STATUS) ? 'Dipakai kuliah' : 'Sudah terpakai';
+      return { text: `${how} jam ${holders}.`, aboutEquipment: false };
+    }
+    const doubled = slots.flatMap((other, position) =>
+      other && position !== index && other.building.id === building.id && other.room.nama === room.nama &&
+      other.waktu === waktu && slotsOverlap(other.jam, jam) ? [position + 1] : []);
+    if (doubled.length > 0) return { text: `Bertumpuk dengan jadwal ${slotNumbers(doubled)}.`, aboutEquipment: false };
+    const missing = fasilitasTambahan
+      .map((line) => parseFacility(line).name)
+      .filter((name) => !catalogItem(name, building, catalog.equipment));
+    if (missing.length > 0) return { text: `${missing.join(', ')} tidak ada di ${building.nama}.`, aboutEquipment: true };
+    const shortages = findEquipmentShortages(
+      { ...catalog, bookings: [...bookings, ...own], waktu, jam, gedung: building.nama, ruangan: room.nama, excludeId: `jadwal-${index}` },
+      fasilitasTambahan,
+    );
+    return shortages.length > 0 ? { text: `Peralatan tidak mencukupi: ${describeShortages(shortages)}.`, aboutEquipment: true } : null;
+  });
 }
 
 export interface ReservationActor {
@@ -1049,40 +1225,46 @@ export function sakuBookingId(nowMillis: number, randomSuffix: string): string {
   return `PJM-S-${nowMillis.toString(36).toUpperCase()}-${randomSuffix.toUpperCase()}`;
 }
 
-/** Group ID connecting all bookings created together in a multi-day reservation. */
+/** Links the bookings of a request with several slots. */
 export function sakuGroupId(nowMillis: number, randomSuffix: string): string {
   return `GRP-S-${nowMillis.toString(36).toUpperCase()}-${randomSuffix.toUpperCase()}`;
 }
 
-/** A normal SIMPEL booking, already approved, plus SAKU's extra fields. */
-export function buildSakuBooking(input: {
-  id: string;
+/** Whether slots in date order are one place at the same hours on consecutive days. */
+function isDailyRun(slots: readonly ReservationSlot[]): boolean {
+  const [first] = slots;
+  return slots.length > 1 && slots.every((slot, index) => index === 0 || (
+    slot.building.id === first.building.id && slot.room.nama === first.room.nama && slot.jam === first.jam &&
+    slot.waktu === addDays(slots[index - 1].waktu, 1)
+  ));
+}
+
+/** One booking per slot, in date order: normal SIMPEL bookings, already approved, plus SAKU's extra fields. */
+export function buildSakuBookings(input: {
+  /** One per slot. */
+  ids: readonly string[];
+  groupId: string;
   reservation: ValidatedReservation;
   actor: ReservationActor;
   nowIso: string;
   today: string;
-  waktu?: string;
-  kegiatan?: string;
-  group?: {
-    id: string;
-    dates: string[];
-    index: number;
-    total: number;
-  };
-}): SimpelBooking {
-  const { reservation, actor } = input;
-  return withoutUndefined<SimpelBooking>({
-    id: input.id,
+}): SimpelBooking[] {
+  const { ids, reservation, actor } = input;
+  const slots = [...reservation.slots].sort(byDateAndHours);
+  const total = slots.length;
+  const daily = isDailyRun(slots);
+  return slots.map((slot, position) => withoutUndefined<SimpelBooking>({
+    id: ids[position],
     pemohon: reservation.pemohon,
     // An existing SIMPEL type, so SIMPEL's pages need no change. Staff requests
     // use it too, and they skip the student (BAK) review as this does.
     tipePemohon: 'tu',
     kontak: reservation.kontak,
-    gedung: reservation.building.nama,
-    ruangan: reservation.room.nama,
-    waktu: input.waktu || reservation.waktu,
-    jam: reservation.jam,
-    kegiatan: input.kegiatan || reservation.kegiatan,
+    gedung: slot.building.nama,
+    ruangan: slot.room.nama,
+    waktu: slot.waktu,
+    jam: slot.jam,
+    kegiatan: daily ? `${reservation.kegiatan} (Hari ${position + 1}/${total})` : reservation.kegiatan,
     status: 'disetujui',
     fasilitasTambahan: reservation.fasilitasTambahan,
     tanggalDibuat: input.today,
@@ -1094,14 +1276,17 @@ export function buildSakuBooking(input: {
     sakuEventId: reservation.sakuEventId,
     autoApproved: true,
     createdAt: input.nowIso,
-    sakuGroupId: input.group?.id,
-    sakuGroupDates: input.group?.dates,
-    sakuGroupIndex: input.group?.index,
-    sakuGroupTotal: input.group?.total,
+    ...(total > 1 ? { sakuGroupId: input.groupId, sakuGroupIndex: position + 1, sakuGroupTotal: total } : {}),
+    sakuGroupDates: daily ? slots.map(({ waktu }) => waktu) : undefined,
     suratName: reservation.suratName || undefined,
-    suratBase64: reservation.suratBase64 || undefined,
-    suratFiles: reservation.suratFiles && reservation.suratFiles.length > 0 ? reservation.suratFiles : undefined,
-  });
+    // Firestore allows 1 MiB per booking and 10 MiB per write, so the letter is stored once.
+    ...(position === 0 ? {
+      suratBase64: reservation.suratBase64 || undefined,
+      suratFiles: reservation.suratFiles && reservation.suratFiles.length > 1
+        ? reservation.suratFiles.map((file, index) => (index === 0 ? { name: file.name } : file))
+        : undefined,
+    } : { suratBookingId: reservation.suratBase64 ? ids[0] : undefined }),
+  }));
 }
 
 // ─── Lifecycle ──────────────────────────────────────────────────────────────
@@ -1272,10 +1457,8 @@ export interface ReservationView {
   ownerUid: string | null;
   ownerName: string | null;
   allowedActions: ReservationAction[];
-  groupId: string | null;
-  groupDates: string[] | null;
-  groupIndex: number | null;
-  groupTotal: number | null;
+  /** "jadwal 2/4", see `slotCaption`. */
+  slotCaption: string;
   isOwner: boolean;
   suratName: string | null;
   hasSurat: boolean;
@@ -1313,15 +1496,20 @@ export function toReservationView(
     ownerUid: booking.sakuUid ?? null,
     ownerName: booking.sakuDisplayName ?? null,
     allowedActions: canAct ? allowedReservationActions(booking, today) : [],
-    groupId: booking.sakuGroupId ?? null,
-    groupDates: booking.sakuGroupDates ?? null,
-    groupIndex: booking.sakuGroupIndex ?? null,
-    groupTotal: booking.sakuGroupTotal ?? null,
+    slotCaption: slotCaption(booking),
     isOwner: viewerUid ? isOwner : true,
     suratName: letter?.suratName ?? null,
     hasSurat: Boolean(letter?.suratName || letter?.suratBase64 || letter?.suratFiles?.length),
     suratCount: letter?.suratFiles?.length || (letter?.suratName || letter?.suratBase64 ? 1 : 0),
   };
+}
+
+/** A reservation in the list, with what only the whole list and the catalog can tell. */
+export interface ListedReservation extends ReservationView {
+  /** Shared by the slots of one request, see `requestIds`. */
+  requestId: string;
+  /** Where on campus the building stands; '' when SIMPEL does not say. */
+  lokasi: string;
 }
 
 /** Another booking on the chosen date: enough to show the room's schedule and count stock. */
@@ -1444,44 +1632,67 @@ export function buildSimpelNotification(
   };
 }
 
-export function bookingDetails(booking: SimpelBooking) {
-  const items = [
-    { label: 'Nomor PJM', value: booking.id },
-    { label: 'Nama Pemohon', value: booking.pemohon },
-    { label: 'Kontak', value: booking.kontak },
-    { label: 'Gedung & Ruangan', value: `${booking.gedung} - ${booking.ruangan}` },
-    { label: 'Tanggal & Jam', value: `${booking.waktu} (${booking.jam} WIB)` },
-    { label: 'Nama Kegiatan', value: booking.kegiatan },
-    { label: 'Peralatan Tambahan', value: booking.fasilitasTambahan.join(', ') || 'Tidak ada' },
-  ];
-  if (booking.sakuGroupTotal && booking.sakuGroupTotal > 1) {
-    items.push({
-      label: 'Rangkaian Multi-Hari',
-      value: `Hari ke-${booking.sakuGroupIndex || 1} dari ${booking.sakuGroupTotal} hari (${booking.sakuGroupDates?.join(', ') || '-'})`,
-    });
-  }
-  return items;
+// A notice can be about several slots of one request; everyone then gets one that lists them all.
+
+/** "PJM-1", or "PJM-1 (+ 2 jadwal lainnya)". */
+export function bookingNumbers(bookings: readonly SimpelBooking[]): string {
+  return bookings[0].id + (bookings.length > 1 ? ` (+ ${bookings.length - 1} jadwal lainnya)` : '');
 }
 
-export function reservationCreatedNotifications(booking: SimpelBooking): NotificationDraft[] {
-  const details = bookingDetails(booking);
+/** What several slots are for. Each day of an event on consecutive days is named "Pelatihan (Hari 1/3)"; together they are "Pelatihan". */
+export function activityName(bookings: readonly Pick<SimpelBooking, 'kegiatan'>[]): string {
+  const [{ kegiatan }] = bookings;
+  return bookings.length > 1 ? kegiatan.replace(/ \(Hari \d+\/\d+\)$/, '') : kegiatan;
+}
+
+export function bookingDetails(bookings: readonly SimpelBooking[]) {
+  const [first] = bookings;
+  const several = bookings.length > 1;
+  const equipmentOf = (booking: SimpelBooking) => booking.fasilitasTambahan.join(', ') || 'Tidak ada';
+  // A revision can change the equipment of one slot only.
+  const sameEquipment = bookings.every((booking) => equipmentOf(booking) === equipmentOf(first));
+  const place = (booking: SimpelBooking) => `${booking.gedung} - ${booking.ruangan}`;
+  const time = (booking: SimpelBooking) => `${booking.waktu} (${booking.jam} WIB)`;
+  return [
+    { label: 'Nomor PJM', value: bookingNumbers(bookings) },
+    { label: 'Nama Pemohon', value: first.pemohon },
+    { label: 'Kontak', value: first.kontak },
+    ...(several
+      ? bookings.map((booking, index) => ({
+        // The slot's own number in its request, also when only some of the slots are decided.
+        label: `Jadwal ${booking.sakuGroupIndex || index + 1}`,
+        value: `${time(booking)}, ${place(booking)}${sameEquipment ? '' : `. Peralatan: ${equipmentOf(booking)}`}`,
+      }))
+      : [
+        { label: 'Gedung & Ruangan', value: place(first) },
+        { label: 'Tanggal & Jam', value: time(first) },
+      ]),
+    { label: 'Nama Kegiatan', value: activityName(bookings) },
+    ...(sameEquipment ? [{ label: 'Peralatan Tambahan', value: equipmentOf(first) }] : []),
+    ...(!several && slotCaption(first) ? [{ label: 'Bagian Pengajuan', value: slotCaption(first) }] : []),
+  ];
+}
+
+export function reservationCreatedNotifications(bookings: readonly SimpelBooking[]): NotificationDraft[] {
+  const details = bookingDetails(bookings);
+  const numbers = bookingNumbers(bookings);
   return [
     {
       to: SIMPEL_FIELD_STAFF_EMAIL,
-      subject: `[SIMPEL] Penugasan Serah Terima: Reservasi SAKU ${booking.id}`,
+      subject: `[SIMPEL] Penugasan Serah Terima: Reservasi SAKU ${numbers}`,
       bodyHtml: buildSimpelEmailHtml(
         'Penugasan Serah Terima Fasilitas Baru',
-        `Yth. Pekarya / PJ Fasilitas, reservasi ${booking.id} dari aplikasi SAKU otomatis disetujui karena ruangan dan peralatan tersedia pada jam tersebut. Silakan siapkan ruangan dan lakukan serah terima kepada pemohon pada hari pelaksanaan.`,
+        `Yth. Pekarya / PJ Fasilitas, reservasi ${numbers} dari aplikasi SAKU otomatis disetujui karena ruangan dan peralatan tersedia pada jam tersebut. Silakan siapkan ruangan dan lakukan serah terima kepada pemohon pada hari pelaksanaan.`,
         details,
         "Buka menu 'Penyerahan Fasilitas' untuk mencatat serah terima.",
       ),
     },
     {
       to: SIMPEL_BIRO_UMUM_EMAIL,
-      subject: `[SIMPEL] Info: Reservasi SAKU ${booking.id} Terjadwal Otomatis`,
+      subject: `[SIMPEL] Info: Reservasi SAKU ${numbers} Terjadwal Otomatis`,
       bodyHtml: buildSimpelEmailHtml(
         'Reservasi Otomatis dari SAKU',
-        `Yth. Tim Biro Umum, ${booking.pemohon} membuat reservasi melalui aplikasi SAKU. Reservasi ini langsung terjadwal karena ruangan dan peralatan tersedia pada jam tersebut.`,
+        `Yth. Tim Biro Umum, ${bookings[0].pemohon} membuat reservasi melalui aplikasi SAKU. Reservasi ini langsung terjadwal karena ruangan dan peralatan tersedia pada jam tersebut.`,
         details,
         "Jika reservasi ini perlu dibatalkan, buka menu 'Persetujuan Peminjaman' dan klik 'Batalkan' sebelum serah terima dimulai.",
       ),
@@ -1489,19 +1700,22 @@ export function reservationCreatedNotifications(booking: SimpelBooking): Notific
   ];
 }
 
+/** `bookings`: the slots the action changed. Only a cancellation can cover several. */
 export function reservationActionNotifications(
-  booking: SimpelBooking,
+  bookings: readonly SimpelBooking[],
   action: ReservationAction,
 ): NotificationDraft[] {
-  const details = bookingDetails(booking);
+  const [booking] = bookings;
+  const details = bookingDetails(bookings);
+  const numbers = bookingNumbers(bookings);
   switch (action) {
     case 'cancel':
       return [SIMPEL_FIELD_STAFF_EMAIL, SIMPEL_BIRO_UMUM_EMAIL].map((to) => ({
         to,
-        subject: `[SIMPEL] Reservasi SAKU ${booking.id} Dibatalkan`,
+        subject: `[SIMPEL] Reservasi SAKU ${numbers} Dibatalkan`,
         bodyHtml: buildSimpelEmailHtml(
           'Reservasi Dibatalkan dari SAKU',
-          `Reservasi ${booking.id} untuk kegiatan "${booking.kegiatan}" dibatalkan melalui aplikasi SAKU, sehingga ruangan kembali tersedia dan serah terima tidak perlu disiapkan.`,
+          `Reservasi ${numbers} untuk kegiatan "${activityName(bookings)}" dibatalkan melalui aplikasi SAKU, sehingga ruangan kembali tersedia dan serah terima tidak perlu disiapkan.`,
           [...details, { label: 'Keterangan', value: booking.alasanPenolakan || '-' }],
         ),
       }));

@@ -4,11 +4,12 @@ import { canReserveVenues, VENUE_RESERVATION_ROLES } from './payroll/roles';
 import {
   addDays,
   allowedReservationActions,
-  buildSakuBooking,
+  buildSakuBookings,
   buildSimpelEmailHtml,
   buildVenuePhotos,
   buildSimpelNotification,
   canPerformReservationAction,
+  dataUrlBytes,
   equipmentAvailability,
   findEquipmentShortages,
   findRoomConflicts,
@@ -19,13 +20,17 @@ import {
   isValidDateString,
   isVenueReservationPath,
   jakartaNow,
-  MAX_MULTI_DAY_RANGE,
+  MAX_RESERVATION_SLOTS,
+  MAX_SURAT_BYTES,
   normalizeSimpelBooking,
   parseClock,
   parseFacility,
   parseJam,
   parseReservationRequest,
   pickVenuePhoto,
+  requestIds,
+  requestSlots,
+  reservationActionNotifications,
   reservationActionPatch,
   reservationActionRefusal,
   reservationCreatedNotifications,
@@ -33,11 +38,15 @@ import {
   resolveVenuePhoto,
   sakuBookingId,
   sakuGroupId,
+  slotCaption,
+  slotProblems,
   slotsOverlap,
+  SURAT_TOO_LARGE,
   toReservationView,
   validateReservationRequest,
   type AvailabilityContext,
   type BookingSlot,
+  type ReservationSlotRequest,
   type SimpelBuilding,
   type SimpelEquipment,
   type VenueReservationRequest,
@@ -124,13 +133,21 @@ function context(bookings: BookingSlot[], overrides: Partial<AvailabilityContext
   };
 }
 
-function request(overrides: Partial<VenueReservationRequest> = {}): VenueReservationRequest {
+const COURT: ReservationSlotRequest = {
+  gedungId: 'GDG-01',
+  ruangan: 'Lapangan Utama Futsal & Badminton',
+  waktu: '2026-10-01',
+  jamMulai: '13:00',
+  jamSelesai: '15:00',
+};
+
+/** One slot per entry after the first argument; whatever an entry leaves out comes from COURT. */
+function request(
+  overrides: Partial<VenueReservationRequest> = {},
+  ...slots: Partial<ReservationSlotRequest>[]
+): VenueReservationRequest {
   return {
-    gedungId: 'GDG-01',
-    ruangan: 'Lapangan Utama Futsal & Badminton',
-    waktu: '2026-10-01',
-    jamMulai: '13:00',
-    jamSelesai: '15:00',
+    slots: (slots.length > 0 ? slots : [{}]).map((slot) => ({ ...COURT, ...slot })),
     kegiatan: 'Rapat Koordinasi Loyalis',
     pemohon: 'SatKer Loyalis',
     kontak: '0812-3456-7890',
@@ -140,6 +157,26 @@ function request(overrides: Partial<VenueReservationRequest> = {}): VenueReserva
 }
 
 const NOW = { date: '2026-09-19', minutes: 10 * 60 };
+const SEMINAR = { gedungId: 'GDG-03', ruangan: 'Ruang Seminar GKB 301' };
+const CHAIRS = 'Kursi Lipat Plastik (Chitose)';
+const CATALOG = { buildings: BUILDINGS, equipment: EQUIPMENT };
+
+function valid(input: VenueReservationRequest) {
+  const result = validateReservationRequest(input, CATALOG, NOW);
+  assert.ok(result.ok, result.ok ? '' : result.error);
+  return result.value;
+}
+
+/** The bookings a request turns into, numbered PJM-S-1, PJM-S-2, … */
+const booked = (input: VenueReservationRequest) =>
+  buildSakuBookings({
+    ids: input.slots.map((_, index) => `PJM-S-${index + 1}`),
+    groupId: 'GRP-S-1',
+    reservation: valid(input),
+    actor: { uid: 'uid-1', role: 'satker_head_loyalis', email: null, displayName: 'SatKer Loyalis' },
+    nowIso: '2026-09-19T03:00:00.000Z',
+    today: '2026-09-19',
+  });
 
 test('only Super Admin and Kepala SatKer Loyalis may reserve venues', () => {
   assert.deepEqual([...VENUE_RESERVATION_ROLES], ['super_admin', 'satker_head_loyalis']);
@@ -319,33 +356,35 @@ test('a valid request becomes canonical SIMPEL values', () => {
   );
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.equal(result.value.jam, '13:00 - 15:00');
-  assert.equal(result.value.building.id, 'GDG-01');
+  assert.deepEqual(
+    result.value.slots.map(({ building, room, waktu, jam }) => [building.id, room.nama, waktu, jam]),
+    [['GDG-01', 'Lapangan Utama Futsal & Badminton', '2026-10-01', '13:00 - 15:00']],
+  );
   assert.deepEqual(result.value.fasilitasTambahan, ['2x Mic Wireless Shure SM58 Duo Set', '1x Sound System Portable 2000W']);
 });
 
 test('invalid requests are refused with a reason', () => {
   const catalog = { buildings: BUILDINGS, equipment: EQUIPMENT };
-  const refused = (overrides: Partial<VenueReservationRequest>, now = NOW) => {
-    const result = validateReservationRequest(request(overrides), catalog, now);
-    assert.equal(result.ok, false, JSON.stringify(overrides));
+  const refused = (overrides: Partial<VenueReservationRequest>, ...slots: Partial<ReservationSlotRequest>[]) => {
+    const result = validateReservationRequest(request(overrides, ...slots), catalog, NOW);
+    assert.equal(result.ok, false, JSON.stringify([overrides, slots]));
     return result.ok ? '' : result.error;
   };
 
-  assert.match(refused({ waktu: '2026-09-18' }), /sudah lewat/);
-  assert.match(refused({ waktu: '2027-12-01' }), /satu tahun/);
-  assert.match(refused({ waktu: '2026-02-30' }), /tidak valid/);
-  assert.match(refused({ jamMulai: '15:00', jamSelesai: '13:00' }), /setelah jam mulai/);
-  assert.match(refused({ jamMulai: '9', jamSelesai: '10:00' }), /format JJ:MM/);
-  assert.match(refused({ waktu: '2026-09-19', jamMulai: '08:00', jamSelesai: '09:30' }), /hari ini sudah lewat/);
+  assert.match(refused({}, { waktu: '2026-09-18' }), /sudah lewat/);
+  assert.match(refused({}, { waktu: '2027-12-01' }), /satu tahun/);
+  assert.match(refused({}, { waktu: '2026-02-30' }), /tidak valid/);
+  assert.match(refused({}, { jamMulai: '15:00', jamSelesai: '13:00' }), /setelah jam mulai/);
+  assert.match(refused({}, { jamMulai: '9', jamSelesai: '10:00' }), /format JJ:MM/);
+  assert.match(refused({}, { waktu: '2026-09-19', jamMulai: '08:00', jamSelesai: '09:30' }), /hari ini sudah lewat/);
   assert.match(refused({ kegiatan: '' }), /wajib diisi/);
   assert.match(refused({ kegiatan: '<img src=x onerror=alert(1)>' }), /tanda < atau >/);
   assert.match(refused({ kegiatan: 'x'.repeat(151) }), /maksimal 150/);
   assert.match(refused({ kontak: '123' }), /tidak valid/);
   assert.match(refused({ kontak: '0812abc34567' }), /tidak valid/);
-  assert.match(refused({ gedungId: 'GDG-99' }), /Gedung tidak ditemukan/);
-  assert.match(refused({ ruangan: 'Ruang Rahasia' }), /Ruangan tidak ditemukan/);
-  assert.match(refused({ ruangan: 'Ruang Media & Sekretariat' }), /perawatan/);
+  assert.match(refused({}, { gedungId: 'GDG-99' }), /Gedung tidak ditemukan/);
+  assert.match(refused({}, { ruangan: 'Ruang Rahasia' }), /Ruangan tidak ditemukan/);
+  assert.match(refused({}, { ruangan: 'Ruang Media & Sekretariat' }), /perawatan/);
   assert.match(refused({ equipment: [{ name: 'Helikopter', qty: 1 }] }), /tidak ada di katalog/);
   assert.match(
     refused({ equipment: [{ name: 'Mic Wireless Shure SM58 Duo Set', qty: 1 }, { name: 'MIC WIRELESS SHURE SM58 DUO SET', qty: 1 }] }),
@@ -355,11 +394,27 @@ test('invalid requests are refused with a reason', () => {
   assert.match(refused({ equipment: [{ name: 'Mic Wireless Shure SM58 Duo Set', qty: 1.5 }] }), /minimal 1/);
   assert.match(refused({ equipment: [{ name: 'Mic Wireless Shure SM58 Duo Set', qty: 11 }] }), /melebihi stok/);
   assert.match(refused({ sakuEventId: 'bad id!' }), /ID kegiatan/);
+
+  // With several slots, the reason names the one it is about.
+  assert.match(refused({}, {}, { ruangan: 'Ruang Rahasia' }), /^Jadwal 2: Ruangan tidak ditemukan/);
+  assert.match(refused({ slots: [] }), /Pilih tempat dan waktu/);
+  assert.match(refused({}, ...Array.from({ length: MAX_RESERVATION_SLOTS + 1 }, (_, index) => ({ waktu: addDays('2026-10-01', index) }))), /Maksimal 30 jadwal/);
+});
+
+test('equipment is for every slot, so each building needs it and the smallest stock counts', () => {
+  const refused = (equipment: VenueReservationRequest['equipment']) => {
+    const result = validateReservationRequest(request({ equipment }, {}, SEMINAR), CATALOG, NOW);
+    return result.ok ? '' : result.error;
+  };
+  assert.match(refused([{ name: 'Sound System Portable 2000W', qty: 1 }]), /tidak ada di Gedung Kuliah Bersama A/);
+  // 500 chairs belong to the first building; the second borrows from the 1,200 of the campus.
+  assert.equal(refused([{ name: CHAIRS, qty: 500 }]), '');
+  assert.match(refused([{ name: CHAIRS, qty: 501 }]), /melebihi stok SIMPEL \(500\)/);
 });
 
 test("today is allowed while the event hasn't ended", () => {
   const result = validateReservationRequest(
-    request({ waktu: '2026-09-19', jamMulai: '09:00', jamSelesai: '12:00' }),
+    request({}, { waktu: '2026-09-19', jamMulai: '09:00', jamSelesai: '12:00' }),
     { buildings: BUILDINGS, equipment: EQUIPMENT },
     NOW,
   );
@@ -368,35 +423,40 @@ test("today is allowed while the event hasn't ended", () => {
 
 test('untrusted bodies are coerced before validation', () => {
   const parsed = parseReservationRequest({
-    gedungId: ' GDG-01 ',
-    waktu: 20261001,
+    slots: [{ gedungId: ' GDG-01 ', waktu: 20261001 }, 'junk'],
     equipment: [{ name: ' Gawang ', qty: '3' }, 'junk'],
   });
-  assert.equal(parsed.gedungId, 'GDG-01');
-  assert.equal(parsed.waktu, '');
+  const blank = { gedungId: '', ruangan: '', waktu: '', jamMulai: '', jamSelesai: '' };
+  assert.deepEqual(parsed.slots, [{ ...blank, gedungId: 'GDG-01' }, blank]);
   assert.deepEqual(parsed.equipment[0], { name: 'Gawang', qty: 3 });
   assert.equal(parsed.equipment[1].name, '');
   assert.deepEqual(parseReservationRequest(null).equipment, []);
 });
 
-test('a SAKU booking is a plain approved SIMPEL booking with extra fields', () => {
-  const validated = validateReservationRequest(
-    request({ equipment: [{ name: 'Mic Wireless Shure SM58 Duo Set', qty: 2 }] }),
-    { buildings: BUILDINGS, equipment: EQUIPMENT },
-    NOW,
-  );
-  assert.equal(validated.ok, true);
-  if (!validated.ok) return;
+test('a form opened before requests had several slots still books its place and range of days', () => {
+  const old = { ...COURT, kegiatan: 'Pekan Olahraga', pemohon: 'SatKer Loyalis', kontak: '0812-3456-7890', equipment: [] };
+  assert.deepEqual(parseReservationRequest(old).slots, [COURT]);
+  const days = parseReservationRequest({ ...old, waktuSelesai: '2026-10-03' });
+  assert.deepEqual(days.slots.map((slot) => slot.waktu), ['2026-10-01', '2026-10-02', '2026-10-03']);
+  assert.equal(validateReservationRequest(days, CATALOG, NOW).ok, true);
+  for (const waktuSelesai of ['2026-09-30', '2026-10-20', 'junk']) {
+    const result = validateReservationRequest(parseReservationRequest({ ...old, waktuSelesai }), CATALOG, NOW);
+    assert.equal(result.ok, false, `until ${waktuSelesai}`);
+  }
+});
 
-  const booking = buildSakuBooking({
-    id: 'PJM-S-TEST-ABC123',
-    reservation: validated.value,
+test('a SAKU booking is a plain approved SIMPEL booking with extra fields', () => {
+  const [booking, ...others] = buildSakuBookings({
+    ids: ['PJM-S-TEST-ABC123'],
+    groupId: 'GRP-S-1',
+    reservation: valid(request({ equipment: [{ name: 'Mic Wireless Shure SM58 Duo Set', qty: 2 }] })),
     actor: { uid: 'uid-1', role: 'satker_head_loyalis', email: null, displayName: '' },
     nowIso: '2026-09-19T03:00:00.000Z',
     today: '2026-09-19',
   });
+  assert.deepEqual(others, []);
 
-  // Pinned: the fields and values SIMPEL's pages read.
+  // Pinned: the fields and values SIMPEL's pages read. A reservation for one slot has no group.
   assert.deepEqual(booking, {
     id: 'PJM-S-TEST-ABC123',
     pemohon: 'SatKer Loyalis',
@@ -698,9 +758,35 @@ test('a new reservation notifies Pekarya and Biro Umum', () => {
     status: 'disetujui',
   });
   assert.deepEqual(
-    reservationCreatedNotifications(booking).map((draft) => draft.to),
+    reservationCreatedNotifications([booking]).map((draft) => draft.to),
     ['maintenance@unipdu.ac.id', 'biroumum@unipdu.ac.id'],
   );
+});
+
+test('a notice about several slots lists each place and time, once per inbox', () => {
+  const bookings = booked(request({ kegiatan: 'Pekan Olahraga' }, {}, { ...SEMINAR, waktu: '2026-10-03', jamMulai: '08:00', jamSelesai: '09:00' }));
+  const [pekarya, biroUmum, ...others] = reservationCreatedNotifications(bookings);
+  assert.deepEqual(others, []);
+  for (const draft of [pekarya, biroUmum]) {
+    assert.match(draft.subject, /PJM-S-1 \(\+ 1 jadwal lainnya\)/);
+    assert.match(draft.bodyHtml, /2026-10-01 \(13:00 - 15:00 WIB\), GOR Unipdu/);
+    assert.match(draft.bodyHtml, /2026-10-03 \(08:00 - 09:00 WIB\), Gedung Kuliah Bersama A - Ruang Seminar GKB 301/);
+  }
+
+  // One of them: the notice says which part of the request it is.
+  const [single] = reservationActionNotifications([bookings[1]], 'cancel');
+  assert.match(single.bodyHtml, /jadwal 2\/2/);
+  assert.doesNotMatch(single.bodyHtml, /2026-10-01/);
+
+  // Some of them: each keeps the number it has in the request, the one shown in every list.
+  const three = booked(request({}, {}, { ...SEMINAR, waktu: '2026-10-03' }, { ...SEMINAR, waktu: '2026-10-05' }));
+  const [some] = reservationActionNotifications([three[0], three[2]], 'cancel');
+  assert.deepEqual(some.bodyHtml.match(/Jadwal \d/g), ['Jadwal 1', 'Jadwal 3']);
+
+  // Days of one event carry their number in the name; together they are the event.
+  const days = booked(request({ kegiatan: 'Pelatihan' }, {}, { waktu: '2026-10-02' }));
+  assert.match(reservationActionNotifications(days, 'cancel')[0].bodyHtml, /kegiatan &quot;Pelatihan&quot;/);
+  assert.match(reservationActionNotifications([days[0]], 'cancel')[0].bodyHtml, /kegiatan &quot;Pelatihan \(Hari 1\/2\)&quot;/);
 });
 
 test('getDateRangeList generates chronological dates within limits', () => {
@@ -735,101 +821,116 @@ test('getDateRangeList generates chronological dates within limits', () => {
   assert.equal(getDateRangeList('2026-10-01', '2026-10-14').length, 14); // 14 days -> valid
 });
 
-test('validateReservationRequest supports multi-day date range', () => {
-  const catalog = { buildings: BUILDINGS, equipment: EQUIPMENT };
-  const baseReq = request({
-    waktu: '2026-10-01',
-    waktuSelesai: '2026-10-03',
-    jamMulai: '08:00',
-    jamSelesai: '12:00',
-    kegiatan: 'Pekan Olahraga Mahasiswa',
-  });
-
-  const validation = validateReservationRequest(baseReq, catalog, NOW);
-  assert.equal(validation.ok, true);
-  if (validation.ok) {
-    assert.deepEqual(validation.value.dates, ['2026-10-01', '2026-10-02', '2026-10-03']);
-    assert.equal(validation.value.waktuSelesai, '2026-10-03');
-  }
-
-  // Range reversed
-  const reversed = validateReservationRequest(
-    request({ ...baseReq, waktuSelesai: '2026-09-30' }),
-    catalog,
-    NOW,
+test('a request for several places and dates becomes one booking per slot, in date order', () => {
+  const bookings = booked(request(
+    { kegiatan: 'Dies Natalis', suratName: 'SK.pdf', suratBase64: 'data:application/pdf;base64,AA' },
+    { ...SEMINAR, waktu: '2026-10-05', jamMulai: '08:00', jamSelesai: '12:00' },
+    { waktu: '2026-10-01' },
+    { ...SEMINAR, waktu: '2026-10-01', jamMulai: '08:00', jamSelesai: '10:00' },
+  ));
+  assert.deepEqual(
+    bookings.map(({ id, ruangan, waktu, jam }) => [id, ruangan, waktu, jam]),
+    [
+      ['PJM-S-1', 'Ruang Seminar GKB 301', '2026-10-01', '08:00 - 10:00'],
+      ['PJM-S-2', 'Lapangan Utama Futsal & Badminton', '2026-10-01', '13:00 - 15:00'],
+      ['PJM-S-3', 'Ruang Seminar GKB 301', '2026-10-05', '08:00 - 12:00'],
+    ],
   );
-  assert.equal(reversed.ok, false);
-  if (!reversed.ok) {
-    assert.match(reversed.error, /Tanggal selesai harus sama atau setelah tanggal mulai/);
-  }
+  assert.deepEqual(bookings.map((booking) => [booking.sakuGroupId, booking.sakuGroupIndex, booking.sakuGroupTotal]), [
+    ['GRP-S-1', 1, 3], ['GRP-S-1', 2, 3], ['GRP-S-1', 3, 3],
+  ]);
+  assert.deepEqual(bookings.map(slotCaption), ['jadwal 1/3', 'jadwal 2/3', 'jadwal 3/3']);
+  assert.ok(bookings.every((booking) => booking.kegiatan === 'Dies Natalis' && !('sakuGroupDates' in booking)));
 
-  // Range exceeds limit
-  const tooLong = validateReservationRequest(
-    request({ ...baseReq, waktuSelesai: '2026-10-20' }),
-    catalog,
-    NOW,
-  );
-  assert.equal(tooLong.ok, false);
-  if (!tooLong.ok) {
-    assert.match(tooLong.error, /Reservasi multi-hari maksimal 14 hari/);
-  }
+  // The letter is stored once; the other slots lead to it.
+  assert.deepEqual(bookings.map((booking) => booking.suratName), ['SK.pdf', 'SK.pdf', 'SK.pdf']);
+  assert.deepEqual(bookings.map((booking) => Boolean(booking.suratBase64)), [true, false, false]);
+  assert.deepEqual(bookings.map((booking) => booking.suratBookingId), [undefined, 'PJM-S-1', 'PJM-S-1']);
+  assert.ok(bookings.every((booking) => Object.values(booking).every((value) => value !== undefined)), 'Firestore rejects undefined');
 });
 
-test('buildSakuBooking supports multi-day series metadata', () => {
-  const catalog = { buildings: BUILDINGS, equipment: EQUIPMENT };
-  const baseReq = request({
-    waktu: '2026-10-01',
-    waktuSelesai: '2026-10-03',
-    jamMulai: '08:00',
-    jamSelesai: '12:00',
-    kegiatan: 'Pelatihan Multi-Hari',
-  });
-  const validation = validateReservationRequest(baseReq, catalog, NOW);
-  assert.equal(validation.ok, true);
-  if (!validation.ok) return;
+test('only consecutive days in one room at the same hours are one event of several days', () => {
+  const days = booked(request({ kegiatan: 'Pelatihan' }, {}, { waktu: '2026-10-02' }, { waktu: '2026-10-03' }));
+  const [, second] = days;
+  assert.equal(second.kegiatan, 'Pelatihan (Hari 2/3)');
+  assert.deepEqual(second.sakuGroupDates, ['2026-10-01', '2026-10-02', '2026-10-03']);
+  assert.equal(slotCaption(second), 'hari 2/3');
 
-  const dates = validation.value.dates;
-  const groupId = sakuGroupId(1789900000000, 'abc');
-
-  const bookingDay2 = buildSakuBooking({
-    id: 'PJM-S-2',
-    reservation: validation.value,
-    actor: { uid: 'uid-123', role: 'satker_head_loyalis', email: null, displayName: 'SatKer Loyalis' },
-    nowIso: '2026-09-19T03:00:00.000Z',
-    today: '2026-09-19',
-    waktu: '2026-10-02',
-    kegiatan: 'Pelatihan Multi-Hari (Hari 2/3)',
-    group: {
-      id: groupId,
-      dates,
-      index: 2,
-      total: 3,
-    },
-  });
-
-  assert.equal(bookingDay2.id, 'PJM-S-2');
-  assert.equal(bookingDay2.waktu, '2026-10-02');
-  assert.equal(bookingDay2.kegiatan, 'Pelatihan Multi-Hari (Hari 2/3)');
-  assert.equal(bookingDay2.sakuGroupId, groupId);
-  assert.deepEqual(bookingDay2.sakuGroupDates, dates);
-  assert.equal(bookingDay2.sakuGroupIndex, 2);
-  assert.equal(bookingDay2.sakuGroupTotal, 3);
-
-  // Normalize preserves group fields
-  const normalized = normalizeSimpelBooking('PJM-S-2', bookingDay2);
-  assert.equal(normalized.sakuGroupId, groupId);
-  assert.deepEqual(normalized.sakuGroupDates, dates);
-  assert.equal(normalized.sakuGroupIndex, 2);
-  assert.equal(normalized.sakuGroupTotal, 3);
-
-  // toReservationView maps group fields
-  const view = toReservationView(normalized, 'satker_head_loyalis', 'uid-123', NOW.date);
-  assert.equal(view.groupId, groupId);
-  assert.deepEqual(view.groupDates, dates);
-  assert.equal(view.groupIndex, 2);
-  assert.equal(view.groupTotal, 3);
+  // What is stored survives a read, and reaches the page.
+  const read = normalizeSimpelBooking(second.id, second);
+  assert.deepEqual(
+    [read.sakuGroupId, read.sakuGroupDates, read.sakuGroupIndex, read.sakuGroupTotal],
+    [second.sakuGroupId, second.sakuGroupDates, 2, 3],
+  );
+  const view = toReservationView(read, 'satker_head_loyalis', 'uid-1', NOW.date);
+  assert.equal(view.slotCaption, 'hari 2/3');
   assert.equal(view.isOwner, true);
   assert.ok(view.allowedActions.includes('cancel'));
+
+  const separate: [string, Partial<ReservationSlotRequest>][] = [
+    ['a day in between', { waktu: '2026-10-03' }],
+    ['other hours', { waktu: '2026-10-02', jamMulai: '14:00' }],
+    ['another room', { ...SEMINAR, waktu: '2026-10-02' }],
+    ['the same day', { jamMulai: '16:00', jamSelesai: '17:00' }],
+  ];
+  for (const [why, slot] of separate) {
+    const bookings = booked(request({ kegiatan: 'Pelatihan' }, {}, slot));
+    assert.ok(bookings.every((booking) => booking.kegiatan === 'Pelatihan' && !booking.sakuGroupDates), why);
+  }
+  assert.match(sakuGroupId(Date.UTC(2026, 8, 19), 'a1b2c3'), /^GRP-S-[0-9A-Z]+-A1B2C3$/);
+});
+
+test('each slot is checked against bookings, classes and the other slots of the request', () => {
+  const problems = (slots: Partial<ReservationSlotRequest>[], bookings: (BookingSlot & { kegiatan?: string })[] = [], equipment: string[] = []) =>
+    slotProblems(valid(request({}, ...slots)).slots, equipment, CATALOG, bookings).map((problem) => problem?.text ?? null);
+
+  const seminar = slot({ jam: '14:00 - 16:00' });
+  assert.deepEqual(problems([{}, { waktu: '2026-10-02' }, SEMINAR], [{ ...seminar, kegiatan: 'Rapat Senat' }]), [
+    'Sudah terpakai jam 14:00 - 16:00 (Rapat Senat).', null, null,
+  ]);
+  assert.deepEqual(problems([{}], [{ ...seminar, status: 'kelas', kegiatan: 'Kuliah Statistika' }]), [
+    'Dipakai kuliah jam 14:00 - 16:00 (Kuliah Statistika).',
+  ]);
+  assert.deepEqual(problems([{}], [{ ...seminar, status: 'ditolak' }]), [null], 'a refused booking holds nothing');
+
+  // The same room twice.
+  assert.deepEqual(problems([{}, { jamMulai: '14:00', jamSelesai: '16:00' }, { jamMulai: '16:00', jamSelesai: '17:00' }]), [
+    'Bertumpuk dengan jadwal 2.', 'Bertumpuk dengan jadwal 1.', null,
+  ]);
+  assert.deepEqual(problems([{}, {}, {}])[0], 'Bertumpuk dengan jadwal 2 dan 3.');
+  assert.deepEqual(problems([{}, {}, {}, {}])[1], 'Bertumpuk dengan jadwal 1, 3, dan 4.');
+
+  // Slots at the same hours share the stock: 3 projectors cannot be in two rooms twice.
+  const projectors = ['2x LCD Projector Epson Portable 4000 Lumens'];
+  assert.match(problems([{}, { ...SEMINAR }], [], projectors)[0] ?? '', /Peralatan tidak mencukupi: LCD Projector .*\(sisa/);
+  assert.deepEqual(problems([{}, { waktu: '2026-10-02' }], [], projectors), [null, null]);
+  assert.deepEqual(problems([{}, SEMINAR], [], ['1x Sound System Portable 2000W']), [
+    null, 'Sound System Portable 2000W tidak ada di Gedung Kuliah Bersama A.',
+  ]);
+
+  // The form also has slots that are not filled in yet; the others keep their numbers.
+  const [first, second] = valid(request({}, {}, {})).slots;
+  assert.deepEqual(slotProblems([first, null, second], [], CATALOG, []).map((problem) => problem?.text ?? null), [
+    'Bertumpuk dengan jadwal 3.', null, 'Bertumpuk dengan jadwal 1.',
+  ]);
+});
+
+test('slots belong together only when the same applicant made them', () => {
+  const stored = (id: string, extra: Record<string, unknown> = {}) =>
+    normalizeSimpelBooking(id, { waktu: '2026-10-01', jam: '08:00 - 10:00', status: 'disetujui', ...extra });
+  const mine = { sakuGroupId: 'G', source: 'siakad', siakadOwner: 'mahasiswa:1' };
+  const bookings = [
+    stored('A-2', { ...mine, waktu: '2026-10-02' }),
+    stored('A-1', mine),
+    stored('B-1', { ...mine, siakadOwner: 'mahasiswa:2' }),
+    stored('LAMA'),
+  ];
+  const ids = requestIds(bookings);
+  assert.deepEqual(bookings.map(({ id }) => ids.get(id)), ['A-1', 'A-1', 'B-1', 'LAMA']);
+  const items = bookings.map((booking) => ({ ...booking, requestId: ids.get(booking.id)! }));
+  assert.deepEqual(requestSlots(items, items[0]).map(({ id }) => id), ['A-1', 'A-2'], 'in date order');
+  assert.deepEqual(requestSlots(items, items[3]).map(({ id }) => id), ['LAMA']);
+  assert.equal(slotCaption(bookings[3]), '');
 });
 
 test('toReservationView manages ownership and permissions for owner, other user, and super admin', () => {
@@ -891,16 +992,11 @@ test('venue reservation handles uploaded confirmation letter (SK)', () => {
   assert.equal(validated.value.suratName, 'Surat_Konfirmasi.png');
   assert.equal(validated.value.suratBase64, dummyDataUrl);
 
-  // 3. buildSakuBooking includes surat fields on booking
-  const booking = buildSakuBooking({
-    id: 'PJM-S-TEST-SK',
-    reservation: validated.value,
-    actor: { uid: 'uid-1', role: 'satker_head_loyalis', email: null, displayName: '' },
-    nowIso: '2026-09-19T03:00:00.000Z',
-    today: '2026-09-19',
-  });
+  // 3. The booking holds the letter, once
+  const [booking] = booked(parsed);
   assert.equal(booking.suratName, 'Surat_Konfirmasi.png');
   assert.equal(booking.suratBase64, dummyDataUrl);
+  assert.equal('suratFiles' in booking, false);
 
   // 4. toReservationView exposes suratName and hasSurat flag
   const viewWithSurat = toReservationView(booking, 'satker_head_loyalis', 'uid-1');
@@ -936,15 +1032,9 @@ test('venue reservation handles multiple uploaded confirmation/proof files (sura
   if (!validated.ok) return;
   assert.equal(validated.value.suratFiles?.length, 2);
 
-  // 3. buildSakuBooking persists suratFiles and backward compatible fields
-  const booking = buildSakuBooking({
-    id: 'PJM-S-TEST-MULTI',
-    reservation: validated.value,
-    actor: { uid: 'uid-1', role: 'satker_head_loyalis', email: null, displayName: '' },
-    nowIso: '2026-09-19T03:00:00.000Z',
-    today: '2026-09-19',
-  });
-  assert.equal(booking.suratFiles?.length, 2);
+  // 3. The booking holds every file once, the first one where SIMPEL looks for the letter
+  const [booking] = booked(parsed);
+  assert.deepEqual(booking.suratFiles, [{ name: 'SK_Peminjaman.pdf' }, { name: 'Bukti_Rektorat.jpg', base64: dummyJpg }]);
   assert.equal(booking.suratName, 'SK_Peminjaman.pdf');
   assert.equal(booking.suratBase64, dummyPdf);
 
@@ -953,6 +1043,25 @@ test('venue reservation handles multiple uploaded confirmation/proof files (sura
   assert.equal(view.hasSurat, true);
   assert.equal(view.suratCount, 2);
   assert.equal(view.suratName, 'SK_Peminjaman.pdf');
+});
+
+test('the letter files of a request must fit in one booking together', () => {
+  const file = (bytes: number) => ({
+    name: 'SK.pdf', base64: `data:application/pdf;base64,${Buffer.alloc(bytes).toString('base64')}`,
+  });
+  for (const bytes of [0, 1, 2, 3, MAX_SURAT_BYTES]) assert.equal(dataUrlBytes(file(bytes).base64), bytes);
+
+  const parsed = (extra: Record<string, unknown>) => parseReservationRequest({ ...request(), ...extra });
+  const check = (extra: Record<string, unknown>) =>
+    validateReservationRequest(parsed(extra), { buildings: BUILDINGS, equipment: EQUIPMENT }, NOW);
+  const largest = { suratFiles: [file(MAX_SURAT_BYTES - 10), file(10)] };
+  assert.equal(check(largest).ok, true);
+  assert.ok(JSON.stringify(booked(parsed(largest))[0]).length < 1024 * 1024 * 0.95, 'room left for the rest of the booking');
+
+  const refused = { ok: false, error: SURAT_TOO_LARGE };
+  assert.deepEqual(check({ suratFiles: [file(MAX_SURAT_BYTES - 10), file(11)] }), refused);
+  // An older form sends its one letter outside the list.
+  assert.deepEqual(check({ suratName: 'SK.pdf', suratBase64: file(MAX_SURAT_BYTES + 1).base64 }), refused);
 });
 
 test('a stored letter is offered to the owner and Super Admin only', () => {

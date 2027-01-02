@@ -47,7 +47,7 @@ import {
   type ManagedTab,
   type ManagementCatalog,
 } from '@/lib/venueManagement';
-import { bookingInBuilding, isWholeBuilding, jakartaNow, type ReservationView, type ScheduleEntry } from '@/lib/venueReservation';
+import { activityName, bookingInBuilding, isWholeBuilding, jakartaNow, requestSlots, type ReservationView, type ScheduleEntry } from '@/lib/venueReservation';
 
 /**
  * Kelola Reservasi: the Kepala SatKer Pekarya decides SIMPEL's bookings and
@@ -87,8 +87,10 @@ const EMPTY: Record<StatusFilter, string> = {
 
 const HEAD = 'text-xs font-semibold text-slate-500';
 
-function outcomeMessage({ action, changed, handoverCompleted }: ManagementOutcome, booking: ManagedBookingView | null): string {
-  const name = booking?.kegiatan || 'Peminjaman';
+function outcomeMessage({ action, changed, handoverCompleted }: ManagementOutcome, booking: ManagedBookingView | null, request: ManagedBookingView[]): string {
+  // A day of a daily run has its number in the name already: "Pelatihan (Hari 2/3)".
+  const part = booking?.slotCaption.startsWith('jadwal') ? ` (${booking.slotCaption})` : '';
+  const name = changed > 1 ? `${activityName(request)} (${changed} jadwal)` : `${booking?.kegiatan || 'Peminjaman'}${part}`;
   switch (action) {
     case 'validate':
       return `${name} divalidasi dan diteruskan untuk persetujuan.`;
@@ -101,7 +103,7 @@ function outcomeMessage({ action, changed, handoverCompleted }: ManagementOutcom
     case 'confirm-revision':
       return `Persetujuan pemohon untuk ${name} dicatat.`;
     case 'cancel':
-      return changed > 1 ? `${name} dibatalkan untuk ${changed} hari.` : `${name} dibatalkan.`;
+      return `${name} dibatalkan.`;
     case 'handover':
       return handoverCompleted ? `Penyerahan ${name} selesai.` : `Penyerahan ${name} disimpan sementara.`;
   }
@@ -141,12 +143,17 @@ function NextActions({ booking, onStep }: { booking: ManagedBookingView; onStep:
   );
 }
 
-function ExpandedBooking({ booking, onStep, onLetter }: { booking: ManagedBookingView; onStep: OpenStep; onLetter: (id: string) => void }) {
+function ExpandedBooking({ booking, bookings, onStep, onLetter }: Pick<ListProps, 'bookings' | 'onStep' | 'onLetter'> & { booking: ManagedBookingView }) {
   const revisable = booking.actions.includes('request-revision');
   const cancellable = booking.actions.includes('cancel');
   return (
     <div className="space-y-4">
-      <BookingDetails booking={booking} onOpenLetter={() => onLetter(booking.id)} />
+      <BookingDetails
+        booking={booking}
+        request={requestSlots(bookings, booking)}
+        onOpenLetter={() => onLetter(booking.id)}
+        onOpenSlot={(slot) => onStep(slot, 'detail')}
+      />
       {(revisable || cancellable) && (
         <div className="flex flex-wrap gap-2 border-t border-slate-200/70 pt-4">
           {revisable && (
@@ -180,13 +187,15 @@ function StatusLines({ booking }: { booking: ManagedBookingView }) {
 
 interface ListProps {
   items: ManagedBookingView[];
+  /** Every booking, shown or not: a request can have slots under another status. */
+  bookings: ManagedBookingView[];
   expandedId: string | null;
   onToggle: (id: string) => void;
   onStep: OpenStep;
   onLetter: (id: string) => void;
 }
 
-function BookingsTable({ items, expandedId, onToggle, onStep, onLetter }: ListProps) {
+function BookingsTable({ items, bookings, expandedId, onToggle, onStep, onLetter }: ListProps) {
   return (
     <Table className="min-w-[700px]">
       <TableHeader>
@@ -226,11 +235,14 @@ function BookingsTable({ items, expandedId, onToggle, onStep, onLetter }: ListPr
                     <MapPin className="mt-0.5 size-3.5 shrink-0 text-indigo-500" />
                     {wholeBuilding ? booking.gedung : booking.ruangan}
                   </span>
-                  <span className="block pl-5 text-xs text-slate-500">{wholeBuilding ? 'Seluruh gedung' : booking.gedung}</span>
+                  <span className="block pl-5 text-xs text-slate-500">
+                    {[wholeBuilding ? 'Seluruh gedung' : booking.gedung, booking.lokasi].filter(Boolean).join(' · ')}
+                  </span>
                 </TableCell>
                 <TableCell className="whitespace-nowrap py-4 tabular-nums">
                   <span className="block text-sm font-medium text-slate-700">{formatInspectionDate(booking.waktu)}</span>
                   <span className="block text-xs text-slate-500">{formatBookingHours(booking.jam)}</span>
+                  {booking.slotCaption && <span className="block text-xs text-slate-500">{booking.slotCaption}</span>}
                 </TableCell>
                 <TableCell className="whitespace-normal py-4">
                   <BookingStatusBadge booking={booking} />
@@ -243,7 +255,7 @@ function BookingsTable({ items, expandedId, onToggle, onStep, onLetter }: ListPr
               {expanded && (
                 <TableRow className="border-slate-100 hover:bg-transparent">
                   <TableCell colSpan={6} className="whitespace-normal bg-slate-50/70 p-5 pl-14">
-                    <ExpandedBooking booking={booking} onStep={onStep} onLetter={onLetter} />
+                    <ExpandedBooking booking={booking} bookings={bookings} onStep={onStep} onLetter={onLetter} />
                   </TableCell>
                 </TableRow>
               )}
@@ -255,7 +267,7 @@ function BookingsTable({ items, expandedId, onToggle, onStep, onLetter }: ListPr
   );
 }
 
-function BookingCards({ items, expandedId, onToggle, onStep, onLetter }: ListProps) {
+function BookingCards({ items, bookings, expandedId, onToggle, onStep, onLetter }: ListProps) {
   return (
     <div className="space-y-3 p-3">
       {items.map((booking) => {
@@ -276,17 +288,20 @@ function BookingCards({ items, expandedId, onToggle, onStep, onLetter }: ListPro
               <span className="mt-0.5 block text-xs text-slate-500">{booking.pemohon}</span>
               <span className="mt-2 flex items-start gap-1.5 text-xs text-slate-600">
                 <MapPin className="size-3.5 shrink-0 text-indigo-500" />
-                {isWholeBuilding(booking.ruangan) ? `${booking.gedung} (seluruh gedung)` : `${booking.ruangan}, ${booking.gedung}`}
+                <span className="min-w-0">
+                  {isWholeBuilding(booking.ruangan) ? `${booking.gedung} (seluruh gedung)` : `${booking.ruangan}, ${booking.gedung}`}
+                  {booking.lokasi && <span className="block text-slate-500">{booking.lokasi}</span>}
+                </span>
               </span>
               <span className="mt-1 flex items-center gap-1.5 text-xs tabular-nums text-slate-600">
                 <CalendarDays className="size-3.5 shrink-0 text-indigo-500" />
-                {formatInspectionDate(booking.waktu)}, {formatBookingHours(booking.jam)}
+                {[`${formatInspectionDate(booking.waktu)}, ${formatBookingHours(booking.jam)}`, booking.slotCaption].filter(Boolean).join(' · ')}
               </span>
               <span className="mt-3 block"><BookingStatusBadge booking={booking} /><StatusLines booking={booking} /></span>
             </button>
             {expanded && (
               <div className="border-t border-slate-100 bg-slate-50/70 p-4">
-                <ExpandedBooking booking={booking} onStep={onStep} onLetter={onLetter} />
+                <ExpandedBooking booking={booking} bookings={bookings} onStep={onStep} onLetter={onLetter} />
               </div>
             )}
             {decidable && (
@@ -385,10 +400,12 @@ function VenueManagementContent() {
     status === 'menunggu' || status === 'disetujui' ? 'soonest' : 'latest',
   );
   const narrowed = search.trim() !== '' || building !== ALL_BUILDINGS;
-  const booking = opened ? data?.bookings.find((item) => item.id === opened.id) ?? null : null;
+  const bookings = data?.bookings ?? [];
+  const booking = opened ? bookings.find((item) => item.id === opened.id) ?? null : null;
 
   const list: ListProps = {
     items: visible,
+    bookings,
     expandedId,
     onToggle: (id) => setExpandedId((current) => (current === id ? null : id)),
     onStep: (item, step) => setOpened({ id: item.id, step }),
@@ -396,14 +413,14 @@ function VenueManagementContent() {
   };
 
   const handleDone = (outcome: ManagementOutcome) => {
-    setMessage({ type: 'success', text: outcomeMessage(outcome, booking) });
+    setMessage({ type: 'success', text: outcomeMessage(outcome, booking, booking ? requestSlots(bookings, booking) : []) });
     setOpened(null);
     void load();
   };
 
-  const handleCreated = (reservation: ReservationView) => {
+  const handleCreated = (created: ReservationView[]) => {
     setFormOpen(false);
-    setMessage({ type: 'success', text: `${reservation.kegiatan} masuk jadwal.` });
+    setMessage({ type: 'success', text: `${activityName(created)} masuk jadwal${created.length > 1 ? ` (${created.length} jadwal)` : ''}.` });
     void load();
   };
 
@@ -549,6 +566,7 @@ function VenueManagementContent() {
           initialStep={opened?.step ?? 'detail'}
           bookings={data.bookings}
           catalog={data.catalog}
+          onOpen={(slot) => setOpened({ id: slot.id, step: 'detail' })}
           onClose={() => setOpened(null)}
           onDone={handleDone}
         />

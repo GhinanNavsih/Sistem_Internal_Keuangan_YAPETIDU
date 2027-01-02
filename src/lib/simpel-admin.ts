@@ -127,9 +127,9 @@ export const SIMPEL_NOTIFICATIONS_COLLECTION = 'simpel_emails';
 /** SIMPEL's repair log ("Perbaikan"), fed by the return check. */
 export const SIMPEL_MAINTENANCE_COLLECTION = 'simpel_maintenance';
 /**
- * One document per date that every SAKU reservation for that date reads and
- * writes inside its transaction, so two reservations for the same day run one
- * after the other and cannot both take the last free slot or item. SIMPEL
- * itself never reads this collection.
+ * One document per date that every new request for that date reads and writes
+ * inside its transaction, in SAKU, SIMPEL and Siakad alike, so two requests for
+ * the same day run one after the other and cannot both take the last free slot
+ * or item.
  */
 export const SIMPEL_RESERVATION_LOCKS_COLLECTION = 'simpel_saku_locks';

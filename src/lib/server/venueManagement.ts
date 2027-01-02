@@ -8,6 +8,7 @@ import {
   bookingsOn,
   loadSimpelCatalog,
   notificationWrites,
+  readRequest,
   SAFE_BOOKING_ID,
 } from '@/lib/server/venueReservations';
 import {
@@ -16,11 +17,13 @@ import {
   SIMPEL_RESERVATION_LOCKS_COLLECTION,
   simpelProjectId,
 } from '@/lib/simpel-admin';
+import { formatInspectionDate, inspectionLocationLabel } from '@/lib/venueInspection';
 import {
   alternativeDates,
   alternativesError,
   approvalNotifications,
   approvalProblems,
+  approvedTogether,
   canManageBooking,
   cancellationNotifications,
   cancellationPatch,
@@ -38,6 +41,7 @@ import {
   revisionPatch,
   toManagedBookingViews,
   validationNotifications,
+  WHOLE_REQUEST_ACTIONS,
   type ManagedBookingView,
   type ManagementAction,
   type ManagementActor,
@@ -102,15 +106,15 @@ export async function listWeekClasses(
   return Array.from({ length: 7 }, (_, index) => classEntriesOn(classes, buildings, addDays(monday, index))).flat();
 }
 
-async function readBookingsOn(db: Firestore, transaction: Transaction, waktu: string): Promise<SimpelBooking[]> {
-  const snapshot = await transaction.get(bookingsOn(db, waktu));
+async function readBookingsOn(db: Firestore, transaction: Transaction, dates: string[]): Promise<SimpelBooking[]> {
+  const snapshot = await transaction.get(bookingsOn(db, dates));
   return snapshot.docs.map((document) => normalizeSimpelBooking(document.id, document.data()));
 }
 
 export interface ManagementResult {
   /** The booking as it stands after the decision. */
   booking: SimpelBooking;
-  /** Every booking the decision changed: more than one only when a series is cancelled. */
+  /** Every booking the decision changed: more than one only when it covers a whole request. */
   changedIds: string[];
   handoverCompleted: boolean;
 }
@@ -118,10 +122,12 @@ export interface ManagementResult {
 /**
  * One decision, in one transaction on SIMPEL's database. The booking is re-read
  * inside it, so a decision SIMPEL's staff took a moment ago is respected, and
- * only the fields the decision owns are written. An approval also takes the
- * date's lock, the same one a new SAKU reservation takes, so the last free
- * slot or item cannot go to both. Classes come from SIAKAD just before that; if
- * it does not answer, the decision stands without them (the page says so).
+ * only the fields the decision owns are written. With `wholeRequest` it covers
+ * every slot of the request that waits for the same decision: all of them, or
+ * none when one is in the way. An approval also takes the lock of each date,
+ * the same one a new request takes, so the last free slot or item cannot go to
+ * both. Classes come from SIAKAD just before that; if it does not answer, the
+ * decision stands without them (the page says so).
  */
 export async function performManagementAction(
   db: Firestore,
@@ -143,60 +149,77 @@ export async function performManagementAction(
     needsClasses ? loadClasses(clock.date, lastClassDate(clock.date)) : null,
   ]);
   const classesOn = (date: string) => classEntriesOn(sessions ?? [], catalog.buildings, date);
-  const bookingRef = db.collection(SIMPEL_BOOKINGS_COLLECTION).doc(request.bookingId);
+  const bookings = db.collection(SIMPEL_BOOKINGS_COLLECTION);
 
   return db.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(bookingRef);
+    const snapshot = await transaction.get(bookings.doc(request.bookingId));
     if (!snapshot.exists) throw new HttpError(404, 'Peminjaman tidak ditemukan di SIMPEL.');
-    const current = snapshot.data() || {};
-    const booking = normalizeSimpelBooking(snapshot.id, current);
+    const booking = normalizeSimpelBooking(snapshot.id, snapshot.data());
     if (!canManageBooking(booking, action, actor.role, clock)) {
       throw new HttpError(409, managementRefusal(booking, action, clock));
     }
+    const chosen = request.wholeRequest && WHOLE_REQUEST_ACTIONS.includes(action)
+      ? (await readRequest(db, transaction, booking, MANAGED_FIELDS)).filter((slot) => canManageBooking(slot, action, actor.role, clock))
+      : [booking];
 
-    const notify = (drafts: NotificationDraft[]) => {
-      for (const notification of notificationWrites(drafts, now)) {
+    const finish = (
+      patchOf: (slot: SimpelBooking) => Record<string, unknown>,
+      drafts: (updated: SimpelBooking[]) => NotificationDraft[],
+    ) => {
+      const updated = chosen.map((slot) => {
+        const patch = patchOf(slot);
+        transaction.update(bookings.doc(slot.id), patch);
+        return normalizeSimpelBooking(slot.id, { ...slot, ...patch });
+      });
+      for (const notification of notificationWrites(drafts(updated), now)) {
         transaction.create(db.collection(SIMPEL_NOTIFICATIONS_COLLECTION).doc(notification.id), notification);
       }
-    };
-    const finish = (patch: Record<string, unknown>, drafts: (updated: SimpelBooking) => NotificationDraft[]) => {
-      const updated = normalizeSimpelBooking(booking.id, { ...current, ...patch });
-      transaction.update(bookingRef, patch);
-      notify(drafts(updated));
-      return { booking: updated, changedIds: [booking.id], handoverCompleted: false };
+      return {
+        booking: updated.find((slot) => slot.id === booking.id) ?? updated[0],
+        changedIds: updated.map((slot) => slot.id),
+        handoverCompleted: false,
+      };
     };
 
     switch (action) {
       case 'validate':
-        return finish({ status: 'menunggu_biro_umum' }, (updated) => validationNotifications(updated, request.note));
+        return finish(() => ({ status: 'menunggu_biro_umum' }), (updated) => validationNotifications(updated, request.note));
 
       case 'approve': {
-        if (!isValidDateString(booking.waktu)) throw new HttpError(409, 'Tanggal peminjaman ini tidak valid.');
-        const lockRef = db.collection(SIMPEL_RESERVATION_LOCKS_COLLECTION).doc(booking.waktu);
-        await transaction.get(lockRef);
-        const sameDay = await readBookingsOn(db, transaction, booking.waktu);
-        const problems = approvalProblems(booking, catalog, [...sameDay, ...classesOn(booking.waktu)], clock);
-        if (problems.length > 0) {
-          throw new HttpError(409, problems.map((problem) => problem.message).join(' '));
+        if (!chosen.every((slot) => isValidDateString(slot.waktu))) throw new HttpError(409, 'Tanggal peminjaman ini tidak valid.');
+        const dates = [...new Set(chosen.map((slot) => slot.waktu))].sort();
+        const locks = dates.map((date) => db.collection(SIMPEL_RESERVATION_LOCKS_COLLECTION).doc(date));
+        await transaction.getAll(...locks);
+        const sameDays = await readBookingsOn(db, transaction, dates);
+        const held = approvedTogether([...sameDays, ...dates.flatMap(classesOn)], chosen.map((slot) => slot.id));
+        const problems = chosen.flatMap((slot) => {
+          const messages = approvalProblems(slot, catalog, held, clock).map((problem) => problem.message);
+          if (messages.length === 0) return [];
+          const where = chosen.length > 1 ? `${inspectionLocationLabel(slot)}, ${formatInspectionDate(slot.waktu)}: ` : '';
+          return [where + messages.join(' ')];
+        });
+        if (problems.length > 0) throw new HttpError(409, problems.join(' '));
+        for (const lock of locks) {
+          transaction.set(
+            lock,
+            { waktu: lock.id, lastBookingId: booking.id, updatedAt: now.toISOString() },
+            { merge: true },
+          );
         }
-        transaction.set(
-          lockRef,
-          { waktu: booking.waktu, lastBookingId: booking.id, updatedAt: now.toISOString() },
-          { merge: true },
-        );
-        return finish({ status: 'disetujui' }, (updated) => approvalNotifications(updated, actor, request.note));
+        return finish(() => ({ status: 'disetujui' }), (updated) => approvalNotifications(updated, actor, request.note));
       }
 
       case 'reject': {
         if (request.alternatives.length > 0) {
+          if (chosen.length > 1) throw new HttpError(400, 'Jadwal lain hanya dapat ditawarkan untuk satu jadwal.');
           const offered = new Set(request.alternatives.map((slot) => slot.waktu));
           const dates = alternativeDates(booking, clock).filter((date) => offered.has(date));
-          const bookings = (await Promise.all(dates.map((date) => readBookingsOn(db, transaction, date)))).flat();
-          const held = [...bookings, ...dates.flatMap(classesOn)];
+          const sameDays = dates.length > 0 ? await readBookingsOn(db, transaction, dates) : [];
+          const held = [...sameDays, ...dates.flatMap(classesOn)];
           const error = alternativesError(booking, request.alternatives, catalog.buildings, held, clock);
           if (error) throw new HttpError(409, error);
         }
-        return finish(rejectionPatch(request.note, request.alternatives), (updated) =>
+        return finish(() => rejectionPatch(request.note, request.alternatives), (updated) =>
           rejectionNotifications(updated, actor, rejectionReason(request.note, request.alternatives)),
         );
       }
@@ -204,46 +227,24 @@ export async function performManagementAction(
       case 'request-revision': {
         const revision = resolveRevision(booking, catalog, request.revision);
         if (!revision.ok) throw new HttpError(400, revision.error);
-        return finish(revisionPatch(booking, request.note, revision.fasilitas), (updated) =>
+        return finish(() => revisionPatch(booking, request.note, revision.fasilitas), ([updated]) =>
           revisionNotifications(updated, actor, request.note),
         );
       }
 
       case 'confirm-revision':
-        return finish({ ...REVISION_CONFIRMED_PATCH }, (updated) => revisionConfirmedNotifications(updated, actor));
+        return finish(() => ({ ...REVISION_CONFIRMED_PATCH }), ([updated]) => revisionConfirmedNotifications(updated, actor));
 
-      case 'cancel': {
-        const siblings: SimpelBooking[] = [];
-        if (request.cancelSeries && booking.sakuGroupId) {
-          const group = await transaction.get(
-            db
-              .collection(SIMPEL_BOOKINGS_COLLECTION)
-              .where('sakuGroupId', '==', booking.sakuGroupId)
-              .select(...BOOKING_FIELDS),
-          );
-          for (const document of group.docs) {
-            const member = normalizeSimpelBooking(document.id, document.data());
-            if (member.id !== booking.id && canManageBooking(member, 'cancel', actor.role, clock)) siblings.push(member);
-          }
-        }
-        const patch = cancellationPatch(request.note, now.toISOString(), false);
-        const updated = normalizeSimpelBooking(booking.id, { ...current, ...patch });
-        transaction.update(bookingRef, patch);
-        for (const sibling of siblings) {
-          transaction.update(
-            db.collection(SIMPEL_BOOKINGS_COLLECTION).doc(sibling.id),
-            cancellationPatch(request.note, now.toISOString(), true),
-          );
-        }
-        const cancelled = [booking, ...siblings];
-        notify(cancellationNotifications(updated, actor, request.note, cancelled.map((item) => item.waktu).sort()));
-        return { booking: updated, changedIds: cancelled.map((item) => item.id), handoverCompleted: false };
-      }
+      case 'cancel':
+        return finish(
+          (slot) => cancellationPatch(request.note, now.toISOString(), slot.id !== booking.id),
+          (updated) => cancellationNotifications(updated, actor, request.note),
+        );
 
       case 'handover': {
         const plan = planHandover(booking, catalog.buildings, request.handedOver, request.completeHandover);
         if (!plan.ok) throw new HttpError(409, plan.error);
-        const result = finish(plan.patch, (updated) => (plan.completed ? handoverNotifications(updated, actor) : []));
+        const result = finish(() => plan.patch, ([updated]) => (plan.completed ? handoverNotifications(updated, actor) : []));
         return { ...result, handoverCompleted: plan.completed };
       }
     }

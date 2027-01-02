@@ -28,6 +28,7 @@ import {
   roomNames,
   SIMPEL_BIRO_UMUM_EMAIL,
   SIMPEL_FIELD_STAFF_EMAIL,
+  slotCaption,
   VENUE_TIME_ZONE,
   type NotificationDraft,
   type SimpelBooking,
@@ -339,11 +340,10 @@ export function formatInspectionDate(waktu: string): string {
   });
 }
 
-/** SIMPEL's `lokasiLabel`: a booking without a room takes the whole building. */
-export function inspectionLocationLabel(booking: { gedung: string; ruangan: string }): string {
-  return booking.ruangan && booking.ruangan !== '-'
-    ? `${booking.ruangan} · ${booking.gedung}`
-    : `Seluruh gedung · ${booking.gedung}`;
+/** SIMPEL's `lokasiLabel`, with where the building stands when that is known. A booking without a room takes the whole building. */
+export function inspectionLocationLabel(booking: { gedung: string; ruangan: string; lokasi?: string }): string {
+  const room = booking.ruangan && booking.ruangan !== '-' ? booking.ruangan : 'Seluruh gedung';
+  return [room, booking.gedung, booking.lokasi].filter(Boolean).join(' · ');
 }
 
 export interface ReturnInspectionView {
@@ -355,13 +355,15 @@ export interface ReturnInspectionView {
   source: 'saku' | 'simpel';
   gedung: string;
   ruangan: string;
+  /** Where on campus the building stands; '' when SIMPEL does not say. */
+  lokasi: string;
   waktu: string;
   jam: string;
   stage: ReturnStage;
-  groupIndex: number | null;
-  groupTotal: number | null;
-  /** The date the event continues on, for a day that is not the last one. */
-  nextGroupDate: string | null;
+  /** "jadwal 2/4", see `slotCaption`. */
+  slotCaption: string;
+  /** For a day of an event that lasts several days in one room: where it stands, and the next date (null on the last day). */
+  eventDay: { index: number; total: number; next: string | null } | null;
   /** The listed rooms it holds: all of them close when the check asks for care. */
   rooms: string[];
   checklist: InspectionChecklist;
@@ -372,10 +374,10 @@ export function toReturnInspectionView(
   catalog: InspectionCatalog,
   clock: { date: string; minutes: number } = jakartaNow(),
 ): ReturnInspectionView {
-  const index = booking.sakuGroupIndex ?? null;
-  const total = booking.sakuGroupTotal ?? null;
-  const nextGroupDate =
-    index && total && index < total ? booking.sakuGroupDates?.[index] ?? null : null;
+  const building = findBuilding(catalog.buildings, booking.gedung);
+  // Only such an event has these dates; other slots of a request are separate uses of a room.
+  const days = booking.sakuGroupDates ?? [];
+  const index = booking.sakuGroupIndex ?? 0;
   return {
     id: booking.id,
     kegiatan: booking.kegiatan,
@@ -384,13 +386,13 @@ export function toReturnInspectionView(
     source: booking.source === 'saku' ? 'saku' : 'simpel',
     gedung: booking.gedung,
     ruangan: booking.ruangan,
+    lokasi: building?.lokasi ?? '',
     waktu: booking.waktu,
     jam: booking.jam,
     stage: returnStage(booking, clock),
-    groupIndex: index,
-    groupTotal: total,
-    nextGroupDate,
-    rooms: findRooms(findBuilding(catalog.buildings, booking.gedung), booking.ruangan).map((room) => room.nama),
+    slotCaption: slotCaption(booking),
+    eventDay: days.length > 1 && index > 0 ? { index, total: days.length, next: days[index] ?? null } : null,
+    rooms: findRooms(building, booking.ruangan).map((room) => room.nama),
     checklist: buildInspectionChecklist(booking, catalog),
   };
 }

@@ -7,6 +7,7 @@
  * class like any other activity in the room. They are never written to SIMPEL.
  */
 import {
+  CLASS_STATUS,
   findRoom,
   formatJam,
   isValidDateString,
@@ -15,7 +16,7 @@ import {
   type SimpelBuilding,
 } from './venueReservation';
 
-export const CLASS_STATUS = 'kelas';
+export { CLASS_STATUS };
 
 export const CLASS_SCHEDULE_UNAVAILABLE =
   'Jadwal kuliah di SIAKAD belum bisa dicek. Pastikan sendiri ruangan tidak dipakai kuliah.';

@@ -7,6 +7,7 @@ import {
   canInspectVenues,
   facilityCategory,
   formatInspectionDate,
+  inspectionLocationLabel,
   isBookingEnded,
   normalizeMaintenanceLog,
   parseCheckInSubmission,
@@ -14,6 +15,7 @@ import {
   planCheckIn,
   planRepairResolution,
   returnStage,
+  toReturnInspectionView,
   validateCheckInSubmission,
   VENUE_INSPECTION_PATH,
   type CheckInSubmission,
@@ -30,7 +32,7 @@ const catalog: InspectionCatalog = {
       id: 'GDG-03',
       nama: 'Gedung Kuliah Kampus Utama',
       singkatan: 'GKB',
-      lokasi: '',
+      lokasi: 'Kampus Utama',
       ruanganList: [
         {
           nama: 'Theater Room',
@@ -240,6 +242,25 @@ test('a booking ends at its last day and hour on the campus clock', () => {
   const group = booking({ sakuGroupDates: ['2026-09-28', '2026-09-29'] });
   assert.equal(isBookingEnded(group, { date: '2026-09-28', minutes: 23 * 60 }), false);
   assert.equal(isBookingEnded(booking({ jam: 'pagi' }), { date: '2026-09-28', minutes: 23 * 60 + 59 }), false);
+});
+
+test('only an event of several days continues on its next day', () => {
+  const clock = { date: '2026-09-28', minutes: 11 * 60 };
+  const view = (extra: Partial<SimpelBooking>) => toReturnInspectionView(booking(extra), catalog, clock);
+  assert.deepEqual([view({}).slotCaption, view({}).eventDay, view({}).lokasi], ['', null, 'Kampus Utama']);
+
+  const days = { sakuGroupId: 'G', sakuGroupTotal: 2, sakuGroupDates: ['2026-09-28', '2026-09-29'] };
+  assert.deepEqual(view({ ...days, sakuGroupIndex: 1 }).eventDay, { index: 1, total: 2, next: '2026-09-29' });
+  assert.deepEqual(view({ ...days, sakuGroupIndex: 2, waktu: '2026-09-29' }).eventDay, { index: 2, total: 2, next: null });
+
+  // Another place or date of the same request is a separate use of a room: it is checked in as soon as it is over.
+  const part = view({ sakuGroupId: 'G', sakuGroupIndex: 1, sakuGroupTotal: 3 });
+  assert.deepEqual([part.slotCaption, part.eventDay, part.stage], ['jadwal 1/3', null, 'siap_dikembalikan']);
+});
+
+test('a place reads as room, building and where that stands', () => {
+  assert.equal(inspectionLocationLabel({ gedung: 'GOR', ruangan: 'Aula', lokasi: 'Sektor Selatan' }), 'Aula · GOR · Sektor Selatan');
+  assert.equal(inspectionLocationLabel({ gedung: 'GOR', ruangan: '-', lokasi: '' }), 'Seluruh gedung · GOR');
 });
 
 test('returnStage mirrors SIMPEL', () => {

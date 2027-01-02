@@ -13,7 +13,7 @@ import {
   getDateRangeList,
   isValidDateString,
   jakartaNow,
-  MAX_MULTI_DAY_RANGE,
+  MAX_RESERVATION_SLOTS,
   toScheduleEntry,
   type ScheduleEntry,
 } from '@/lib/venueReservation';
@@ -52,8 +52,8 @@ export async function GET(request: NextRequest) {
         throw new HttpError(400, `Tanggal tidak valid: ${d}`);
       }
     }
-    if (dates.length > MAX_MULTI_DAY_RANGE) {
-      throw new HttpError(400, `Maksimal ${MAX_MULTI_DAY_RANGE} tanggal dapat diperiksa sekaligus.`);
+    if (dates.length > MAX_RESERVATION_SLOTS) {
+      throw new HttpError(400, `Maksimal ${MAX_RESERVATION_SLOTS} tanggal dapat diperiksa sekaligus.`);
     }
 
     const db = simpelAdminDb();

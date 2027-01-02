@@ -18,6 +18,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import ExtraSlots, { type SlotNote } from '@/components/venue/ExtraSlots';
 import OptionPicker, { type PickerOption } from '@/components/venue/OptionPicker';
 import { Button } from '@/components/ui/button';
 import {
@@ -30,13 +31,15 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { CLASS_SCHEDULE_UNAVAILABLE, CLASS_STATUS } from '@/lib/classSchedule';
 import { ApiError, authenticatedJson } from '@/lib/payroll/client';
+import { compressImageNearLimit } from '@/lib/photoEvidence';
 import { cn } from '@/lib/utils';
+import { inspectionLocationLabel } from '@/lib/venueInspection';
 import {
   addDays,
   bookingInBuilding,
-  describeShortages,
+  catalogItem,
+  dataUrlBytes,
   equipmentAvailability,
-  findEquipmentShortages,
   findRoom,
   findRoomConflicts,
   formatFacility,
@@ -49,14 +52,18 @@ import {
   MAX_KEGIATAN_LENGTH,
   MAX_MULTI_DAY_RANGE,
   MAX_PEMOHON_LENGTH,
+  MAX_RESERVATION_SLOTS,
+  MAX_SURAT_BYTES,
   occupiesRoom,
   parseClock,
   RESERVATION_HORIZON_DAYS,
+  resolveSlot,
   sharesRoom,
+  slotNumbers,
+  slotProblems,
   slotsOverlap,
-  type AvailabilityContext,
-  type BookingSlot,
-  type EquipmentSource,
+  SURAT_TOO_LARGE,
+  type ReservationSlotRequest,
   type ReservationView,
   type ScheduleEntry,
   type SimpelBuilding,
@@ -77,11 +84,15 @@ import {
   parseSavedDraft,
   progressPercent,
   RESERVATION_STEPS,
+  SCHEDULE_LOADING,
   serializeDraft,
+  slotIssue,
   soleBookableRoom,
   stepIndex,
   stepperIncrement,
+  suratByteLimits,
   validateStep,
+  type DraftSkFile,
   type ReservationDraft,
   type ReservationField,
   type ReservationStepId,
@@ -128,7 +139,8 @@ interface Props {
   /** Whose form this is: progress is remembered per user, in this browser only. */
   uid: string;
   defaultPemohon: string;
-  onCreated: (reservation: ReservationView) => void;
+  /** The slots that were booked, in date order. */
+  onCreated: (reservations: ReservationView[]) => void;
   /** Start over with an empty form (the parent re-mounts the dialog). */
   onRestart: () => void;
   /** Pre-fetched photos if parent component already loaded them. */
@@ -347,6 +359,32 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function readAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+/** The letter files, with photos made smaller where needed so that together they fit in one booking. */
+async function fitSuratFiles(files: DraftSkFile[]): Promise<DraftSkFile[]> {
+  const sizes = files.map(({ base64 }) => dataUrlBytes(base64));
+  const limits = suratByteLimits(
+    files.map(({ base64 }, index) => ({ size: sizes[index], isPhoto: base64.startsWith('data:image/') })),
+  );
+  if (!limits) throw new Error(SURAT_TOO_LARGE);
+  return Promise.all(files.map(async (file, index) => {
+    if (sizes[index] <= limits[index]) return file;
+    const [head, content] = file.base64.split(',');
+    const bytes = Uint8Array.from(atob(content), (char) => char.charCodeAt(0));
+    const photo = new File([bytes], file.name, { type: head.slice('data:'.length).split(';')[0] });
+    const smaller = await compressImageNearLimit(photo, limits[index]);
+    return { name: file.name, base64: await readAsDataUrl(smaller), size: smaller.size };
+  }));
+}
+
 async function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
@@ -445,6 +483,8 @@ export default function VenueReservationDialog({
   const [jamSelesai, setJamSelesai] = useState(restored?.jamSelesai ?? '');
   const [gedungId, setGedungId] = useState(restored?.gedungId ?? '');
   const [ruangan, setRuangan] = useState(restored?.ruangan ?? '');
+  // More places and dates, after the ones above.
+  const [extraSlots, setExtraSlots] = useState<ReservationSlotRequest[]>(restored?.extraSlots ?? []);
   const [quantities, setQuantities] = useState<Record<string, number>>(restored?.quantities ?? {});
   const [pemohon, setPemohon] = useState(defaultPemohon);
   const [editPemohon, setEditPemohon] = useState(false);
@@ -456,9 +496,7 @@ export default function VenueReservationDialog({
 
   const MAX_SK_FILES = 5;
   const skFileInputRef = useRef<HTMLInputElement>(null);
-  const [skFiles, setSkFiles] = useState<Array<{ name: string; base64: string; size: number }>>(
-    () => restored?.skFiles ?? []
-  );
+  const [skFiles, setSkFiles] = useState<DraftSkFile[]>(() => restored?.skFiles ?? []);
   const [uploadingSk, setUploadingSk] = useState(false);
   const [skError, setSkError] = useState<string | null>(null);
   const [previewSk, setPreviewSk] = useState<{ name: string; base64: string } | null>(null);
@@ -478,8 +516,7 @@ export default function VenueReservationDialog({
     setSkError(null);
 
     const allowedExts = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'bmp', 'gif', 'svg'];
-    const newItems: Array<{ name: string; base64: string; size: number }> = [];
-    let hasPdfSizeWarning = false;
+    const newItems: DraftSkFile[] = [];
 
     try {
       for (const file of filesToProcess) {
@@ -494,34 +531,25 @@ export default function VenueReservationDialog({
           return;
         }
 
-        if (file.size > 10 * 1024 * 1024) {
-          setSkError(`Ukuran berkas "${file.name}" terlalu besar. Maksimal 10 MB per berkas.`);
+        // A photo is made smaller below, a PDF is kept as it is.
+        if (file.size > (isPdf ? MAX_SURAT_BYTES : 10 * 1024 * 1024)) {
+          setSkError(isPdf ? SURAT_TOO_LARGE : `Ukuran foto "${file.name}" terlalu besar. Maksimal 10 MB per foto.`);
           setUploadingSk(false);
           if (skFileInputRef.current) skFileInputRef.current.value = '';
           return;
         }
 
         if (isPdf) {
-          if (file.size > 900 * 1024) {
-            hasPdfSizeWarning = true;
-          }
-          const base64 = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = (e) => resolve(e.target?.result as string);
-            reader.onerror = () => reject(new Error(`Gagal membaca berkas ${file.name}`));
-            reader.readAsDataURL(file);
-          });
-          newItems.push({ name: file.name, base64, size: file.size });
+          newItems.push({ name: file.name, base64: await readAsDataUrl(file), size: file.size });
         } else {
           const base64 = await compressImageToDataUrl(file);
-          newItems.push({ name: file.name, base64, size: file.size });
+          newItems.push({ name: file.name, base64, size: dataUrlBytes(base64) });
         }
       }
 
-      setSkFiles((prev) => [...prev, ...newItems]);
-      if (hasPdfSizeWarning) {
-        setSkError('Peringatan: Terdapat berkas PDF berukuran lebih dari 900 KB. Berkas tetap diproses, namun disarankan di bawah 900 KB.');
-      }
+      const fitted = await fitSuratFiles([...skFiles, ...newItems]).catch(() => null);
+      if (fitted) setSkFiles(fitted);
+      else setSkError(SURAT_TOO_LARGE);
     } catch {
       setSkError('Gagal memproses beberapa berkas. Silakan coba kembali.');
     } finally {
@@ -566,13 +594,19 @@ export default function VenueReservationDialog({
     }
   }, []);
 
+  // Every date of the reservation, as one text so it only counts as changed when a date does.
+  const wantedDates = [...new Set([...(dates.length > 0 ? dates : [waktu]), ...extraSlots.map((slot) => slot.waktu)])]
+    .filter(isValidDateString)
+    .sort()
+    .slice(0, MAX_RESERVATION_SLOTS)
+    .join(',');
+
   // Stock and the room schedule depend on the dates, so reload whenever they change.
   useEffect(() => {
     if (!open) return;
-    const target = dates.length > 0 ? dates : (isValidDateString(waktu) ? [waktu] : []);
-    const timer = window.setTimeout(() => void loadCatalog(target), 0);
+    const timer = window.setTimeout(() => void loadCatalog(wantedDates ? wantedDates.split(',') : []), 0);
     return () => window.clearTimeout(timer);
-  }, [open, dates, waktu, loadCatalog]);
+  }, [open, wantedDates, loadCatalog]);
 
   // The WhatsApp number (and unit name) to start from. It is a convenience: if it
   // fails or arrives late, the form works the same, and it never overwrites what
@@ -632,12 +666,13 @@ export default function VenueReservationDialog({
         jamSelesai,
         gedungId,
         ruangan,
+        extraSlots: extraSlots.length > 0 ? extraSlots : undefined,
         quantities,
         skFiles: skFiles.length > 0 ? skFiles : undefined,
       });
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [uid, step, kegiatan, waktuInput, isMultiDay, waktuSelesai, jamMulai, jamSelesai, gedungId, ruangan, quantities, skFiles]);
+  }, [uid, step, kegiatan, waktuInput, isMultiDay, waktuSelesai, jamMulai, jamSelesai, gedungId, ruangan, extraSlots, quantities, skFiles]);
 
   // Every step starts at the top.
   useEffect(() => {
@@ -658,15 +693,9 @@ export default function VenueReservationDialog({
   const buildings = useMemo(() => catalog?.buildings ?? [], [catalog]);
   const equipment = useMemo(() => catalog?.equipment ?? [], [catalog]);
 
-  const scheduleReady = useMemo(() => {
-    if (!catalog || dates.length === 0) return false;
-    if (dates.length === 1) {
-      return catalog.date === dates[0] || (catalog.dates ? catalog.dates.includes(dates[0]) : false);
-    }
-    return dates.every((d) => catalog.dates?.includes(d) || catalog.date === d);
-  }, [catalog, dates]);
-
-  const schedule = useMemo(() => (scheduleReady && catalog ? catalog.schedule : []), [catalog, scheduleReady]);
+  const isLoaded = (date: string) => Boolean(catalog && (catalog.dates?.includes(date) || catalog.date === date));
+  const scheduleReady = dates.length > 0 && dates.every(isLoaded);
+  const schedule = useMemo(() => catalog?.schedule ?? [], [catalog]);
   const classesUnchecked = scheduleReady && catalog?.classesChecked === false;
 
   // One building, or one bookable room, is picked for the user (a decision saved).
@@ -687,12 +716,13 @@ export default function VenueReservationDialog({
     return schedule
       .filter(
         (entry) =>
+          dates.includes(entry.waktu) &&
           occupiesRoom(entry) &&
           (isWholeBuilding(entry.ruangan) || sharesRoom(entry.ruangan, room.nama)) &&
           bookingInBuilding(entry.gedung, building),
       )
       .sort((left, right) => left.waktu.localeCompare(right.waktu) || jamRange(left.jam).start - jamRange(right.jam).start);
-  }, [building, room, schedule]);
+  }, [building, room, schedule, dates]);
 
   const conflictsByDate = useMemo(() => {
     if (!building || !room || !jam || !scheduleReady || dates.length === 0) return [];
@@ -722,35 +752,42 @@ export default function VenueReservationDialog({
     ];
   }, [building, equipment]);
 
+  // Every slot of the reservation, numbered the way the server does: the days at the first place, then the extra ones.
+  const clock = { date: today, minutes: catalog?.nowMinutes ?? 0 };
+  const firstSlot = { gedungId: effectiveGedungId, ruangan: effectiveRuangan, waktu: dates.at(-1) ?? waktu, jamMulai, jamSelesai };
+  const requestedSlots: ReservationSlotRequest[] = [...dates.map((date) => ({ ...firstSlot, waktu: date })), ...extraSlots];
+  const several = requestedSlots.length > 1;
+  // The ones that are filled in and whose date has been loaded; null for the others.
+  const knownSlots = requestedSlots.map((slot) => {
+    const resolved = isLoaded(slot.waktu) ? resolveSlot(slot, buildings, clock) : null;
+    return typeof resolved === 'string' ? null : resolved;
+  });
+
   const optionState = (option: EquipmentOption) => {
-    if (!building || !room || !jam || !scheduleReady || dates.length === 0) {
+    if (!building || !room || !jam || !scheduleReady) {
       return { max: 0, note: 'Pilih tanggal, jam & ruangan dulu', disabled: true };
     }
-    let minRemaining = Number.POSITIVE_INFINITY;
-    let total = 0;
-    for (const d of dates) {
-      const dayBookings = schedule.filter((b) => b.waktu === d);
-      const ctx: AvailabilityContext = {
-        buildings,
-        equipment,
-        bookings: dayBookings,
-        waktu: d,
-        jam,
-        gedung: building.nama,
-        ruangan: room.nama,
-      };
-      const avail = equipmentAvailability(ctx, formatFacility(1, option.name));
-      if (!avail) return { max: 0, note: 'Tidak dikenali SIMPEL', disabled: true };
-      if (avail.source === 'room') {
-        return { max: option.total, note: 'Sudah ada di ruangan', disabled: option.total < 1 };
+    // It is prepared for every slot, so the slot with the least left decides.
+    let least = { remaining: Number.POSITIVE_INFINITY, total: option.total };
+    for (const slot of knownSlots) {
+      if (!slot) continue;
+      if (!catalogItem(option.name, slot.building, equipment)) {
+        return { max: 0, note: `Tidak ada di ${slot.building.nama}`, disabled: true };
       }
-      total = avail.total;
-      if (avail.remaining < minRemaining) minRemaining = avail.remaining;
+      const left = equipmentAvailability(
+        { buildings, equipment, bookings: schedule, waktu: slot.waktu, jam: slot.jam, gedung: slot.building.nama, ruangan: slot.room.nama },
+        formatFacility(1, option.name),
+      );
+      if (!left) return { max: 0, note: 'Tidak dikenali SIMPEL', disabled: true };
+      if (left.source !== 'room' && left.remaining < least.remaining) least = left;
     }
-    const remaining = Math.max(0, minRemaining === Number.POSITIVE_INFINITY ? 0 : minRemaining);
+    if (least.remaining === Number.POSITIVE_INFINITY) {
+      return { max: option.total, note: 'Sudah ada di ruangan', disabled: option.total < 1 };
+    }
+    const remaining = Math.max(0, least.remaining);
     return {
       max: Math.min(remaining, option.total),
-      note: remaining > 0 ? `Sisa ${remaining} dari ${total}` : 'Habis pada rentang tanggal ini',
+      note: remaining > 0 ? `Sisa ${remaining} dari ${least.total}` : several ? 'Habis pada salah satu jadwal' : 'Habis pada jam ini',
       disabled: remaining < 1,
     };
   };
@@ -760,29 +797,36 @@ export default function VenueReservationDialog({
     .filter(([name, qty]) => qty > 0 && equipmentNames.has(name))
     .map(([name, qty]) => ({ name, qty }));
 
-  const shortagesByDate = useMemo(() => {
-    if (!building || !room || !jam || !scheduleReady || dates.length === 0) return [];
-    const list: { date: string; shortages: ReturnType<typeof findEquipmentShortages> }[] = [];
-    for (const d of dates) {
-      const dayBookings = schedule.filter((b) => b.waktu === d);
-      const ctx: AvailabilityContext = {
-        buildings,
-        equipment,
-        bookings: dayBookings,
-        waktu: d,
-        jam,
-        gedung: building.nama,
-        ruangan: room.nama,
-      };
-      const s = findEquipmentShortages(ctx, selectedLines.map((line) => formatFacility(line.qty, line.name)));
-      if (s.length > 0) list.push({ date: d, shortages: s });
-    }
-    return list;
-  }, [building, room, jam, scheduleReady, schedule, dates, selectedLines, buildings, equipment]);
+  // The same check the server makes when the reservation is sent.
+  const problems = slotProblems(
+    knownSlots,
+    selectedLines.map((line) => formatFacility(line.qty, line.name)),
+    { buildings, equipment },
+    schedule,
+  );
+  // The same shortage in several slots is said once.
+  const shortages = new Map<string, number[]>();
+  problems.forEach((problem, index) => {
+    if (problem?.aboutEquipment) shortages.set(problem.text, [...(shortages.get(problem.text) ?? []), index + 1]);
+  });
+  const shortageText = [...shortages]
+    .map(([text, numbers]) => (several ? `Jadwal ${slotNumbers(numbers)}: ` : '') + text)
+    .join(' ');
 
   // What the current step still needs.
   const stepId = RESERVATION_STEPS[step].id;
   const isLast = step === RESERVATION_STEPS.length - 1;
+
+  const extraNotes = extraSlots.map((slot, index): SlotNote => {
+    const issue = slotIssue(slot, buildings, clock);
+    if (catalog && issue) return { state: 'problem', text: issue };
+    if (!isLoaded(slot.waktu)) return { state: 'checking' };
+    const problem = problems[dates.length + index];
+    return problem ? { state: 'problem', text: problem.text } : { state: 'free' };
+  });
+  // What is still missing from a slot is only pointed out once "Lanjut" has been tapped.
+  const isFilledIn = (slot: ReservationSlotRequest) =>
+    Boolean(slot.gedungId && slot.ruangan && slot.waktu) && parseClock(slot.jamMulai) !== null && parseClock(slot.jamSelesai) !== null;
   const draft: ReservationDraft = {
     kegiatan,
     waktu,
@@ -802,12 +846,9 @@ export default function VenueReservationDialog({
     room,
     scheduleReady,
     conflictCount,
-    shortageText:
-      shortagesByDate.length > 0
-        ? isMultiDay
-          ? shortagesByDate.map((item) => `${item.date}: ${describeShortages(item.shortages)}`).join('; ')
-          : describeShortages(shortagesByDate[0].shortages)
-        : null,
+    shortageText: shortageText || null,
+    extraSlots: extraNotes.map((note) => (note.state === 'problem' ? note.text : note.state === 'checking' ? SCHEDULE_LOADING : null)),
+    slotCount: requestedSlots.length,
   };
   const issues = validateStep(stepId, draft, stepContext);
   const issueFor = (field: ReservationField) => issues.find((issue) => issue.field === field)?.message;
@@ -863,34 +904,27 @@ export default function VenueReservationDialog({
     setSubmitError(null);
     setSubmitConflict(false);
     try {
-      const result = await authenticatedJson<{ reservation: ReservationView; reservations?: ReservationView[] }>('/api/venue-reservations', {
+      const result = await authenticatedJson<{ reservations: ReservationView[] }>('/api/venue-reservations', {
         method: 'POST',
         body: JSON.stringify({
           action: 'create',
-          gedungId: building.id,
-          ruangan: room.nama,
-          waktu,
-          waktuSelesai: isMultiDay ? waktuSelesai : undefined,
-          jamMulai,
-          jamSelesai,
+          slots: requestedSlots,
           kegiatan: kegiatan.trim(),
           pemohon: pemohon.trim(),
           kontak: kontak.trim(),
           equipment: selectedLines,
-          suratName: skFiles[0]?.name,
-          suratBase64: skFiles[0]?.base64,
           suratFiles: skFiles.length > 0 ? skFiles.map((f) => ({ name: f.name, base64: f.base64 })) : undefined,
         }),
       });
       submitted.current = true;
       writeDraft(uid, null);
-      onCreated(result.reservation);
+      onCreated(result.reservations);
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Gagal membuat reservasi.');
       // Someone else may have taken the slot or the last items; show what is left now.
       if (error instanceof ApiError && error.status === 409) {
         setSubmitConflict(true);
-        void loadCatalog(dates.length > 0 ? dates : [waktu]);
+        void loadCatalog(wantedDates.split(','));
       }
     } finally {
       setSubmitting(false);
@@ -925,7 +959,11 @@ export default function VenueReservationDialog({
     };
   });
 
-  const summaryRows = [
+  const hours = `${jamMulai}–${jamSelesai} WIB`;
+  const daysAndHours = `${isMultiDay && waktuSelesai ? formatReservationDateRange(waktu, waktuSelesai) : formatReservationDate(waktu)}, ${hours}`;
+  const place = building && room ? inspectionLocationLabel({ gedung: building.nama, ruangan: room.nama, lokasi: building.lokasi }) : '-';
+
+  const summaryRows: { label: string; value: React.ReactNode; step: number }[] = [
     { label: 'Kegiatan', value: kegiatan.trim(), step: stepIndex('acara') },
     ...(skFiles.length > 0
       ? [
@@ -936,17 +974,46 @@ export default function VenueReservationDialog({
           },
         ]
       : []),
+    ...(extraSlots.length > 0
+      ? [
+          {
+            label: `Jadwal (${requestedSlots.length})`,
+            value: (
+              <ol className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                {requestedSlots.map((slot, index) => {
+                  const known = knownSlots[index];
+                  const problem = problems[index];
+                  return (
+                    <li key={index}>
+                      <span className="block tabular-nums">
+                        {index + 1}. {formatReservationDate(slot.waktu)}, {slot.jamMulai}–{slot.jamSelesai} WIB
+                      </span>
+                      {known && (
+                        <span className="block text-xs font-normal text-slate-500">
+                          {inspectionLocationLabel({ gedung: known.building.nama, ruangan: known.room.nama, lokasi: known.building.lokasi })}
+                        </span>
+                      )}
+                      {problem && <span className="block text-xs font-medium text-rose-600">{problem.text}</span>}
+                    </li>
+                  );
+                })}
+              </ol>
+            ),
+            step: stepIndex('tempat'),
+          },
+        ]
+      : [
+          {
+            label: 'Waktu',
+            value: isMultiDay && waktuSelesai
+              ? `${daysAndHours} (${dates.length} hari berturut-turut, berlaku setiap hari)`
+              : daysAndHours + (duration ? ` (${duration})` : ''),
+            step: stepIndex('acara'),
+          },
+          { label: 'Tempat', value: place, step: stepIndex('tempat') },
+        ]),
     {
-      label: 'Waktu',
-      value:
-        isMultiDay && waktuSelesai
-          ? `${formatReservationDateRange(waktu, waktuSelesai)}, ${jamMulai}–${jamSelesai} WIB (${dates.length} hari berturut-turut, berlaku setiap hari)`
-          : `${formatReservationDate(waktu)}, ${jamMulai}–${jamSelesai} WIB${duration ? ` (${duration})` : ''}`,
-      step: stepIndex('acara'),
-    },
-    { label: 'Tempat', value: [building?.nama, room?.nama].filter(Boolean).join(' · ') || '-', step: stepIndex('tempat') },
-    {
-      label: 'Peralatan',
+      label: several ? 'Peralatan untuk setiap jadwal' : 'Peralatan',
       value: selectedLines.length > 0 ? selectedLines.map((line) => formatFacility(line.qty, line.name)).join(', ') : 'Tanpa peralatan tambahan',
       step: stepIndex('tempat'),
     },
@@ -998,7 +1065,7 @@ export default function VenueReservationDialog({
           }}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
+          <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
             {catalogError && (
               <div role="alert" className="mb-5 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1008,7 +1075,7 @@ export default function VenueReservationDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => void loadCatalog(dates.length > 0 ? dates : (isValidDateString(waktu) ? [waktu] : []))}
+                    onClick={() => void loadCatalog(wantedDates ? wantedDates.split(',') : [])}
                     className="rounded-sm border-rose-200 text-rose-700 hover:bg-rose-100"
                   >
                     Coba lagi
@@ -1120,10 +1187,12 @@ export default function VenueReservationDialog({
                               </button>
                               <button
                                 type="button"
+                                disabled={uploadingSk}
                                 onClick={() => {
                                   setSkFiles((prev) => prev.filter((_, i) => i !== idx));
+                                  setSkError(null);
                                 }}
-                                className="rounded-sm p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                                className="rounded-sm p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer disabled:pointer-events-none disabled:opacity-50"
                                 title={`Hapus ${file.name}`}
                               >
                                 <X className="h-4 w-4" />
@@ -1339,6 +1408,21 @@ export default function VenueReservationDialog({
               {stepId === 'tempat' && (
                 <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
                   <div className="space-y-5">
+                    {extraSlots.length > 0 && (
+                      <div className="flex items-start justify-between gap-3 rounded-md border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                        <p className="min-w-0 text-sm font-semibold text-slate-800">
+                          Jadwal {dates.length > 1 ? `1–${dates.length}` : 1}
+                          <span className="block text-xs font-normal tabular-nums text-slate-500">{daysAndHours}</span>
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => goTo(stepIndex('acara'))}
+                          className="shrink-0 text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                        >
+                          Ubah waktu
+                        </button>
+                      </div>
+                    )}
                     <div className="space-y-2">
                       <GroupLabel id="reservasi-gedung-label" done={!!building}>
                         Gedung
@@ -1402,7 +1486,7 @@ export default function VenueReservationDialog({
                             ? `Jadwal ruangan pada rentang ${formatReservationDateRange(waktu, waktuSelesai)}`
                             : 'Jadwal ruangan ini pada tanggal tersebut'}
                         </p>
-                        {!scheduleReady || catalogLoading ? (
+                        {!scheduleReady ? (
                           <p className="flex items-center gap-2 text-xs text-slate-400">
                             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Memuat jadwal SIMPEL...
                           </p>
@@ -1457,6 +1541,27 @@ export default function VenueReservationDialog({
                       </div>
                     )}
                     {errorFor('ketersediaan') && <InlineError>{errorFor('ketersediaan')}</InlineError>}
+
+                    {((room && !roomInMaintenance) || extraSlots.length > 0) && (
+                      <section className="space-y-3 border-t border-slate-100 pt-5">
+                        <h4 className={FIELD_LABEL}>
+                          Tempat atau tanggal lain <span className="text-xs font-medium text-slate-400">(opsional)</span>
+                        </h4>
+                        <ExtraSlots
+                          slots={extraSlots}
+                          onChange={setExtraSlots}
+                          buildings={buildings}
+                          today={today}
+                          previous={firstSlot}
+                          firstNumber={dates.length + 1}
+                          notes={extraNotes.map((note, index) => (attempted.tempat || isFilledIn(extraSlots[index]) ? note : null))}
+                          full={requestedSlots.length >= MAX_RESERVATION_SLOTS}
+                        />
+                        {requestedSlots.length > MAX_RESERVATION_SLOTS && (
+                          <InlineError>Maksimal {MAX_RESERVATION_SLOTS} jadwal dalam satu reservasi.</InlineError>
+                        )}
+                      </section>
+                    )}
                   </div>
 
                   <aside
@@ -1475,6 +1580,10 @@ export default function VenueReservationDialog({
                         </span>
                       )}
                     </div>
+
+                    {several && room && !roomInMaintenance && (
+                      <p className="text-xs text-slate-500">Disiapkan untuk setiap jadwal.</p>
+                    )}
 
                     {!room || roomInMaintenance ? (
                       <p className="text-xs text-slate-400">Pilih ruangan terlebih dahulu.</p>
@@ -1509,9 +1618,7 @@ export default function VenueReservationDialog({
                         );
                       })
                     )}
-                    {stepContext.shortageText && (
-                      <InlineError>Tidak mencukupi pada jam ini: {stepContext.shortageText}.</InlineError>
-                    )}
+                    {shortageText && <InlineError>{shortageText}</InlineError>}
                   </aside>
                 </div>
               )}
@@ -1526,11 +1633,23 @@ export default function VenueReservationDialog({
                         <p>{submitError}</p>
                         {submitConflict && (
                           <div className="flex flex-wrap gap-2">
-                            <Button type="button" variant="outline" size="sm" onClick={() => goTo(stepIndex('acara'))} className="rounded-sm border-rose-200 text-rose-700 hover:bg-rose-100">
-                              Ubah jam
-                            </Button>
-                            <Button type="button" variant="outline" size="sm" onClick={() => goTo(stepIndex('tempat'))} className="rounded-sm border-rose-200 text-rose-700 hover:bg-rose-100">
-                              Ubah ruangan atau peralatan
+                            {/* The hours of the extra slots are on the place step. */}
+                            {extraSlots.length === 0 && (
+                              <Button type="button" variant="outline" size="sm" onClick={() => goTo(stepIndex('acara'))} className="rounded-sm border-rose-200 text-rose-700 hover:bg-rose-100">
+                                Ubah jam
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                goTo(stepIndex('tempat'));
+                                focusFirstProblem();
+                              }}
+                              className="rounded-sm border-rose-200 text-rose-700 hover:bg-rose-100"
+                            >
+                              {extraSlots.length === 0 ? 'Ubah ruangan atau peralatan' : 'Ubah jadwal atau peralatan'}
                             </Button>
                           </div>
                         )}
@@ -1559,13 +1678,17 @@ export default function VenueReservationDialog({
                     ))}
                   </dl>
 
-                  {isMultiDay && dates.length > 1 && (
+                  {several && (
                     <div className="flex items-start gap-2.5 rounded-md border border-indigo-100 bg-indigo-50/70 p-3.5 text-xs text-indigo-800">
                       <CalendarCheck className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
                       <div className="space-y-1">
-                        <p className="font-semibold">Reservasi Multi-Hari ({dates.length} Hari Kegiatan)</p>
+                        <p className="font-semibold">
+                          {extraSlots.length > 0 ? `${requestedSlots.length} Jadwal Dalam Satu Reservasi` : `Reservasi Multi-Hari (${dates.length} Hari Kegiatan)`}
+                        </p>
                         <p className="text-slate-600 leading-relaxed">
-                          Sistem akan otomatis membuat {dates.length} peminjaman terjadwal di SIMPEL UNIPDU untuk masing-masing hari ({dates.map((d) => formatReservationDate(d)).join(', ')}).
+                          {extraSlots.length > 0
+                            ? 'Setiap jadwal menjadi satu peminjaman di SIMPEL UNIPDU, jadi bisa dibatalkan satu per satu.'
+                            : `Sistem akan otomatis membuat ${dates.length} peminjaman terjadwal di SIMPEL UNIPDU untuk masing-masing hari (${dates.map((d) => formatReservationDate(d)).join(', ')}).`}
                         </p>
                       </div>
                     </div>

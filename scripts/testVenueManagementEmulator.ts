@@ -19,17 +19,22 @@ async function main() {
   // The functions take the database handle, so the emulator's own project stands in for SIMPEL.
   const { adminDb: db } = await import('../src/lib/firebase-admin');
   const { listManagedBookings, performManagementAction } = await import('../src/lib/server/venueManagement');
-  const { createReservation, readBookingSurat } = await import('../src/lib/server/venueReservations');
+  const { createReservation, listReservations, performReservationAction, readBookingSurat } = await import(
+    '../src/lib/server/venueReservations'
+  );
   const { listReturnInspections } = await import('../src/lib/server/venueInspections');
   const { parseManagementRequest } = await import('../src/lib/venueManagement');
-  const { parseReservationRequest } = await import('../src/lib/venueReservation');
+  const { addDays, parseReservationRequest, requestSlots } = await import('../src/lib/venueReservation');
   const { HttpError } = await import('../src/lib/server/auth');
   type Action = Parameters<typeof performManagementAction>[2];
 
   const now = new Date('2026-12-24T02:00:00Z');
+  // Every write gets a moment of its own, as in real use: notices are numbered by the millisecond.
+  let writes = 0;
+  const moment = () => new Date(now.getTime() + 10 * (writes += 1));
   const head = { uid: 'head-1', name: 'Kepala Pekarya', role: 'satker_head', email: 'kepala@example.test' };
   const act = (action: Action, body: Record<string, unknown>, actor = head) =>
-    performManagementAction(db, actor, action, parseManagementRequest(body), now);
+    performManagementAction(db, actor, action, parseManagementRequest(body), moment());
   const refused = (status: number, pattern?: RegExp) => (error: unknown) =>
     error instanceof HttpError && error.status === status && (!pattern || pattern.test(error.message));
   const read = async (id: string) => (await db.doc(`simpel_bookings/${id}`).get()).data()!;
@@ -98,15 +103,17 @@ async function main() {
   await assert.rejects(act('approve', { bookingId: winner }), refused(409, /sudah berubah/));
 
   // 3. A new SAKU reservation and an approval for the same slot: again only one.
+  const owner = { uid: 'head-1', role: 'satker_head' as const, email: null, displayName: 'Kepala Pekarya' };
   const bookSameSlot = () =>
     createReservation(
       db,
-      { uid: 'head-1', role: 'satker_head', email: null, displayName: 'Kepala Pekarya' },
+      owner,
+      // The shape a form opened before requests had several slots still sends.
       parseReservationRequest({
         gedungId: 'GDG-03', ruangan: 'Theater Room', waktu: '2026-12-29', jamMulai: '09:00', jamSelesai: '11:00',
         kegiatan: 'Rapat Pekarya', pemohon: 'SatKer Pekarya', kontak: '081234567890', equipment: [],
       }),
-      now,
+      moment(),
     );
   await assert.rejects(bookSameSlot(), refused(409), 'a pending request holds the room');
 
@@ -155,7 +162,7 @@ async function main() {
   assert.deepEqual(after?.checklist.mobile.map((item) => [item.name, item.borrowedQty]), [['Mic Wireless', 2]]);
 
   // 8. Cancelling a series frees every day not handed over yet, and only those.
-  const cancelled = await act('cancel', { bookingId: 'S-1', note: 'Gedung direnovasi', cancelSeries: true });
+  const cancelled = await act('cancel', { bookingId: 'S-1', note: 'Gedung direnovasi', wholeRequest: true });
   assert.deepEqual([...cancelled.changedIds].sort(), ['S-1', 'S-2']);
   assert.equal((await read('S-1')).alasanPenolakan, 'Dibatalkan oleh Biro Umum: Gedung direnovasi');
   assert.match((await read('S-2')).alasanPenolakan, /^Dibatalkan bersama rangkaian/);
@@ -171,16 +178,16 @@ async function main() {
   const withClass = async (from: string, until: string) => { asked.push([from, until]); return [lecture]; };
   const siakadDown = async () => null;
   const decide = (action: Action, body: Record<string, unknown>, loader: typeof withClass | typeof siakadDown) =>
-    performManagementAction(db, head, action, parseManagementRequest({ bookingId: 'PJM-5', ...body }), now, loader);
+    performManagementAction(db, head, action, parseManagementRequest({ bookingId: 'PJM-5', ...body }), moment(), loader);
   const book = (waktu: string, loader: typeof withClass | typeof siakadDown) =>
     createReservation(
       db,
-      { uid: 'head-1', role: 'satker_head', email: null, displayName: 'Kepala Pekarya' },
+      owner,
       parseReservationRequest({
-        gedungId: 'GDG-03', ruangan: 'Theater Room', waktu, jamMulai: '10:00', jamSelesai: '11:00',
+        slots: [{ gedungId: 'GDG-03', ruangan: 'Theater Room', waktu, jamMulai: '10:00', jamSelesai: '11:00' }],
         kegiatan: 'Rapat', pemohon: 'SatKer Pekarya', kontak: '081234567890', equipment: [],
       }),
-      now,
+      moment(),
       loader,
     );
   await assert.rejects(decide('approve', {}, withClass), refused(409, /jadwal SIAKAD: Kuliah Statistika/));
@@ -189,7 +196,7 @@ async function main() {
     refused(409, /baru saja terisi/),
   );
   assert.equal((await read('PJM-5')).status, 'menunggu_biro_umum');
-  await assert.rejects(book('2027-01-13', withClass), refused(409, /dipakai kuliah pada 2027-01-13/));
+  await assert.rejects(book('2027-01-13', withClass), refused(409, /13 Januari 2027: Dipakai kuliah jam 09:00 - 10:30/));
   assert.deepEqual(asked.at(-1), ['2027-01-13', '2027-01-13']);
   assert.equal((await book('2027-01-14', withClass)).length, 1, 'another weekday is free');
   assert.equal((await book('2027-01-13', siakadDown)).length, 1);
@@ -225,6 +232,154 @@ async function main() {
 
   await assert.rejects(act('approve', { bookingId: 'tidak-ada' }), refused(404));
   await assert.rejects(act('approve', { bookingId: '../x' }), refused(400));
+
+  // 11. One request for several places and dates: a booking per slot, one notice per inbox, the letter stored once.
+  await db.doc('simpel_gedung/GDG-04').set({
+    nama: 'Auditorium', singkatan: 'AUD', lokasi: 'Sektor Selatan', inventarisList: [],
+    ruanganList: [{ nama: 'Ruang Utama', status: 'Tersedia', fasilitasBawaan: [] }],
+  });
+  const theater = (waktu: string, jamMulai = '08:00', jamSelesai = '10:00') => ({
+    gedungId: 'GDG-03', ruangan: 'Theater Room', waktu, jamMulai, jamSelesai,
+  });
+  const small = (waktu: string) => ({ ...theater(waktu), ruangan: 'Aula Kecil' });
+  const hall = (waktu: string) => ({ ...theater(waktu), gedungId: 'GDG-04', ruangan: 'Ruang Utama' });
+  const letter = `data:application/pdf;base64,${'B'.repeat(600_000)}`;
+  const reserve = (slots: ReturnType<typeof theater>[], extra: Record<string, unknown> = {}) =>
+    createReservation(
+      db,
+      owner,
+      parseReservationRequest({
+        slots, kegiatan: 'Dies Natalis', pemohon: 'SatKer Pekarya', kontak: '081234567890', equipment: [], ...extra,
+      }),
+      moment(),
+      siakadDown,
+    );
+  const count = async (collection = 'simpel_bookings') => (await db.collection(collection).count().get()).data().count;
+
+  const dies = await reserve([hall('2027-02-03'), theater('2027-02-01'), small('2027-02-01')], {
+    equipment: [{ name: 'Mic Wireless', qty: 2 }], suratName: 'SK.pdf', suratBase64: letter,
+  });
+  const storedDies = await Promise.all(dies.map((booking) => read(booking.id)));
+  assert.deepEqual(
+    storedDies.map((booking) => [booking.gedung, booking.ruangan, booking.waktu, booking.sakuGroupIndex, booking.sakuGroupTotal]),
+    [
+      ['Gedung Kuliah Kampus Utama', 'Theater Room', '2027-02-01', 1, 3],
+      ['Gedung Kuliah Kampus Utama', 'Aula Kecil', '2027-02-01', 2, 3],
+      ['Auditorium', 'Ruang Utama', '2027-02-03', 3, 3],
+    ],
+  );
+  assert.deepEqual(storedDies.map((booking) => booking.suratBase64?.length ?? 0), [letter.length, 0, 0]);
+  for (const booking of dies) {
+    assert.equal((await readBookingSurat(db, booking.id)).surat.files[0]?.base64, letter, `letter of ${booking.id}`);
+  }
+  assert.deepEqual(await mailTo(dies[0].id), ['biroumum@unipdu.ac.id', 'maintenance@unipdu.ac.id']);
+  const mine = await listReservations(db, owner);
+  const listedDies = requestSlots(mine, mine.find((entry) => entry.id === dies[2].id)!);
+  assert.deepEqual(listedDies.map((entry) => [entry.slotCaption, entry.lokasi]), [
+    ['jadwal 1/3', ''], ['jadwal 2/3', ''], ['jadwal 3/3', 'Sektor Selatan'],
+  ]);
+
+  // 12. All or nothing: a taken slot, a slot twice, or microphones that run out between the slots stores none of them.
+  const before12 = [await count(), await count('simpel_emails')];
+  await assert.rejects(
+    reserve([small('2027-02-05'), theater('2027-02-01', '09:00', '11:00'), small('2027-02-06')]),
+    refused(409, /^1 dari 3 jadwal belum bisa dipesan\. Jadwal 2 \(Theater Room, Senin, 1 Februari 2027\): Sudah terpakai jam 08:00 - 10:00 \(Dies Natalis\)\.$/),
+  );
+  await assert.rejects(
+    reserve([small('2027-02-05'), theater('2027-02-05'), small('2027-02-05')]),
+    refused(409, /^2 dari 3 .*Jadwal 1 .*Bertumpuk dengan jadwal 3\..*Jadwal 3 .*Bertumpuk dengan jadwal 1\./),
+  );
+  const mics = (qty: number) => ({ equipment: [{ name: 'Mic Wireless', qty }] });
+  await assert.rejects(reserve([small('2027-02-05'), theater('2027-02-05')], mics(3)), refused(409, /tidak mencukupi: Mic Wireless/));
+  await assert.rejects(reserve([small('2027-02-05'), hall('2027-02-05')], { equipment: [{ name: 'Kursi Lipat', qty: 1 }] }), refused(400, /tidak ada di Auditorium/));
+  await assert.rejects(
+    reserve(Array.from({ length: 31 }, (_, index) => theater(addDays('2027-03-01', index)))), refused(400, /Maksimal 30 jadwal/),
+  );
+  assert.deepEqual([await count(), await count('simpel_emails')], before12, 'nothing half stored, nobody notified');
+  assert.equal((await reserve([small('2027-02-05'), theater('2027-02-05')], mics(2))).length, 2);
+  assert.equal((await reserve(Array.from({ length: 30 }, (_, index) => theater(addDays('2027-03-01', index))))).length, 30, 'the largest request');
+
+  // Several letter files up to the limit fit in one booking and open from every slot; anything more is refused.
+  const pdf = (name: string, bytes: number) => ({ name, base64: `data:application/pdf;base64,${'C'.repeat((bytes / 3) * 4)}` });
+  const files = [pdf('SK.pdf', 409_500), pdf('Rundown.pdf', 307_200)];
+  const filesOf = async (id: string) => (await readBookingSurat(db, id)).surat.files;
+  const attached = await reserve([theater('2027-04-01'), small('2027-04-02')], { suratFiles: files });
+  for (const booking of attached) assert.deepEqual(await filesOf(booking.id), files, `files of ${booking.id}`);
+  await assert.rejects(reserve([theater('2027-04-03')], { suratFiles: [...files, pdf('Lampiran.pdf', 300)] }), refused(400, /maksimal 700 KB/));
+  // Older bookings hold the first file's content in the list as well.
+  const older = [pdf('SK.pdf', 300), pdf('Rundown.pdf', 600)];
+  await db.doc(`simpel_bookings/${attached[0].id}`).update({ suratBase64: older[0].base64, suratFiles: older });
+  assert.deepEqual(await filesOf(attached[1].id), older);
+
+  // 13. Requests sent at the same moment that share one slot, in opposite order: exactly one is stored, whole.
+  const beforeRace = await count();
+  const rush = await Promise.allSettled(Array.from({ length: 8 }, (_, index) => {
+    const own = addDays('2027-04-10', index);
+    return reserve(index % 2 ? [theater(own), theater('2027-04-05')] : [theater('2027-04-05'), theater(own)], { kegiatan: `Rebutan ${index}` });
+  }));
+  assert.equal(rush.filter((entry) => entry.status === 'fulfilled').length, 1, 'requests that got the shared slot');
+  for (const entry of rush) if (entry.status === 'rejected') assert.ok(refused(409, /Sudah terpakai/)(entry.reason), String(entry.reason));
+  assert.equal(await count(), beforeRace + 2, 'only the slots of the request that got through');
+
+  // 14. Whole requests of a student. Two of them share an hour: approving both at once lets one through, all of it.
+  const student = (id: string, group: string, index: number, total: number, extra: Record<string, unknown>) =>
+    seed(id, {
+      source: 'siakad', siakadOwner: `mahasiswa:${group}`, sakuGroupId: `GRP-${group}`, sakuGroupIndex: index, sakuGroupTotal: total,
+      fasilitasTambahan: [], suratBase64: null, ...extra,
+    });
+  await student('A-1', 'A', 1, 2, { waktu: '2027-05-03' });
+  await student('A-2', 'A', 2, 2, { waktu: '2027-05-04' });
+  await student('B-1', 'B', 1, 2, { waktu: '2027-05-04', jam: '09:00 - 11:00' });
+  await student('B-2', 'B', 2, 2, { waktu: '2027-05-05' });
+  const whole = (action: Action, bookingId: string, body: Record<string, unknown> = {}, actor = head) =>
+    act(action, { bookingId, wholeRequest: true, ...body }, actor);
+  const statuses = (...ids: string[]) => Promise.all(ids.map(async (id) => (await read(id)).status));
+  const both = await Promise.allSettled([whole('approve', 'A-2'), whole('approve', 'B-1')]);
+  assert.deepEqual(both.map((entry) => entry.status).sort(), ['fulfilled', 'rejected']);
+  const [won, lost] = both[0].status === 'fulfilled' ? ['A', 'B'] : ['B', 'A'];
+  assert.deepEqual(await statuses(`${won}-1`, `${won}-2`), ['disetujui', 'disetujui']);
+  assert.deepEqual(await statuses(`${lost}-1`, `${lost}-2`), ['menunggu_biro_umum', 'menunggu_biro_umum'], 'no half approval');
+  assert.deepEqual(await mailTo(`${won}-1`), ['biroumum@unipdu.ac.id', 'ketua@example.test', 'maintenance@unipdu.ac.id'], 'one notice each');
+  assert.deepEqual(await mailTo(`${won}-2`), []);
+
+  // The slot in the way is named; once it is refused, the rest is approved in one go.
+  const [taken, free] = lost === 'B' ? ['B-1', 'B-2'] : ['A-2', 'A-1'];
+  await assert.rejects(whole('approve', free), refused(409, /^Theater Room · Gedung Kuliah Kampus Utama, 4 Mei 2027: Ruangan sudah dipakai/));
+  await act('reject', { bookingId: taken, note: 'Bentrok.' });
+  assert.deepEqual((await whole('approve', free)).changedIds, [free]);
+  assert.deepEqual(await statuses(taken, free), ['ditolak', 'disetujui']);
+
+  // 15. BAK's step, a refusal and equipment for a whole request; a booking of someone else with the same group stays out of it.
+  for (const [index, waktu] of ['2027-05-10', '2027-05-11', '2027-05-12'].entries()) {
+    await student(`C-${index + 1}`, 'C', index + 1, 3, { waktu, status: 'menunggu_bak' });
+  }
+  await student('X-1', 'C', 1, 3, { waktu: '2027-05-13', siakadOwner: 'mahasiswa:lain' });
+  await assert.rejects(whole('validate', 'C-1'), refused(409), 'still only Super Admin');
+  await whole('validate', 'C-1', {}, { ...head, uid: 'admin', role: 'super_admin' });
+  assert.deepEqual(await statuses('C-1', 'C-2', 'C-3'), Array(3).fill('menunggu_biro_umum'));
+  await assert.rejects(
+    whole('reject', 'C-2', { note: 'x', alternatives: [{ waktu: '2027-05-14', jam: '08:00 - 10:00' }] }),
+    refused(400, /hanya dapat ditawarkan untuk satu jadwal/),
+  );
+  assert.deepEqual([...(await whole('reject', 'C-2', { note: 'Panitia belum siap.' })).changedIds].sort(), ['C-1', 'C-2', 'C-3']);
+  assert.deepEqual(await statuses('C-1', 'C-2', 'C-3', 'X-1'), ['ditolak', 'ditolak', 'ditolak', 'menunggu_biro_umum']);
+
+  const threeMics = { waktu: '2027-05-17', fasilitasTambahan: ['3x Mic Wireless'] };
+  await student('D-1', 'D', 1, 2, threeMics);
+  await student('D-2', 'D', 2, 2, { ...threeMics, ruangan: 'Aula Kecil' });
+  await assert.rejects(whole('approve', 'D-1'), refused(409, /Mic Wireless/), '4 microphones, not 6');
+  await act('request-revision', { bookingId: 'D-2', note: 'Mic tersisa satu.', revision: [{ name: 'Mic Wireless', qty: 1 }], wholeRequest: true });
+  assert.deepEqual(await statuses('D-1', 'D-2'), ['menunggu_biro_umum', 'menunggu_konfirmasi_mhs'], 'a revision is about one slot');
+
+  // 16. The applicant cancels one slot, then everything that is left; a slot already handed over stays.
+  const cancel = (bookingId: string, wholeRequest: boolean, caller: { uid: string; role: string } = owner) =>
+    performReservationAction(db, caller, bookingId, 'cancel', { wholeRequest }, moment());
+  await assert.rejects(cancel(dies[0].id, true, { uid: 'someone', role: 'satker_head_loyalis' }), refused(403));
+  assert.deepEqual((await cancel(dies[1].id, false)).map(({ id }) => id), [dies[1].id]);
+  await db.doc(`simpel_bookings/${dies[0].id}`).update({ serahTerimaSelesai: true });
+  assert.deepEqual((await cancel(dies[2].id, true)).map(({ id }) => id), [dies[2].id]);
+  assert.deepEqual(await statuses(...dies.map(({ id }) => id)), ['disetujui', 'ditolak', 'ditolak']);
+  assert.equal((await reserve([small('2027-02-01'), hall('2027-02-03')])).length, 2, 'the freed slots can be booked again');
 
   console.log('Venue management emulator test passed.');
 }

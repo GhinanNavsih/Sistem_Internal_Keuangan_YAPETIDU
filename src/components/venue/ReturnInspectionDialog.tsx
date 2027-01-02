@@ -30,6 +30,7 @@ import {
   type ReturnInspectionView,
   type RoomCondition,
 } from '@/lib/venueInspection';
+import { formatBookingHours } from '@/lib/venueManagement';
 
 /**
  * "Pemeriksaan pengembalian": the return check of one booking. The layout,
@@ -316,8 +317,7 @@ function InspectionForm({
     }
   };
 
-  const groupTotal = inspection.groupTotal ?? 0;
-  const groupIndex = inspection.groupIndex ?? 0;
+  const { eventDay } = inspection;
 
   return (
     <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
@@ -325,25 +325,27 @@ function InspectionForm({
         <p className="text-[13px] text-slate-500">
           {inspectionLocationLabel(inspection)}
           {inspection.ownerName && ` · PIC ${inspection.ownerName}`}
+          <br />
+          {formatInspectionDate(inspection.waktu)}, {formatBookingHours(inspection.jam)}
+          {!eventDay && inspection.slotCaption && ` · ${inspection.slotCaption}`}
         </p>
 
-        {groupTotal > 1 ? (
+        {eventDay ? (
           <div className="flex gap-2.5 rounded-md bg-indigo-50 px-3 py-2.5 text-[13px] text-indigo-900">
             <Info size={16} strokeWidth={1.75} className="mt-0.5 shrink-0" aria-hidden />
-            {groupIndex > 0 && groupIndex < groupTotal ? (
+            {eventDay.next ? (
               <div className="min-w-0">
                 <p className="font-medium">
-                  Hari {groupIndex} dari {groupTotal}
+                  Hari {eventDay.index} dari {eventDay.total}
                 </p>
                 <p className="mt-0.5 opacity-90">
-                  Kegiatan berlanjut{' '}
-                  {inspection.nextGroupDate ? `pada ${formatInspectionDate(inspection.nextGroupDate)}` : 'besok'}. Periksa
-                  sebagian saja jika fasilitas tetap di ruangan.
+                  Kegiatan berlanjut pada {formatInspectionDate(eventDay.next)}. Periksa sebagian saja jika fasilitas tetap
+                  di ruangan.
                 </p>
               </div>
             ) : (
               <div className="min-w-0">
-                <p className="font-medium">Hari terakhir dari {groupTotal}</p>
+                <p className="font-medium">Hari terakhir dari {eventDay.total}</p>
                 <p className="mt-0.5 opacity-90">Periksa semua inventaris dan kunci ruangan.</p>
               </div>
             )}
